@@ -23,6 +23,7 @@ addresses below must stay in step with those tables.
 
 import argparse
 import random
+import struct
 import sys
 import time
 
@@ -58,6 +59,10 @@ QUIET_S = 0.15
 # Reads sent without waiting for replies pile up in the FPGA's 1024-byte
 # FIFO at about one byte per read. One batch of this many fits in it whole.
 READ_BATCH = 256
+# Most values in one block command, and in one block read. A read of this many
+# takes a third of a second to arrive, well inside the serial timeout.
+BLOCK_MAX = 65536
+BLOCK_READ_MAX = 16384
 
 
 class HostLinkError(Exception):
@@ -114,14 +119,36 @@ class HostLink:
         return values
 
 
+    def write_block(self, addr, values):
+        """Write each of the 16-bit values to the same register, in order: for
+        registers that step on every access, such as MEM_DATA. Two bytes per
+        value on the wire instead of seven."""
+        for i in range(0, len(values), BLOCK_MAX):
+            chunk = values[i : i + BLOCK_MAX]
+            self.ser.write(struct.pack("<BHH", 0x77, addr, len(chunk) - 1)
+                           + struct.pack(f"<{len(chunk)}H", *chunk))
+
+    def read_block(self, addr, count):
+        """Read the same register count times; returns the low 16 bits of each."""
+        values = []
+        while len(values) < count:
+            n = min(count - len(values), BLOCK_READ_MAX)
+            self.ser.write(struct.pack("<BHH", 0x72, addr, n - 1))
+            reply = self.ser.read(2 * n)
+            if len(reply) != 2 * n:
+                raise HostLinkError(f"expected {2 * n} reply bytes, got {len(reply)}")
+            values += struct.unpack(f"<{n}H", reply)
+        return values
+
     def mem_write(self, addr, words):
         """Write 16-bit words to the SDRAM, starting at word address addr."""
-        self.write_many([(MEM_ADDR, addr)] + [(MEM_DATA, word) for word in words])
+        self.write(MEM_ADDR, addr)
+        self.write_block(MEM_DATA, words)
 
     def mem_read(self, addr, count):
         """Read count 16-bit words from the SDRAM, starting at word address addr."""
         self.write(MEM_ADDR, addr)
-        return self.read_many([MEM_DATA] * count)
+        return self.read_block(MEM_DATA, count)
 
 
     def bist(self, words=MEM_WORDS, seed=0xACE1, timeout=30.0):
@@ -194,6 +221,14 @@ def cmd_test(link, args):
     ident = link.read(ID)
     check("ID register", ident == ID_VALUE, f"0x{ident:08x}")
     link.write(STATUS, 1)
+
+    # Block commands on a plain register: every value is written, the last
+    # one stays, with zeros in the upper half; a block read returns it each time.
+    link.write(SCRATCH, 0xFFFFFFFF)
+    link.write_block(SCRATCH, [0x1111, 0x2222, 0xA5C3])
+    whole, parts = link.read(SCRATCH), link.read_block(SCRATCH, 3)
+    check("block write and read", whole == 0x0000A5C3 and parts == [0xA5C3] * 3,
+          f"0x{whole:08x}, {[hex(v) for v in parts]}")
 
     # One write and one read at a time, each waiting for its reply.
     values = [rng.getrandbits(32) for _ in range(args.count)]
@@ -306,7 +341,7 @@ def cmd_memtest(link, args):
     # Single words at random addresses all over the memory (but not inside
     # the block, which is read again further down).
     scattered = {}
-    while len(scattered) < args.words // 8:
+    while len(scattered) < min(args.words // 8, 2048):
         addr = rng.randrange(MEM_WORDS)
         if not base <= addr < base + args.words:
             scattered[addr] = rng.getrandbits(16)
@@ -379,7 +414,7 @@ def main():
     p.set_defaults(func=cmd_test)
 
     p = sub.add_parser("memtest", help="test the SDRAM through the memory registers")
-    p.add_argument("--words", type=int, default=16384)
+    p.add_argument("--words", type=int, default=131072)
     p.add_argument("--wait", type=float, default=10.0)
     p.add_argument("--seed", type=int, default=1)
     p.set_defaults(func=cmd_memtest)

@@ -54,6 +54,22 @@ class SerialPc:
         assert len(self.received) == 4, f"reply was {len(self.received)} bytes"
         return int.from_bytes(bytes(self.received), "little")
 
+    async def write_block(self, addr, values):
+        await self.send(bytes([0x77]) + addr.to_bytes(2, "little") + (len(values) - 1).to_bytes(2, "little")
+                        + b"".join(v.to_bytes(2, "little") for v in values))
+
+    async def read_block(self, addr, count, timeout_bits=100):
+        """Read one register `count` times; returns the low 16 bits of each."""
+        self.received.clear()
+        await self.send(bytes([0x72]) + addr.to_bytes(2, "little") + (count - 1).to_bytes(2, "little"))
+        for _ in range(timeout_bits + 20 * count):
+            if len(self.received) >= 2 * count:
+                break
+            await Timer(self.bit_ns, unit="ns")
+        assert len(self.received) == 2 * count, f"reply was {len(self.received)} bytes"
+        raw = bytes(self.received)
+        return [int.from_bytes(raw[i : i + 2], "little") for i in range(0, len(raw), 2)]
+
     async def wait_quiet(self, quiet_ns):
         """What the PC does after an error: wait until nothing has come back
         for `quiet_ns`, and discard what did come back. Returns the number of

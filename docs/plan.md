@@ -118,9 +118,11 @@ Phase 3:
    tests all 32 MB in 2.7 s a pass (`hostlink.py bist`). `scripts/sdram_scan.py` measured the
    working range of the SDRAM clock phase on the board: 54 to 342 degrees, default 198. Timing
    closes at 105 to 115 MHz over eight place-and-route seeds.
-3. Next: block write and read commands on the host link (a single-register write spends 7 bytes
-   per 16-bit word), then a 320x240 framebuffer in SDRAM, scanned out pixel-doubled and filled
-   from the PC. Scan-out needs several words per access (bursts) and an arbiter between the
-   display and the host. Repeat the phase scan once reads follow each other without a gap: with
-   single-word reads the old value lingers on the data pins, which hides the late edge of the
-   read window.
+3. Done: block commands on the host link. `'w'` and `'r'` in `rtl/host/host_bridge.sv` repeat an
+   access to one register 1 to 65536 times with 16 bits per value, 2 bytes per value on the wire
+   instead of 7. Proven by induction (address, count, every value, exactly the announced number
+   of accesses). On the board: 50 k memory words/s each way, the limit of 1 Mbaud.
+4. Next: a 320x240 framebuffer in SDRAM, scanned out pixel-doubled and filled from the PC.
+   Scan-out needs several words per access (bursts) and an arbiter between the display and the
+   host. Repeat the phase scan once reads follow each other without a gap: with single-word
+   reads the old value lingers on the data pins, which hides the late edge of the read window.

@@ -146,6 +146,26 @@ async def memory_through_pin_registers(dut):
 
 
 @cocotb.test()
+async def memory_in_blocks(dut):
+    """Block commands on the memory data register: one memory word per value."""
+    pc = await start(dut)
+    block = [(0x6C8F * (i + 3)) & 0xFFFF for i in range(40)]
+    await pc.write(MEM_ADDR, 0x0FFFF0)  # crosses a row boundary
+    await pc.write_block(MEM_DATA, block)
+    assert await pc.read(MEM_ADDR) == 0x0FFFF0 + len(block)
+
+    await pc.write(MEM_ADDR, 0x0FFFF0)
+    assert await pc.read_block(MEM_DATA, len(block)) == block
+    # Word by word gives the same, and the blocks touched nothing around them.
+    assert await mem_read(pc, 0x0FFFF0 + 7, 2) == block[7:9]
+    await mem_write(pc, 0x0FFFF0 - 1, [0x1234])
+    await mem_write(pc, 0x0FFFF0 + len(block), [0x5678])
+    await pc.write(MEM_ADDR, 0x0FFFF0 - 1)
+    assert await pc.read_block(MEM_DATA, len(block) + 2) == [0x1234] + block + [0x5678]
+    no_model_errors(dut)
+
+
+@cocotb.test()
 async def self_test_passes(dut):
     pc = await start(dut)
     end, seed = 1500, 0xBEEF

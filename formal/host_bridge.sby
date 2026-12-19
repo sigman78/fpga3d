@@ -1,9 +1,11 @@
 # SymbiYosys job for rtl/host/host_bridge.sv, with a short timeout (8 clocks)
 # so the timeout path is reachable.
 #   prove - the bus request equals the bytes sent, the reply equals the bus
-#           value, and both outputs obey the handshake rule, for all time
+#           value, a block makes exactly the accesses its count asks for, and
+#           both outputs obey the handshake rule, for all time
 #   bmc   - the same for the first 40 clocks, with a real trace on failure
-#   cover - a write reaches the bus, a read reply completes, a command times out
+#   cover - a write reaches the bus, a read reply completes, a command times
+#           out; a block write and a block read complete, a block is abandoned
 
 [tasks]
 prove
