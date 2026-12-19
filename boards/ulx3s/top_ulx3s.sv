@@ -61,44 +61,56 @@ module top_ulx3s #(
 
     gpdi_out u_gpdi (.clk_shift(clk_shift), .ddr(ddr), .gpdi_dp(gpdi_dp));
 
-    // ---- UART echo: every byte from the PC is sent straight back -----------------
-    // Runs on the 25 MHz clock for now. A FIFO sits between receiver and
-    // transmitter: the PC's baud clock and ours are separate oscillators, so
-    // in an unbroken stream the echo slowly falls behind (measured: about one
-    // byte in 7000 at 1 Mbaud) and the backlog has to go somewhere. The
-    // receiver cannot be paused; if the FIFO ever fills, the byte is dropped.
-    logic [7:0] rx_data, tx_data;
-    logic       rx_valid, tx_valid, tx_ready;
+    // ---- host port: the PC reads and writes registers over the USB serial link --
+    // Runs on the 25 MHz clock for now. See rtl/host/host_bridge.sv for the
+    // command format and sw/host/hostlink.py for the PC side.
+    logic        bus_valid, bus_write, bus_ready;
+    logic [15:0] bus_addr;
+    logic [31:0] bus_wdata, bus_rdata;
+    logic        rx_overflow;
 
-    uart_rx #(.CLK_HZ(25_000_000), .BAUD(UART_BAUD)) u_uart_rx (
-        .clk(clk_pix), .rst(rst_pix), .rxd(ftdi_txd), .data(rx_data), .valid(rx_valid)
+    host_uart #(.CLK_HZ(25_000_000), .BAUD(UART_BAUD)) u_host (
+        .clk        (clk_pix),
+        .rst        (rst_pix),
+        .rxd        (ftdi_txd),
+        .txd        (ftdi_rxd),
+        .bus_valid  (bus_valid),
+        .bus_write  (bus_write),
+        .bus_addr   (bus_addr),
+        .bus_wdata  (bus_wdata),
+        .bus_ready  (bus_ready),
+        .bus_rdata  (bus_rdata),
+        .rx_overflow(rx_overflow)
     );
 
-    /* verilator lint_off PINCONNECTEMPTY */
-    fifo_sync #(.WIDTH(8), .DEPTH(1024)) u_echo_fifo (
-        .clk      (clk_pix),
-        .rst      (rst_pix),
-        .in_data  (rx_data),
-        .in_valid (rx_valid),
-        .in_ready (),
-        .out_data (tx_data),
-        .out_valid(tx_valid),
-        .out_ready(tx_ready)
+    // Buttons are pressed at any moment, so they pass through two flops before
+    // anything on clk_pix looks at them.
+    logic [6:0] btn_meta, btn_sync;
+    always_ff @(posedge clk_pix) begin
+        btn_meta <= btn;
+        btn_sync <= btn_meta;
+    end
+
+    logic [7:0] led_value, led_count;
+    logic       led_override;
+
+    sys_regs u_sys_regs (
+        .clk         (clk_pix),
+        .rst         (rst_pix),
+        .bus_valid   (bus_valid),
+        .bus_write   (bus_write),
+        .bus_addr    (bus_addr),
+        .bus_wdata   (bus_wdata),
+        .bus_ready   (bus_ready),
+        .bus_rdata   (bus_rdata),
+        .buttons     (btn_sync),
+        .frame_tick  (x == '0 && y == '0),
+        .rx_overflow (rx_overflow),
+        .led_value   (led_value),
+        .led_override(led_override)
     );
-    /* verilator lint_on PINCONNECTEMPTY */
 
-    uart_tx #(.CLK_HZ(25_000_000), .BAUD(UART_BAUD)) u_uart_tx (
-        .clk  (clk_pix),
-        .rst  (rst_pix),
-        .data (tx_data),
-        .valid(tx_valid),
-        .ready(tx_ready),
-        .txd  (ftdi_rxd)
-    );
-
-    // ---- life sign: LEDs count on the pixel clock --------------------------------
-    blinky u_blinky (.clk(clk_pix), .rst(rst_pix), .led(led));
-
-    // Buttons not used yet; referencing them keeps lint quiet.
-    wire _unused = &{1'b0, btn[6:2], btn[0]};
+    // ---- life sign: LEDs count on the pixel clock, unless the PC takes them over --
+    blinky u_blinky (.clk(clk_pix), .rst(rst_pix), .led(led_count));
+    assign led = led_override ? led_value : led_count;
 endmodule

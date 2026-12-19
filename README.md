@@ -18,6 +18,15 @@ make prog        # load it into the board (volatile); `make flash` writes the SP
 ```
 
 `make help` lists all targets. To call the tools directly, `source scripts/env.sh`.
+
+With the bitstream loaded, the PC can read and write the design's registers over the board's USB
+serial port:
+
+```bash
+python sw/host/hostlink.py info   # show the system registers
+python sw/host/hostlink.py test   # exercise the link
+```
+
 Removing `.tools/`, `.venv/` and `build/` returns the checkout to a clean state.
 
 ## Layout
@@ -28,6 +37,7 @@ boards/ulx3s/     top-level wrapper and pin constraints for the ULX3S
 sim/verilator/    C++ testbenches
 sim/cocotb/       Python testbenches, run by pytest
 formal/           SymbiYosys jobs
+sw/host/          PC-side Python tools
 scripts/          bootstrap, docs fetch, worklog helper
 docs/             plan, worklog, board and vendor reference
 ```

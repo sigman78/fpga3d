@@ -96,8 +96,16 @@ Phase 2:
 
 1. Done: `rtl/uart/uart_tx.sv` and `uart_rx.sv` (8N1, 1 Mbaud on the 25 MHz clock), cocotb tests
    against Python UART models, a bounded formal check of the pair in loopback, and an echo on the
-   board checked with `sw/host/uart_echo.py` (99 kB/s; bursts up to 4 kB intact).
+   board (99 kB/s; bursts up to 4 kB intact; the echo has since been replaced by the host port).
 2. Done: `rtl/common/fifo_sync.sv`, block-RAM FIFO with valid/ready on both sides, proven by
    induction (order, data integrity, output handshake rule) and tested against a Python queue.
    In the echo it replaces the one-byte buffer; a 1 MB unbroken burst comes back intact.
-3. Next: register read/write protocol over the UART and a Python host tool.
+3. Done: `rtl/host/host_bridge.sv` (command bytes to register bus, proven by induction),
+   `host_uart.sv` (receiver, FIFO, bridge, transmitter), `sys_regs.sv` (ID, scratch, LEDs,
+   buttons, frame counter, overflow flag) and `sw/host/hostlink.py` (library and command line).
+   On the board: 1 ms per round trip, 14 k writes/s, 23 k reads/s, self-test passes. Phase 2
+   closed.
+
+Phase 3, next: SDRAM controller (read the chip marking first), then a framebuffer in SDRAM shown
+on the display and filled from the PC. The single-register write (7 bytes for 4) is too slow for
+whole images, so a block-write command comes with it.
