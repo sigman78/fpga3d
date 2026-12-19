@@ -76,16 +76,22 @@ Phase 0 is closed: the blinky bitstream runs on the board (ULX3S 85K v3.0.8).
 
 Still needed from the host side:
 
-1. `sudo apt install libsdl2-dev` for `make view`. As of 2026-12-18 only the runtime library
-   (`libsdl2-2.0-0`) is installed; `make sim` does not need the package.
+1. Confirm the test pattern on a real monitor. This closes Phase 1.
 2. Read the SDRAM marking off the chip and note it in the worklog (before Phase 3).
 
-Phase 1, in order:
+Phase 1:
 
 1. Done: `rtl/video/video_timing.sv`, 640x480 @ 60 Hz counters (800x525 total), with a formal proof
    of sync width and blanking and a cocotb test that measures one frame.
 2. Done: `rtl/video/test_pattern.sv` and the monitor-like simulator `sim/verilator/main_sdl.cpp`
    (`make view` for the SDL2 window, headless frame dump in `make sim`).
-3. `boards/ulx3s`: PLL from `ecppll` (25 MHz in, 25 MHz pixel and 125 MHz serialiser clocks out).
-4. `rtl/video/tmds_encoder.sv` from the DVI 1.0 spec, tested against a Python reference encoder.
-5. `gpdi_out` with ECP5 `ODDRX1F` primitives; test pattern on a real monitor.
+3. Done: `boards/ulx3s/pll_video.v` from `ecppll` (25 MHz in, 125 MHz serialiser and 25 MHz pixel
+   clocks out), reset synchronisers per clock domain.
+4. Done: `rtl/video/tmds_encoder.sv` with a formal round-trip and DC-balance proof and a cocotb
+   test against a Python reference; `tmds_serializer.sv` and `dvi_out.sv` tested against a Python
+   DVI receiver at several clock phases.
+5. Built and loaded: `boards/ulx3s/gpdi_out.sv` with ECP5 `ODDRX1F` cells. Timing passes
+   (125 MHz domain at 221 MHz, 25 MHz domain at 64 MHz). Picture on the monitor not yet confirmed.
+
+Phase 2, next: UART receiver and transmitter, a synchronous FIFO with a formal proof, and a
+register read/write protocol with a Python host tool.

@@ -15,8 +15,12 @@ export UV_PYTHON_PREFERENCE := only-managed
 BUILD     := build
 TOP       := top_ulx3s
 LPF       := boards/ulx3s/ulx3s_v20.lpf
-BOARD_RTL := boards/ulx3s/$(TOP).sv
+BOARD_RTL := $(sort $(wildcard boards/ulx3s/*.sv))
+BOARD_GEN := boards/ulx3s/pll_video.v
 RTL       := $(shell find rtl -name '*.sv' | sort)
+
+# Port declarations of the ECP5 primitives (PLL, DDR cells), for lint only.
+ECP5_CELLS := $(TOOLS)/oss-cad-suite/share/yosys/ecp5/cells_bb.v
 
 # ULX3S 85F: LFE5U-85F-6BG381C
 NEXTPNR_DEVICE := --85k --package CABGA381 --speed 6
@@ -41,8 +45,10 @@ docs:
 
 # Lints the board top, then every rtl/ module on its own, with and without the
 # formal properties. Relies on one module per file, named after the file.
+# Generated and vendor files are waived in boards/ulx3s/lint.vlt.
 lint:
-	verilator --lint-only -Wall --top-module $(TOP) $(BOARD_RTL) $(RTL)
+	verilator --lint-only -Wall --top-module $(TOP) boards/ulx3s/lint.vlt \
+	    $(BOARD_RTL) $(BOARD_GEN) $(RTL) -v $(ECP5_CELLS)
 	@set -e; for f in $(RTL); do for d in "" "-DFORMAL"; do \
 	    echo "lint $$f $$d"; \
 	    verilator --lint-only -Wall $$d --top-module $$(basename $$f .sv) $(RTL); \
@@ -91,10 +97,10 @@ synth: $(BUILD)/$(TOP).json
 pnr:   $(BUILD)/$(TOP).config
 bit:   $(BUILD)/$(TOP).bit
 
-$(BUILD)/$(TOP).json: $(BOARD_RTL) $(RTL)
+$(BUILD)/$(TOP).json: $(BOARD_RTL) $(BOARD_GEN) $(RTL)
 	@mkdir -p $(BUILD)
 	yosys -m slang -q -l $(BUILD)/yosys.log \
-	    -p "read_slang --top $(TOP) $^; synth_ecp5 -top $(TOP) -json $@"
+	    -p "read_slang --top $(TOP) $^ $(ECP5_CELLS); synth_ecp5 -top $(TOP) -json $@"
 
 $(BUILD)/$(TOP).config: $(BUILD)/$(TOP).json $(LPF)
 	nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) \

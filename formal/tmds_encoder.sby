@@ -1,0 +1,27 @@
+# SymbiYosys job for rtl/video/tmds_encoder.sv.
+#   prove - round trip, control symbols and disparity bound hold for all time
+#   bmc   - the same for the first 20 clocks, with a real trace on failure
+#   cover - both DC-balancing choices are reachable
+
+[tasks]
+prove
+bmc
+cover
+
+[options]
+prove: mode prove
+bmc:   mode bmc
+cover: mode cover
+prove: depth 3
+bmc:   depth 20
+cover: depth 20
+
+[engines]
+smtbmc yices
+
+[script]
+read_slang --top tmds_encoder -D FORMAL tmds_encoder.sv
+prep -top tmds_encoder
+
+[files]
+rtl/video/tmds_encoder.sv
