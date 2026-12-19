@@ -1,10 +1,13 @@
 """cocotb test for the whole system: rtl/vgafpga_core.sv driven over its
 serial line, with the SDRAM model behind the pin registers (sim/cocotb/tb_core.sv).
 
-The test is the PC. It checks that the three register blocks answer at their
+The test is the PC. It checks that the register blocks answer at their
 addresses, that memory accesses work through the extra register stages of the
 board's pins, and that the memory self-test passes on a good memory, reports a
 broken data line correctly, and keeps the PC's own accesses waiting meanwhile.
+It also plays the monitor: with a picture in the SDRAM it compares whole lines
+of the video output with the memory contents, while the PC and the self-test
+use the memory at the same time.
 Every test ends by checking that the SDRAM model saw no rule broken.
 """
 
@@ -13,7 +16,7 @@ from pathlib import Path
 import cocotb
 import cocotb.utils
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, FallingEdge, Timer
+from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer
 from cocotb_tools.runner import get_runner
 
 from serial_pc import SerialPc
@@ -22,12 +25,16 @@ ROOT = Path(__file__).resolve().parents[2]
 
 CLK_HZ = 100_000_000
 CLK_NS = 10
+PIX_NS = 40
 BIT_NS = 1000
+H_ACTIVE, V_ACTIVE = 640, 480
+FB_W, FB_H = 320, 240
 
 ID, SCRATCH, BUTTONS, FRAMES = 0x0000, 0x0004, 0x000C, 0x0010
 MEM_ADDR, MEM_DATA, MEM_STATUS = 0x0100, 0x0104, 0x0108
 BIST_CTRL, BIST_END, BIST_SEED, BIST_ERRORS, BIST_ADDR, BIST_DATA = (
     0x0200, 0x0204, 0x0208, 0x020C, 0x0210, 0x0214)
+FB_CTRL, FB_BASE, FB_STATUS, FB_SIZE = 0x0300, 0x0304, 0x0308, 0x030C
 ID_VALUE = 0x5647_0001
 RUNNING, FINISHED, FAILED = 1, 2, 4
 
@@ -47,15 +54,17 @@ def sequence(seed, count):
 
 async def start(dut):
     cocotb.start_soon(Clock(dut.clk, CLK_NS, unit="ns").start())
+    cocotb.start_soon(Clock(dut.clk_pix, PIX_NS, unit="ns").start())
     dut.rst.value = 1
+    dut.rst_pix.value = 1
     dut.buttons.value = 0
-    dut.video_vsync.value = 0
     dut.fault_stuck0.value = 0
     pc = SerialPc(dut.uart_rxd, dut.uart_txd, BIT_NS)
     pc.start_receiver()
-    await ClockCycles(dut.clk, 3)
+    await ClockCycles(dut.clk_pix, 3)
     await FallingEdge(dut.clk)
     dut.rst.value = 0
+    dut.rst_pix.value = 0
     await Timer(3, unit="ns")  # serial bits at an odd phase to the clock
 
     # The SDRAM takes 200 us to start up.
@@ -111,16 +120,19 @@ async def registers_answer(dut):
     dut.buttons.value = 0b0100101
     assert await pc.read(BUTTONS) == 0b0100101
 
-    # Frame pulses come from another clock: here 640 ns long, at no fixed
-    # phase to ours. Each must be counted once.
+    # The frame counter counts the vsync pulses of the video output, which
+    # come from the pixel clock. Two of them are 16.7 ms apart.
     before = await pc.read(FRAMES)
-    for i in range(7):
-        await Timer(1003 + 7 * i, unit="ns")
-        dut.video_vsync.value = 1
-        await Timer(640, unit="ns")
-        dut.video_vsync.value = 0
-    await Timer(100, unit="ns")
-    assert await pc.read(FRAMES) == before + 7
+    await RisingEdge(dut.video_vsync)
+    await RisingEdge(dut.video_vsync)
+    await Timer(100, unit="us")
+    assert await pc.read(FRAMES) == before + 2
+
+    # Framebuffer registers after reset: off, at address 0, nothing late.
+    assert await pc.read(FB_CTRL) == 0
+    assert await pc.read(FB_BASE) == 0
+    assert await pc.read(FB_STATUS) == 0
+    assert await pc.read(FB_SIZE) == (FB_H << 16) | FB_W
 
     # Self-test registers before any run.
     assert await pc.read(BIST_CTRL) == 0
@@ -234,6 +246,94 @@ async def pc_access_waits_for_self_test(dut):
     no_model_errors(dut)
 
 
+def rgb565_to_888(word):
+    r5, g6, b5 = word >> 11, (word >> 5) & 0x3F, word & 0x1F
+    return (r5 << 3) | (r5 >> 2), (g6 << 2) | (g6 >> 4), (b5 << 3) | (b5 >> 2)
+
+
+async def capture_lines(dut, lines, wait_for_vsync=True):
+    """Play the monitor for one frame: return {display line: [640 x (r, g, b)]}
+    for the display lines asked for, starting at the next top of picture.
+    With wait_for_vsync=False the caller has seen this frame's vsync already."""
+    if wait_for_vsync:
+        await RisingEdge(dut.video_vsync)
+    got = {}
+    for line in range(max(lines) + 1):
+        await RisingEdge(dut.video_de)
+        if line in lines:
+            pixels = []
+            for _ in range(H_ACTIVE):
+                await FallingEdge(dut.clk_pix)
+                assert int(dut.video_de.value) == 1
+                pixels.append((int(dut.video_r.value), int(dut.video_g.value), int(dut.video_b.value)))
+            await FallingEdge(dut.clk_pix)
+            assert int(dut.video_de.value) == 0, "line longer than 640 pixels"
+            got[line] = pixels
+    return got
+
+
+@cocotb.test()
+async def framebuffer_on_screen(dut):
+    pc = await start(dut)
+
+    # A picture without sending 76800 words down the serial line: the
+    # self-test's sequence, which it leaves behind in the memory.
+    base, seed = 0x000400, 0x5EED
+    assert await run_bist(pc, base + FB_W * FB_H, seed) == FINISHED
+    words = sequence(seed, base + FB_W * FB_H)
+
+    def picture_line(display_line, at=base):
+        row = at + (display_line // 2) * FB_W
+        return [rgb565_to_888(words[row + x // 2]) for x in range(H_ACTIVE)]
+
+    # Off: the test pattern, whose outline is white.
+    lines = [0, 1, 2, 3, 240, 241, 477, 478, 479]
+    off = await capture_lines(dut, [0, 5])
+    assert off[0] == [(255, 255, 255)] * H_ACTIVE
+    assert off[5][0] == (255, 255, 255) and off[5][-1] == (255, 255, 255)
+    assert len(set(off[5])) == 8, "eight colour bars"
+
+    await pc.write(FB_BASE, base)
+    await pc.write(FB_CTRL, 1)
+    await RisingEdge(dut.video_vsync)   # let a whole frame start with it on
+    got = await capture_lines(dut, lines)
+    for line in lines:
+        assert got[line] == picture_line(line), f"display line {line}"
+
+    # The PC uses the memory while the picture is shown.
+    await mem_write(pc, 0x200000, [0x1357, 0x2468])
+    assert await mem_read(pc, 0x200000, 2) == [0x1357, 0x2468]
+
+    # So does the self-test, for a whole frame: started right after a vsync,
+    # the same run as before (which writes the same values again) is still
+    # going when the last line is shown; its writing pass covers the upper
+    # part of the picture and its reading pass the lower part. Display and
+    # self-test each get their own answers: the picture is right and the
+    # self-test finds no error.
+    await RisingEdge(dut.video_vsync)
+    await pc.write(BIST_CTRL, 1)
+    got = await capture_lines(dut, lines, wait_for_vsync=False)
+    assert await pc.read(BIST_CTRL) == RUNNING, "the self-test should outlast the frame"
+    for line in lines:
+        assert got[line] == picture_line(line), f"display line {line}, self-test running"
+    for _ in range(2000):
+        if await pc.read(BIST_CTRL) != RUNNING:
+            break
+    assert await pc.read(BIST_CTRL) == FINISHED
+    assert await pc.read(BIST_ERRORS) == 0
+
+    # A new base shows a different part of the memory from the next frame on.
+    shifted = base - 3 * FB_W - 7
+    await pc.write(FB_BASE, shifted)
+    await RisingEdge(dut.video_vsync)
+    got = await capture_lines(dut, [8, 9, 479])
+    for line in [8, 9, 479]:
+        assert got[line] == picture_line(line, shifted), f"display line {line}, moved"
+
+    assert await pc.read(FB_STATUS) == 0, "a line arrived too late"
+    no_model_errors(dut)
+
+
 def test_core():
     build_dir = ROOT / "build" / "cocotb" / "core"
     rtl = ROOT / "rtl"
@@ -251,9 +351,18 @@ def test_core():
             rtl / "common" / "fifo_sync.sv",
             rtl / "common" / "pipe_reg.sv",
             rtl / "common" / "sync_ff.sv",
+            rtl / "common" / "cdc_event.sv",
+            rtl / "common" / "ram_dual_clock.sv",
             rtl / "mem" / "mem_regs.sv",
             rtl / "mem" / "mem_bist.sv",
+            rtl / "mem" / "mem_arbiter.sv",
             rtl / "mem" / "sdram_ctrl.sv",
+            rtl / "video" / "video_timing.sv",
+            rtl / "video" / "test_pattern.sv",
+            rtl / "video" / "fb_regs.sv",
+            rtl / "video" / "fb_scanout.sv",
+            rtl / "video" / "fb_display.sv",
+            rtl / "video" / "fb_fetch.sv",
         ],
         hdl_toplevel="tb_core",
         build_args=["-Wall"],

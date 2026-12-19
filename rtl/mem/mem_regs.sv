@@ -9,7 +9,10 @@
 // Keep this table in step with sw/host/hostlink.py.
 //
 // This is the first bus target that makes the bridge wait: bus_ready stays low
-// until the SDRAM controller has taken a write, or has answered a read.
+// until the SDRAM controller has taken a write, or has answered a read, and
+// then comes one clock later, from a register. That clock is the price of
+// keeping the memory side's "ready" out of the bus's timing path: the bridge
+// decides what to do next from bus_ready within the same clock.
 module mem_regs (
     input  logic        clk,
     input  logic        rst,          // synchronous, active high
@@ -36,17 +39,16 @@ module mem_regs (
     localparam logic [7:0] A_STATUS = 8'h08;
 
     logic [23:0] addr;
-    logic        read_sent;  // read request taken by the controller, answer not back yet
+    logic        sent;     // request taken by the controller
+    logic        done;     // write taken or read answered: the bus access ends in this clock
+    logic [15:0] rdata_q;  // the word read
 
     wire data_access = bus_valid && (bus_addr == A_DATA);
 
-    assign req_valid = data_access && (bus_write || !read_sent);
+    assign req_valid = data_access && !sent;
     assign req_write = bus_write;
     assign req_addr  = addr;
     assign req_wdata = bus_wdata[15:0];
-
-    // A write is finished when the controller takes it; a read when the data is back.
-    wire data_done = bus_write ? req_ready : rsp_valid;
 
     always_comb begin
         unique case (bus_addr)
@@ -55,8 +57,8 @@ module mem_regs (
                 bus_rdata = {8'd0, addr};
             end
             A_DATA: begin
-                bus_ready = data_done;
-                bus_rdata = {16'd0, rsp_rdata};
+                bus_ready = done;
+                bus_rdata = {16'd0, rdata_q};
             end
             A_STATUS: begin
                 bus_ready = 1'b1;
@@ -71,16 +73,24 @@ module mem_regs (
 
     always_ff @(posedge clk) begin
         if (rst) begin
-            addr      <= '0;
-            read_sent <= 1'b0;
+            addr <= '0;
+            sent <= 1'b0;
+            done <= 1'b0;
         end else begin
             if (bus_valid && bus_write && bus_addr == A_ADDR) addr <= bus_wdata[23:0];
 
-            if (data_access && !bus_write) begin
-                if (req_ready) read_sent <= 1'b1;
-                if (rsp_valid) read_sent <= 1'b0;
+            if (data_access) begin
+                if (req_ready) sent <= 1'b1;
+                // A write is finished when the controller takes it; a read
+                // when the data is back.
+                if (bus_write ? req_ready : rsp_valid) done <= 1'b1;
+                if (rsp_valid) rdata_q <= rsp_rdata;
+                if (done) begin
+                    done <= 1'b0;
+                    sent <= 1'b0;
+                    addr <= addr + 24'd1;
+                end
             end
-            if (data_access && data_done) addr <= addr + 24'd1;
         end
     end
 

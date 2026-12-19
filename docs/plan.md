@@ -122,7 +122,13 @@ Phase 3:
    access to one register 1 to 65536 times with 16 bits per value, 2 bytes per value on the wire
    instead of 7. Proven by induction (address, count, every value, exactly the announced number
    of accesses). On the board: 50 k memory words/s each way, the limit of 1 Mbaud.
-4. Next: a 320x240 framebuffer in SDRAM, scanned out pixel-doubled and filled from the PC.
-   Scan-out needs several words per access (bursts) and an arbiter between the display and the
-   host. Repeat the phase scan once reads follow each other without a gap: with single-word
-   reads the old value lingers on the data pins, which hides the late edge of the read window.
+4. Done: a 320x240 RGB565 framebuffer in SDRAM, shown pixel-doubled, filled from the PC
+   (`hostlink.py fb pattern`, `fb image <file>`, `fb scroll`). `rtl/video/fb_scanout.sv` fetches
+   each line into a two-line buffer two display lines ahead; `rtl/mem/mem_arbiter.sv` (proven)
+   shares the controller between display, self-test and PC. Single-word reads turned out to be
+   enough: a line takes 2600 of the 6400 clocks available. On the board a picture loads in 1.5 s,
+   and a full self-test or PC traffic while it is shown makes no line late.
+5. Next: several words per access (bursts) in the SDRAM controller. Not needed for 320x240, but
+   needed for 640x480 and for the rasteriser's fill rate. Then repeat the phase scan: with
+   single-word reads the old value lingers on the data pins, which hides the late edge of the
+   read window.

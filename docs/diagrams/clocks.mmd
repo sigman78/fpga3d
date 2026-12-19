@@ -13,8 +13,8 @@ flowchart LR
     pll -->|"/ 4"| cshift["clk_shift<br/>125 MHz"]
 
     csdram --> dsdram["SDRAM clock pin only"]
-    csys --> dsys["host port, register bus,<br/>sys_regs, mem_regs, mem_bist,<br/>sdram_ctrl, SDRAM pin registers"]
-    cpix --> dpix["video_timing, test_pattern,<br/>tmds_encoder, blinky"]
+    csys --> dsys["host port, register bus,<br/>sys_regs, mem_regs, mem_bist,<br/>fb_regs, fb_fetch, mem_arbiter,<br/>sdram_ctrl, SDRAM pin registers"]
+    cpix --> dpix["video_timing, test_pattern,<br/>fb_display, tmds_encoder,<br/>blinky"]
     cshift --> dshift["tmds_serializer,<br/>GPDI output cells"]
 
     arst ==>|reset_sync| dsys
@@ -22,6 +22,9 @@ flowchart LR
     arst ==>|reset_sync| dshift
 
     dpix -.->|"vsync: registered, then<br/>sync_ff (2 flip-flops)"| dsys
+    dpix -.->|"line to fetch: cdc_event<br/>(a level that changes,<br/>data held still)"| dsys
+    dsys -.->|"pixels: line buffer RAM,<br/>written on one clock,<br/>read on the other"| dpix
+    dsys -.->|"framebuffer on/off:<br/>sync_ff"| dpix
     dpix -.->|"TMDS symbols: same PLL,<br/>5x clock, loaded mid-pixel"| dshift
     async -.->|"sync_ff<br/>(2 flip-flops)"| dsys
 

@@ -14,13 +14,21 @@ module tb_core #(
 ) (
     input  logic        clk,
     input  logic        rst,
+    input  logic        clk_pix,
+    input  logic        rst_pix,
 
     input  logic        uart_rxd,
     output logic        uart_txd,
     input  logic [6:0]  buttons,
-    input  logic        video_vsync,
     output logic [7:0]  led_value,
     output logic        led_override,
+
+    output logic [7:0]  video_r,
+    output logic [7:0]  video_g,
+    output logic [7:0]  video_b,
+    output logic        video_de,
+    output logic        video_hsync,
+    output logic        video_vsync,
 
     input  logic [15:0] fault_stuck0,
     output int unsigned model_errors

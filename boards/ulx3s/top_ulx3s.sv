@@ -1,5 +1,5 @@
-// ULX3S board wrapper: pads, clocks, reset and (for now) the test-pattern video
-// path. The rest of the system is rtl/vgafpga_core.sv.
+// ULX3S board wrapper: clocks, reset, pads and the DVI output stage. The
+// system itself is rtl/vgafpga_core.sv.
 // Port names must match boards/ulx3s/ulx3s_v20.lpf.
 module top_ulx3s #(
     parameter int unsigned UART_BAUD        = 1_000_000,  // 100 clocks per bit
@@ -51,16 +51,9 @@ module top_ulx3s #(
     reset_sync u_rst_pix   (.clk(clk_pix),   .arst(arst), .rst(rst_pix));
     reset_sync u_rst_shift (.clk(clk_shift), .arst(arst), .rst(rst_shift));
 
-    // ---- video: timing -> test pattern -> DVI ------------------------------------
-    logic [9:0] x, y;
-    logic       de, hsync, vsync;
+    // ---- the picture goes out as DVI over the GPDI connector ---------------------
     logic [7:0] r, g, b;
-
-    video_timing u_timing (
-        .clk(clk_pix), .rst(rst_pix), .x(x), .y(y), .de(de), .hsync(hsync), .vsync(vsync)
-    );
-
-    test_pattern u_pattern (.x(x), .y(y), .de(de), .r(r), .g(g), .b(b));
+    logic       de, hsync, vsync;
 
     logic [3:0][1:0] ddr;
     dvi_out u_dvi (
@@ -79,18 +72,11 @@ module top_ulx3s #(
 
     gpdi_out u_gpdi (.clk_shift(clk_shift), .ddr(ddr), .gpdi_dp(gpdi_dp));
 
-    // ---- the system: host port, registers, SDRAM controller ---------------------
-    // On clk_sys. What it gets from the pixel clock (vsync) and from the outside
-    // (buttons, serial input) it synchronises itself.
+    // ---- the system: host port, registers, SDRAM controller, video picture -------
+    // On clk_sys and clk_pix. What it gets from the outside (buttons, serial
+    // input) it synchronises itself.
     logic [7:0]  led_value;
     logic        led_override;
-
-    // vsync is the output of comparators and can flicker for a moment while
-    // the line counter changes. A signal sent to another clock must come
-    // straight from a register, or the far side may catch the flicker.
-    logic vsync_reg;
-    always_ff @(posedge clk_pix) vsync_reg <= vsync;
-
     logic        ctl_csn, ctl_rasn, ctl_casn, ctl_wen, ctl_dq_oe;
     logic [1:0]  ctl_ba, ctl_dqm;
     logic [12:0] ctl_a;
@@ -104,12 +90,19 @@ module top_ulx3s #(
     ) u_core (
         .clk         (clk_sys),
         .rst         (rst_sys),
+        .clk_pix     (clk_pix),
+        .rst_pix     (rst_pix),
         .uart_rxd    (ftdi_txd),
         .uart_txd    (ftdi_rxd),
         .buttons     (btn),
-        .video_vsync (vsync_reg),
         .led_value   (led_value),
         .led_override(led_override),
+        .video_r     (r),
+        .video_g     (g),
+        .video_b     (b),
+        .video_de    (de),
+        .video_hsync (hsync),
+        .video_vsync (vsync),
         .sdram_csn   (ctl_csn),
         .sdram_rasn  (ctl_rasn),
         .sdram_casn  (ctl_casn),

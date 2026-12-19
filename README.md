@@ -27,6 +27,10 @@ python sw/host/hostlink.py info      # show the system registers
 python sw/host/hostlink.py test      # exercise the link
 python sw/host/hostlink.py memtest   # test the SDRAM word by word from the PC
 python sw/host/hostlink.py bist      # in-FPGA self-test of all 32 MB, about 3 s a pass
+python sw/host/hostlink.py fb pattern          # test picture in the 320x240 framebuffer
+python sw/host/hostlink.py fb image cat.png    # any picture, scaled to fit
+python sw/host/hostlink.py fb scroll           # roll the picture by moving its address
+python sw/host/hostlink.py fb off              # back to the built-in test pattern
 python scripts/sdram_scan.py         # try a range of SDRAM pin timings on the board
 ```
 

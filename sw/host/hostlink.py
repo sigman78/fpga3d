@@ -15,10 +15,14 @@ From the shell (after `source scripts/env.sh`):
     python sw/host/hostlink.py test
     python sw/host/hostlink.py memtest
     python sw/host/hostlink.py bist
+    python sw/host/hostlink.py fb pattern        # a test picture in the framebuffer
+    python sw/host/hostlink.py fb image cat.png  # any picture Pillow can open
+    python sw/host/hostlink.py fb scroll         # move the picture with FB_BASE
+    python sw/host/hostlink.py fb off            # back to the built-in test pattern
 
 The wire format is in rtl/host/host_bridge.sv and the register tables in
-rtl/host/sys_regs.sv, rtl/mem/mem_regs.sv and rtl/mem/mem_bist.sv; the
-addresses below must stay in step with those tables.
+rtl/host/sys_regs.sv, rtl/mem/mem_regs.sv, rtl/mem/mem_bist.sv and
+rtl/video/fb_regs.sv; the addresses below must stay in step with those tables.
 """
 
 import argparse
@@ -48,6 +52,11 @@ BIST_ERRORS = 0x020C
 BIST_ADDR = 0x0210
 BIST_DATA = 0x0214
 BIST_RUNNING, BIST_FINISHED, BIST_FAILED = 1, 2, 4
+
+FB_CTRL = 0x0300
+FB_BASE = 0x0304
+FB_STATUS = 0x0308
+FB_SIZE = 0x030C
 
 ID_VALUE = 0x5647_0001
 LED_OVERRIDE = 0x100
@@ -150,6 +159,27 @@ class HostLink:
         self.write(MEM_ADDR, addr)
         return self.read_block(MEM_DATA, count)
 
+
+    def fb_size(self):
+        """(width, height) of the framebuffer in pixels."""
+        size = self.read(FB_SIZE)
+        return size & 0xFFFF, size >> 16
+
+    def fb_load(self, image, base=0):
+        """Write a Pillow image into the SDRAM at word address `base`, one
+        RGB565 word per pixel, line after line. Returns the seconds it took."""
+        pixels = image.convert("RGB").tobytes()
+        words = [((pixels[i] >> 3) << 11) | ((pixels[i + 1] >> 2) << 5) | (pixels[i + 2] >> 3)
+                 for i in range(0, len(pixels), 3)]
+        started = time.perf_counter()
+        self.mem_write(base, words)
+        self.read(ID)  # the reply comes once everything before it has been done
+        return time.perf_counter() - started
+
+    def fb_show(self, base=0, on=True):
+        """Show the framebuffer at `base` (from the next frame), or the test pattern."""
+        self.write(FB_BASE, base)
+        self.write(FB_CTRL, int(on))
 
     def bist(self, words=MEM_WORDS, seed=0xACE1, timeout=30.0):
         """Run the in-FPGA memory self-test over the first `words` words.
@@ -389,6 +419,80 @@ def cmd_bist(link, args):
     return 1 if total else 0
 
 
+def test_picture(width, height):
+    """A picture that shows at a glance whether every pixel is where it should
+    be: a white outline one pixel wide, colour ramps, colour bars, a patch of
+    single-pixel checkerboard, and a marker in the top left corner."""
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (width, height))
+    px = image.load()
+    for y in range(height):
+        for x in range(width):
+            px[x, y] = (255 * x // (width - 1), 255 * y // (height - 1), 255 - 255 * (x + y) // (width + height - 2))
+    draw = ImageDraw.Draw(image)
+    bars = [(255, 255, 255), (255, 255, 0), (0, 255, 255), (0, 255, 0),
+            (255, 0, 255), (255, 0, 0), (0, 0, 255), (0, 0, 0)]
+    top, bar_w = height * 3 // 4, width // len(bars)
+    for i, colour in enumerate(bars):
+        draw.rectangle([i * bar_w, top, (i + 1) * bar_w - 1, height - 1], fill=colour)
+    for y in range(64):          # one framebuffer pixel = 2x2 on screen
+        for x in range(64):
+            px[width // 2 - 32 + x, height // 2 - 48 + y] = (255, 255, 255) if (x ^ y) & 1 else (0, 0, 0)
+    draw.rectangle([0, 0, width - 1, height - 1], outline=(255, 255, 255))
+    draw.rectangle([4, 4, 19, 11], fill=(255, 0, 0))   # top left: red, then green, then blue
+    draw.rectangle([20, 4, 35, 11], fill=(0, 255, 0))
+    draw.rectangle([36, 4, 51, 11], fill=(0, 0, 255))
+    draw.text((8, 16), f"vgafpga framebuffer {width}x{height} RGB565", fill=(255, 255, 255))
+    return image
+
+
+def cmd_fb(link, args):
+    width, height = link.fb_size()
+    if (width, height) == (0, 0):
+        print("this bitstream has no framebuffer")
+        return 1
+
+    if args.action == "off":
+        link.fb_show(on=False)
+    elif args.action == "on":
+        link.fb_show(args.base)
+    elif args.action == "fill":
+        from PIL import Image
+        colour = ((args.colour >> 16) & 0xFF, (args.colour >> 8) & 0xFF, args.colour & 0xFF)
+        seconds = link.fb_load(Image.new("RGB", (width, height), colour), args.base)
+        link.fb_show(args.base)
+        print(f"{width}x{height} filled in {seconds:.2f} s")
+    elif args.action in ("pattern", "image"):
+        if args.action == "pattern":
+            image = test_picture(width, height)
+        else:
+            from PIL import Image, ImageOps
+            image = ImageOps.pad(Image.open(args.file).convert("RGB"), (width, height))
+        seconds = link.fb_load(image, args.base)
+        link.fb_show(args.base)
+        print(f"{width}x{height} picture loaded in {seconds:.2f} s ({width * height / seconds / 1000:.1f} k pixels/s)")
+    elif args.action == "scroll":
+        # Two copies of the picture one above the other; moving FB_BASE down a
+        # line at a time rolls it. Each change takes effect between frames.
+        image = test_picture(width, height)
+        link.fb_load(image, args.base)
+        link.fb_load(image, args.base + width * height)
+        link.write(FB_STATUS, 1)
+        frames_before = link.read(FRAMES)
+        started = time.perf_counter()
+        for step in range(args.frames):
+            link.fb_show(args.base + (step % height) * width)
+            time.sleep(max(0.0, started + (step + 1) / 60 - time.perf_counter()))
+        link.fb_show(args.base)
+        print(f"{args.frames} base changes over {link.read(FRAMES) - frames_before} frames")
+
+    late = link.read(FB_STATUS) & 1
+    print(f"framebuffer {'shown' if link.read(FB_CTRL) & 1 else 'off (test pattern)'}, "
+          f"base 0x{link.read(FB_BASE):06x}, {'a line arrived too late' if late else 'no late lines'}")
+    return 1 if late else 0
+
+
 def main():
     number = lambda text: int(text, 0)  # accepts 0x.. as well as decimal
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -424,6 +528,14 @@ def main():
     p.add_argument("--passes", type=int, default=2)
     p.add_argument("--seed", type=int, default=1)
     p.set_defaults(func=cmd_bist)
+
+    p = sub.add_parser("fb", help="framebuffer: load and show a picture")
+    p.add_argument("action", choices=["pattern", "image", "fill", "scroll", "on", "off"])
+    p.add_argument("file", nargs="?", help="picture file, for `image`")
+    p.add_argument("--base", type=number, default=0, help="memory word address of the picture")
+    p.add_argument("--colour", type=number, default=0x204080, help="0xRRGGBB, for `fill`")
+    p.add_argument("--frames", type=int, default=480, help="steps, for `scroll`")
+    p.set_defaults(func=cmd_fb)
 
     args = parser.parse_args()
     try:

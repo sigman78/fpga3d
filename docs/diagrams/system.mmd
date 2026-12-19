@@ -13,20 +13,25 @@ flowchart TB
     subgraph fpga["ECP5-85F - boards/ulx3s/top_ulx3s.sv"]
         pll["pll_sys<br/>PLL"]
 
-        subgraph sys["clk_sys 100 MHz - rtl/vgafpga_core.sv"]
+        subgraph sys["clk_sys 100 MHz"]
             host["host_uart<br/>serial bytes<br/>to register bus"]
             sysregs["sys_regs<br/>ID, LEDs, buttons,<br/>frame counter"]
             memregs["mem_regs<br/>word access<br/>for the PC"]
             bist["mem_bist<br/>self-test"]
+            fbregs["fb_regs<br/>on/off, address<br/>of the picture"]
+            fetch["fb_fetch<br/>reads one line<br/>of 320 pixels"]
+            arb["mem_arbiter<br/>display first"]
             ctrl["sdram_ctrl<br/>one word<br/>per request"]
             sync["sync_ff<br/>synchronisers"]
         end
 
         pads["sdram_pads<br/>registers in<br/>the I/O cells"]
+        linebuf["line buffer<br/>2 lines, RAM with<br/>two clocks"]
 
         subgraph pix["clk_pix 25 MHz"]
             timing["video_timing<br/>x, y, sync"]
             pattern["test_pattern"]
+            display["fb_display<br/>each pixel 2x2,<br/>RGB565 to 888"]
             enc["tmds_encoder<br/>x3"]
             blinky["blinky<br/>life sign"]
         end
@@ -42,15 +47,22 @@ flowchart TB
     host -->|register bus| sysregs
     host -->|register bus| memregs
     host -->|register bus| bist
-    memregs -->|requests| ctrl
-    bist -->|requests| ctrl
+    host -->|register bus| fbregs
+    fbregs --> fetch
+    memregs -->|requests| arb
+    bist -->|requests| arb
+    fetch -->|requests| arb
+    arb --> ctrl
+    fetch -->|pixels| linebuf
+    linebuf -->|pixels| display
+    display -.->|"which line<br/>to fetch"| fetch
     ctrl <--> pads
     pads <-->|"command, address,<br/>16 data lines"| sdram
 
     osc --> pll
     pll -.->|"clk_sdram<br/>100 MHz, delayed"| pads
 
-    timing --> pattern --> enc --> ser --> gpdi
+    timing --> pattern --> display --> enc --> ser --> gpdi
     gpdi -->|"GPDI: 3 data lanes<br/>+ clock, 250 Mbit/s"| monitor
 
     timing -.->|vsync| sync
@@ -64,8 +76,10 @@ flowchart TB
     classDef shiftd fill:#fef3c7,stroke:#b45309,color:#0f172a
     classDef board fill:#f1f5f9,stroke:#475569,color:#0f172a
     classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
-    class host,sysregs,memregs,bist,ctrl,sync sysd
-    class timing,pattern,enc,blinky pixd
+    classDef both fill:#e0f2f1,stroke:#0f766e,color:#0f172a
+    class host,sysregs,memregs,bist,fbregs,fetch,arb,ctrl,sync sysd
+    class timing,pattern,display,enc,blinky pixd
     class ser,gpdi shiftd
     class pll,pads board
+    class linebuf both
     class pc,ftdi,osc,btn,leds,sdram,monitor ext

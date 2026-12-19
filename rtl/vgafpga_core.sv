@@ -1,29 +1,54 @@
-// The board-independent system on one clock: host port, register bus and its
-// targets, SDRAM controller. A board wrapper supplies the clock and reset,
-// connects the serial lines and turns the SDRAM signals into pins.
+// The board-independent system: host port, register bus and its targets,
+// SDRAM controller, and the video picture. A board wrapper supplies the clocks
+// and resets, connects the serial lines, turns the SDRAM signals into pins and
+// sends the picture to the display.
+//
+// Two clocks: clk is the system clock; clk_pix is the pixel clock, used by the
+// video timing, the test pattern and the display half of the framebuffer
+// (rtl/video/fb_scanout.sv is where the two meet). They need no fixed relation.
 //
 // Register bus address map (top byte of the 16-bit address picks the target):
 //   0x00..  rtl/host/sys_regs.sv   ID, scratch, LEDs, buttons, frame counter
 //   0x01..  rtl/mem/mem_regs.sv    word-at-a-time memory access for the PC
 //   0x02..  rtl/mem/mem_bist.sv    memory self-test
+//   0x03..  rtl/video/fb_regs.sv   framebuffer
 // Any other address reads as zero and ignores writes.
 module vgafpga_core #(
     parameter int unsigned CLK_HZ            = 100_000_000,
     parameter int unsigned UART_BAUD         = 1_000_000,
     parameter int unsigned HOST_FIFO_DEPTH   = 1024,
     parameter int unsigned SDRAM_CAS_LATENCY = 2,
-    parameter int unsigned SDRAM_READ_DELAY  = SDRAM_CAS_LATENCY
+    parameter int unsigned SDRAM_READ_DELAY  = SDRAM_CAS_LATENCY,
+    // Video mode, as in rtl/video/video_timing.sv: 640x480 @ 60 Hz. The
+    // framebuffer is half as wide and half as high.
+    parameter int unsigned H_ACTIVE = 640,
+    parameter int unsigned H_FP     = 16,
+    parameter int unsigned H_SYNC   = 96,
+    parameter int unsigned H_BP     = 48,
+    parameter int unsigned V_ACTIVE = 480,
+    parameter int unsigned V_FP     = 10,
+    parameter int unsigned V_SYNC   = 2,
+    parameter int unsigned V_BP     = 33
 ) (
     input  logic        clk,
-    input  logic        rst,           // synchronous, active high
+    input  logic        rst,           // synchronous to clk, active high
+    input  logic        clk_pix,
+    input  logic        rst_pix,       // synchronous to clk_pix, active high
 
     input  logic        uart_rxd,      // asynchronous
     output logic        uart_txd,
 
     input  logic [6:0]  buttons,       // asynchronous
-    input  logic        video_vsync,   // from the video clock: one pulse per frame, many clocks long
     output logic [7:0]  led_value,
     output logic        led_override,
+
+    // The picture, on clk_pix. Sync signals are high during the pulse.
+    output logic [7:0]  video_r,
+    output logic [7:0]  video_g,
+    output logic [7:0]  video_b,
+    output logic        video_de,
+    output logic        video_hsync,
+    output logic        video_vsync,
 
     output logic        sdram_csn,
     output logic        sdram_rasn,
@@ -36,11 +61,18 @@ module vgafpga_core #(
     output logic        sdram_dq_oe,
     input  logic [15:0] sdram_dq_in
 );
+    localparam int unsigned H_TOTAL = H_ACTIVE + H_FP + H_SYNC + H_BP;
+    localparam int unsigned V_TOTAL = V_ACTIVE + V_FP + V_SYNC + V_BP;
+    localparam int unsigned XW      = $clog2(H_TOTAL);
+    localparam int unsigned YW      = $clog2(V_TOTAL);
+
     // ---- signals from other clocks ---------------------------------------------
     logic [6:0] buttons_s;
     logic       vsync_s, vsync_q;
 
     sync_ff #(.WIDTH(7)) u_sync_buttons (.clk(clk), .d(buttons), .q(buttons_s));
+    // video_vsync comes straight from a register on clk_pix, as a signal sent
+    // to another clock must.
     sync_ff #(.WIDTH(1)) u_sync_vsync   (.clk(clk), .d(video_vsync), .q(vsync_s));
 
     // The frame counter needs one tick per frame; the synchronised pulse lasts
@@ -71,8 +103,9 @@ module vgafpga_core #(
     wire         sel_sys  = (bus_addr[15:8] == 8'h00);
     wire         sel_mem  = (bus_addr[15:8] == 8'h01);
     wire         sel_bist = (bus_addr[15:8] == 8'h02);
-    logic        sys_ready, mem_ready, bist_ready;
-    logic [31:0] sys_rdata, mem_rdata, bist_rdata;
+    wire         sel_fb   = (bus_addr[15:8] == 8'h03);
+    logic        sys_ready, mem_ready, bist_ready, fb_ready;
+    logic [31:0] sys_rdata, mem_rdata, bist_rdata, fb_rdata;
 
     always_comb begin
         bus_ready = 1'b1;
@@ -86,6 +119,9 @@ module vgafpga_core #(
         end else if (sel_bist) begin
             bus_ready = bist_ready;
             bus_rdata = bist_rdata;
+        end else if (sel_fb) begin
+            bus_ready = fb_ready;
+            bus_rdata = fb_rdata;
         end
     end
 
@@ -105,18 +141,23 @@ module vgafpga_core #(
         .led_override(led_override)
     );
 
-    // ---- memory: two users, one SDRAM controller ------------------------------
-    // While a self-test runs it owns the memory and the PC's accesses wait.
-    // The PC cannot start a self-test in the middle of one of its own accesses,
-    // because both arrive over the same one-at-a-time register bus.
+    // ---- memory: three users, one SDRAM controller -----------------------------
+    // rtl/mem/mem_arbiter.sv shares the controller, lowest port first:
+    //   0  the display, which must have each line in time
+    //   1  the self-test
+    //   2  the PC
+    // A pipeline register, registered in both directions, sits between the
+    // PC's requests and the arbiter: those come out of the bus address decode
+    // late in the clock, and inside the arbiter every user's "ready" depends
+    // on every user's "valid". The arbiter's own output is a register too.
+    // Neither costs speed: the controller takes 8 clocks per access, and the
+    // next request waits in a register meanwhile.
     //
-    // The chosen request goes through a pipeline register on its way to the
-    // controller, registered in both directions. Without it one clock would
-    // have to cover the bus address decode, the user's request logic, this
-    // choice and the controller's decision (and the same way back for
-    // "ready"), which does not fit in 10 ns. It costs nothing in speed: the
-    // controller takes 8 clocks per access, and the next request waits in the
-    // register meanwhile.
+    // While a self-test runs, the PC's accesses are held back altogether, so
+    // that it cannot change memory between the test's two passes. They are
+    // held on both sides of the pipeline register: the bus access waits, and
+    // a write that the PC finished just before starting the test, if it is
+    // still in the register, is written after the test rather than during it.
     logic        mem_req_valid, mem_req_ready, mem_req_write, mem_rsp_valid;
     logic [23:0] mem_req_addr;
     logic [15:0] mem_req_wdata;
@@ -125,33 +166,57 @@ module vgafpga_core #(
     logic [23:0] bist_req_addr;
     logic [15:0] bist_req_wdata;
 
-    logic        sel_req_valid, sel_req_ready, sel_req_write;
-    logic [23:0] sel_req_addr;
-    logic [15:0] sel_req_wdata;
+    logic        fb_req_valid, fb_req_ready, fb_rsp_valid;
+    logic [23:0] fb_req_addr;
+
+    logic        pc_req_valid, pc_req_ready, pc_req_write;
+    logic [23:0] pc_req_addr;
+    logic [15:0] pc_req_wdata;
+    logic        mem_pipe_ready;
 
     logic        req_valid, req_ready, req_write, rsp_valid, init_done;
     logic [23:0] req_addr;
-    logic [15:0] req_wdata, rsp_rdata;
+    logic [15:0] req_wdata, rsp_rdata, user_rdata;
 
-    assign sel_req_valid  = bist_busy ? bist_req_valid : mem_req_valid;
-    assign sel_req_write  = bist_busy ? bist_req_write : mem_req_write;
-    assign sel_req_addr   = bist_busy ? bist_req_addr  : mem_req_addr;
-    assign sel_req_wdata  = bist_busy ? bist_req_wdata : mem_req_wdata;
-    assign bist_req_ready = sel_req_ready &&  bist_busy;
-    assign mem_req_ready  = sel_req_ready && !bist_busy;
+    logic [2:0]  arb_ready, arb_rsp_valid;
+    assign fb_req_ready   = arb_ready[0];
+    assign bist_req_ready = arb_ready[1];
+    assign pc_req_ready   = arb_ready[2];
+    assign fb_rsp_valid   = arb_rsp_valid[0];
+    assign bist_rsp_valid = arb_rsp_valid[1];
+    assign mem_rsp_valid  = arb_rsp_valid[2];
 
-    pipe_reg #(.WIDTH(1 + 24 + 16), .REGISTER_READY(1'b1)) u_req_pipe (
+    assign mem_req_ready = mem_pipe_ready && !bist_busy;
+
+    pipe_reg #(.WIDTH(1 + 24 + 16), .REGISTER_READY(1'b1)) u_pc_pipe (
         .clk      (clk),
         .rst      (rst),
-        .in_data  ({sel_req_write, sel_req_addr, sel_req_wdata}),
-        .in_valid (sel_req_valid),
-        .in_ready (sel_req_ready),
-        .out_data ({req_write, req_addr, req_wdata}),
-        .out_valid(req_valid),
-        .out_ready(req_ready)
+        .in_data  ({mem_req_write, mem_req_addr, mem_req_wdata}),
+        .in_valid (mem_req_valid && !bist_busy),
+        .in_ready (mem_pipe_ready),
+        .out_data ({pc_req_write, pc_req_addr, pc_req_wdata}),
+        .out_valid(pc_req_valid),
+        .out_ready(pc_req_ready)
     );
-    assign bist_rsp_valid = rsp_valid &&  bist_busy;
-    assign mem_rsp_valid  = rsp_valid && !bist_busy;
+
+    mem_arbiter #(.PORTS(3), .AW(24)) u_arbiter (
+        .clk         (clk),
+        .rst         (rst),
+        .req_valid   ({pc_req_valid && !bist_busy, bist_req_valid, fb_req_valid}),
+        .req_ready   (arb_ready),
+        .req_write   ({pc_req_write, bist_req_write, 1'b0}),
+        .req_addr    ({pc_req_addr, bist_req_addr, fb_req_addr}),
+        .req_wdata   ({pc_req_wdata, bist_req_wdata, 16'h0000}),
+        .rsp_valid   (arb_rsp_valid),
+        .rsp_rdata   (user_rdata),
+        .out_valid   (req_valid),
+        .out_ready   (req_ready),
+        .out_write   (req_write),
+        .out_addr    (req_addr),
+        .out_wdata   (req_wdata),
+        .in_rsp_valid(rsp_valid),
+        .in_rsp_rdata(rsp_rdata)
+    );
 
     mem_regs u_mem_regs (
         .clk      (clk),
@@ -168,7 +233,7 @@ module vgafpga_core #(
         .req_addr (mem_req_addr),
         .req_wdata(mem_req_wdata),
         .rsp_valid(mem_rsp_valid),
-        .rsp_rdata(rsp_rdata),
+        .rsp_rdata(user_rdata),
         .init_done(init_done)
     );
 
@@ -188,7 +253,7 @@ module vgafpga_core #(
         .req_addr (bist_req_addr),
         .req_wdata(bist_req_wdata),
         .rsp_valid(bist_rsp_valid),
-        .rsp_rdata(rsp_rdata)
+        .rsp_rdata(user_rdata)
     );
 
     sdram_ctrl #(
@@ -216,5 +281,70 @@ module vgafpga_core #(
         .sdram_dq_out(sdram_dq_out),
         .sdram_dq_oe (sdram_dq_oe),
         .sdram_dq_in (sdram_dq_in)
+    );
+
+    // ---- video: timing, test pattern, framebuffer -----------------------------
+    logic        fb_show, fb_overrun;
+    logic [23:0] fb_base;
+
+    fb_regs #(.WIDTH(H_ACTIVE / 2), .HEIGHT(V_ACTIVE / 2), .AW(24)) u_fb_regs (
+        .clk      (clk),
+        .rst      (rst),
+        .bus_valid(bus_valid && sel_fb),
+        .bus_write(bus_write),
+        .bus_addr (bus_addr[7:0]),
+        .bus_wdata(bus_wdata),
+        .bus_ready(fb_ready),
+        .bus_rdata(fb_rdata),
+        .show     (fb_show),
+        .base     (fb_base),
+        .overrun  (fb_overrun)
+    );
+
+    logic [XW-1:0] x;
+    logic [YW-1:0] y;
+    logic          de, hsync, vsync;
+    logic [7:0]    pattern_r, pattern_g, pattern_b;
+
+    video_timing #(
+        .H_ACTIVE(H_ACTIVE), .H_FP(H_FP), .H_SYNC(H_SYNC), .H_BP(H_BP),
+        .V_ACTIVE(V_ACTIVE), .V_FP(V_FP), .V_SYNC(V_SYNC), .V_BP(V_BP)
+    ) u_timing (
+        .clk(clk_pix), .rst(rst_pix), .x(x), .y(y), .de(de), .hsync(hsync), .vsync(vsync)
+    );
+
+    test_pattern #(.H_ACTIVE(H_ACTIVE), .V_ACTIVE(V_ACTIVE), .XW(XW), .YW(YW)) u_pattern (
+        .x(x), .y(y), .de(de), .r(pattern_r), .g(pattern_g), .b(pattern_b)
+    );
+
+    fb_scanout #(
+        .H_ACTIVE(H_ACTIVE), .V_ACTIVE(V_ACTIVE), .V_TOTAL(V_TOTAL), .XW(XW), .YW(YW), .AW(24)
+    ) u_scanout (
+        .clk_sys  (clk),
+        .rst_sys  (rst),
+        .show     (fb_show),
+        .base     (fb_base),
+        .overrun  (fb_overrun),
+        .req_valid(fb_req_valid),
+        .req_ready(fb_req_ready),
+        .req_addr (fb_req_addr),
+        .rsp_valid(fb_rsp_valid),
+        .rsp_rdata(user_rdata),
+        .clk_pix  (clk_pix),
+        .rst_pix  (rst_pix),
+        .x        (x),
+        .y        (y),
+        .de       (de),
+        .hsync    (hsync),
+        .vsync    (vsync),
+        .alt_r    (pattern_r),
+        .alt_g    (pattern_g),
+        .alt_b    (pattern_b),
+        .r        (video_r),
+        .g        (video_g),
+        .b        (video_b),
+        .de_out   (video_de),
+        .hsync_out(video_hsync),
+        .vsync_out(video_vsync)
     );
 endmodule

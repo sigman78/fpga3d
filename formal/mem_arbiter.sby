@@ -1,0 +1,31 @@
+# SymbiYosys job for rtl/mem/mem_arbiter.sv, at 3 ports, 4-bit addresses and a
+# queue of 4 reads.
+#   prove - one user served at a time, lowest port first; what it handed over
+#           is what the controller is offered, unchanged until taken; every
+#           answer goes to the port whose read it answers; for all time
+#   bmc   - the same for the first 25 clocks, with a real trace on failure
+#   cover - port 0 served ahead of the last port, the last port served, answers
+#           to the first and last port, requests held back by a full queue
+
+[tasks]
+prove
+bmc
+cover
+
+[options]
+prove: mode prove
+bmc:   mode bmc
+cover: mode cover
+prove: depth 4
+bmc:   depth 25
+cover: depth 25
+
+[engines]
+smtbmc yices
+
+[script]
+read_slang --top mem_arbiter -D FORMAL -G PORTS=3 -G AW=4 -G TAG_DEPTH=4 mem_arbiter.sv
+prep -top mem_arbiter
+
+[files]
+rtl/mem/mem_arbiter.sv

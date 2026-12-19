@@ -64,6 +64,7 @@ module mem_bist #(
     logic [15:0]   seed;
 
     logic [AW:0]   next_addr;   // next address to request
+    logic          ask;         // there is a next address to request in this pass
     logic [15:0]   next_data;   // sequence value for next_addr (fill pass)
     logic [AW:0]   check_addr;  // address of the next answer to arrive
     logic [15:0]   check_data;  // sequence value expected for check_addr
@@ -73,7 +74,10 @@ module mem_bist #(
     logic [15:0]   fail_expected, fail_read;
 
     assign busy      = (state != S_IDLE);
-    assign req_valid = busy && (next_addr != end_addr);
+    // `ask` is a register, kept in step with next_addr, so that req_valid does
+    // not have a 25-bit comparison in front of it: other users' "ready" depends
+    // on it through the arbiter.
+    assign req_valid = busy && ask;
     assign req_write = (state == S_FILL);
     assign req_addr  = next_addr[AW-1:0];
     assign req_wdata = next_data;
@@ -96,6 +100,7 @@ module mem_bist #(
             if (req_valid && req_ready) begin
                 next_addr <= next_addr + 1'b1;
                 next_data <= lfsr_next(next_data);
+                ask       <= (next_addr + 1'b1 != end_addr);
             end
 
             unique case (state)
@@ -105,11 +110,13 @@ module mem_bist #(
                     errors     <= '0;
                     next_addr  <= '0;
                     next_data  <= seed;
+                    ask        <= (end_addr != '0);
                 end
 
-                S_FILL: if (next_addr == end_addr) begin
+                S_FILL: if (!ask) begin
                     state      <= S_CHECK;
                     next_addr  <= '0;
+                    ask        <= (end_addr != '0);
                     check_addr <= '0;
                     check_data <= seed;
                 end
