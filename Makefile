@@ -30,11 +30,14 @@ UART_BAUD ?= 1000000
 SDRAM_PHASE_DEG  ?= 198
 SDRAM_READ_DELAY ?= 6
 
+# How many lint runs, test files and formal jobs to run side by side.
+JOBS ?= $(shell nproc)
+
 .PHONY: help bootstrap docs lint synth pnr bit prog flash sim view test formal check clean
 
 help:
 	@echo "setup:   bootstrap  docs"
-	@echo "checks:  lint  sim  test  formal  check (= all four)"
+	@echo "checks:  lint  sim  test  formal  check (= all four); run side by side, JOBS=N to limit"
 	@echo "view:    live window showing the simulated video output (needs libsdl2-dev)"
 	@echo "build:   synth  pnr  bit"
 	@echo "board:   prog (load into SRAM, lost at power-off)  flash (write SPI flash)"
@@ -49,15 +52,14 @@ docs:
 # --- host-side checks ---------------------------------------------------------
 
 # Lints the board top, then every rtl/ module on its own, with and without the
-# formal properties. Relies on one module per file, named after the file.
-# Vendor files are waived in boards/ulx3s/lint.vlt.
+# formal properties (JOBS at a time). Relies on one module per file, named
+# after the file. Vendor files are waived in boards/ulx3s/lint.vlt.
 lint:
 	verilator --lint-only -Wall --top-module $(TOP) boards/ulx3s/lint.vlt \
 	    $(BOARD_RTL) $(RTL) -v $(ECP5_CELLS)
-	@set -e; for f in $(RTL); do for d in "" "-DFORMAL"; do \
-	    echo "lint $$f $$d"; \
-	    verilator --lint-only -Wall $$d --top-module $$(basename $$f .sv) $(RTL); \
-	done; done
+	@for f in $(RTL); do echo "$$f"; echo "$$f -DFORMAL"; done | xargs -P $(JOBS) -L 1 bash -c \
+	    'verilator --lint-only -Wall $$1 --top-module $$(basename $$0 .sv) $(RTL) || { echo "lint failed: $$0 $$1"; exit 1; }'
+	@echo "lint: $(words $(RTL)) modules, each with and without FORMAL"
 	verilator --lint-only -Wall --top-module top_sim sim/verilator/top_sim.sv $(RTL)
 
 # The video simulator is built twice from the same sources: headless for
@@ -83,16 +85,20 @@ view:
 	    -LDFLAGS "$$(pkg-config --libs sdl2)" $(SIM_VIDEO_SRC)
 	$(BUILD)/sim/view/sim_video
 
+# Each test file builds in its own directory, so they can run side by side.
 test:
-	pytest
+	pytest -n $(JOBS)
+
+# The .sby files run JOBS at a time; sby runs the tasks inside each in parallel
+# too. A job that fails makes the target fail once all have finished.
+# To run one file only: make formal SBY=formal/pipe_reg.sby
+SBY ?= $(sort $(wildcard formal/*.sby))
 
 formal:
 	@mkdir -p $(BUILD)/formal
-	@set -e; for f in formal/*.sby; do \
-	    sby -f --prefix $(BUILD)/formal/$$(basename $$f .sby) $$f \
-	        | grep -E "DONE|reached cover|failed assertion|ERROR"; \
-	    test $${PIPESTATUS[0]} -eq 0; \
-	done
+	@printf '%s\n' $(SBY) | xargs -P $(JOBS) -I{} bash -c 'set -o pipefail; \
+	    sby -f --prefix $(BUILD)/formal/$$(basename {} .sby) {} \
+	        | grep --line-buffered -E "DONE|reached cover|failed assertion|ERROR"'
 
 check: lint sim test formal
 
