@@ -63,7 +63,8 @@ python sw/host/gfx.py demo      # sprites bouncing over a background, Ctrl-C sto
 python sw/host/gfx.py check     # random drawing, compared with the reference model
 python sw/host/raster.py demo   # lit, textured solids turning through each other over a tiled floor
                                 # (--affine: no perspective, --no-mip: no smaller copies of the textures,
-                                #  --no-floor, --solids 1: 60 frames a second,
+                                #  --no-floor, --solids 1 to 3,
+                                #  --slow: watch a frame being made, triangle by triangle,
                                 #  --plain: no textures, --blocky: no filtering, --flat: one colour a triangle)
 python sw/host/raster.py check  # random triangles, compared with the reference model
 ```

@@ -11,6 +11,7 @@ the plane through the corners there, in exact arithmetic.
 
 import math
 import random
+import time
 import sys
 from fractions import Fraction
 from pathlib import Path
@@ -1250,6 +1251,36 @@ def test_mip_base_at_its_ends():
     assert raster.triangle_words(a, b, c, uvs=uvs, wrap=64, mip=5000)[-1] == 0x7FFF
     assert raster.triangle_words(a, b, c, uvs=uvs, wrap=64, mip=-5000)[-1] == 0x8000
     assert rm.mip_level(rm.Q_ONE, 0x7FFF, 8) == 8
+
+
+def test_slow_waits_after_each_triangle():
+    """With slow(), each triangle is followed by a question to the FPGA
+    (whose answer comes when the triangle is drawn) and a pause; without, by
+    neither. The picture is the same."""
+    pictures = []
+    for pause in (0.02, 0):
+        mem, model, link, r = setup()
+        asked = []
+        read = link.read
+        link.read = lambda addr: asked.append(len(link.sent)) or read(addr)
+        r.clear_depth()
+        r.slow(pause)
+        started = time.perf_counter()
+        for n in range(3):
+            r.triangle((2 + n, 2, 100), (40, 6 + n, 100), (10, 40, 100), color=0x1234 + n)
+        took = time.perf_counter() - started
+        r.triangle((0, 0, 0), (5, 0, 0), (5, 0, 0))             # no pixels: not sent, no pause
+        if pause:
+            # Each question comes after the write that waits for the drawing, with all of its triangle sent.
+            assert len(asked) == 3 and took >= 3 * pause
+            assert all(link.sent[at - 1] == (raster.RAST_CTRL - raster.RAST, 0) for at in asked)
+            words = [sum(1 for addr, _ in link.sent[a:b] if addr == raster.RAST_PARAM - raster.RAST)
+                     for a, b in zip([0] + asked, asked)]
+            assert words[0] > 0 and words == [words[0]] * 3                                  # one triangle before each
+        else:
+            assert asked == [] and took < 0.05
+        pictures.append(dict(mem))
+    assert pictures[0] == pictures[1] and pictures[0]
 
 
 def test_large_triangles_on_a_large_surface():

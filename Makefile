@@ -24,8 +24,9 @@ ECP5_CELLS := $(TOOLS)/oss-cad-suite/share/yosys/ecp5/cells_bb.v
 # ULX3S 85F: LFE5U-85F-6BG381C
 NEXTPNR_DEVICE := --85k --package CABGA381 --speed 6
 
-# Baud rate of the USB serial link. To try another: make -B bit UART_BAUD=115200
-UART_BAUD ?= 1000000
+# Baud rate of the USB serial link: 3 Mbaud is the most the board's USB chip does. To try
+# another: make -B bit UART_BAUD=1000000, and --baud 1000000 for the programs in sw/host.
+UART_BAUD ?= 3000000
 # System clock: 500 MHz / SYS_DIV. 6 is 83.3 MHz, 5 is 100 MHz (boards/ulx3s/pll_sys.sv).
 # The SDRAM pin timing below belongs to this choice and has to be measured again for another.
 SYS_DIV ?= 6

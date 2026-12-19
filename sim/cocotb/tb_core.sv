@@ -9,7 +9,7 @@
 // like a broken trace, so that the self-test has something to find.
 module tb_core #(
     parameter int unsigned CLK_HZ      = 100_000_000,
-    parameter int unsigned UART_BAUD   = 1_000_000,
+    parameter int unsigned UART_BAUD   = 3_000_000,  // 33 clocks a bit: 1 % faster than the PC end of the test
     parameter int unsigned CAS_LATENCY = 2
 ) (
     input  logic        clk,

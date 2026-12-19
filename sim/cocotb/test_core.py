@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CLK_HZ = 100_000_000
 CLK_NS = 10
 PIX_NS = 40
-BIT_NS = 1000
+BIT_NS = 333      # 3 Mbaud, as on the board
 H_ACTIVE, V_ACTIVE = 640, 480
 FB_W, FB_H = 320, 240
 
@@ -244,7 +244,7 @@ async def pc_access_waits_for_self_test(dut):
     # to the next read comes about 2 ms later instead of at once.
     await mem_write(pc, end + 100, [0xC0DE])
     sent_at = cocotb.utils.get_sim_time("ns")
-    assert await pc.read(BIST_CTRL, timeout_bits=4000) == FINISHED
+    assert await pc.read(BIST_CTRL, timeout_us=4000) == FINISHED
     waited_ns = cocotb.utils.get_sim_time("ns") - sent_at
     assert 1_000_000 < waited_ns < 2_500_000, f"waited {waited_ns} ns"
     assert await pc.read(BIST_ERRORS) == 0
@@ -374,7 +374,7 @@ class DrawLink:
     async def send(self, pc):
         for addr, value in self.unsent:
             if value is None:
-                await pc.read(addr, timeout_bits=3000)
+                await pc.read(addr, timeout_us=3000)
             elif isinstance(value, list):
                 await pc.write_block(addr, value)
             else:
@@ -395,7 +395,7 @@ async def accelerator_draws(dut):
     g.clear(0x1234)
     await link.send(pc)
     await pc.write(MEM_ADDR, FB_W * FB_H - 1)
-    assert await pc.read(MEM_DATA, timeout_bits=2000) == 0x1234
+    assert await pc.read(MEM_DATA, timeout_us=2000) == 0x1234
     assert await pc.read(gfx.BLT_CTRL) == 0
 
     # A 3x2 sprite written by the PC and copied right away, once with its key
@@ -526,7 +526,7 @@ async def triangles_and_rectangles(dut):
     r.triangle((2, 30, 0), (2, 238, 0), (150, 238, 0), color=0x2104)
     await link.send(pc)
     await pc.write(MEM_ADDR, 237 * FB_W + 100)
-    assert await pc.read(MEM_DATA, timeout_bits=3000) == 0x2104
+    assert await pc.read(MEM_DATA, timeout_us=3000) == 0x2104
 
     # The memory, read back at once.
     for x, y, count in [(0, 0, 64), (0, 30, 320), (0, 45, 320), (0, 120, 320), (0, 125, 320), (0, 126, 320), (0, 150, 320),

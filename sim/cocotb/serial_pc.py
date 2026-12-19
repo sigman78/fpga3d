@@ -42,12 +42,14 @@ class SerialPc:
     async def write(self, addr, value):
         await self.send(bytes([0x57]) + addr.to_bytes(2, "little") + value.to_bytes(4, "little"))
 
-    async def read(self, addr, timeout_bits=100):
+    async def read(self, addr, timeout_us=100):
         """Read a register; give up if the 4 reply bytes are not all there
-        `timeout_bits` bit times after the command went out."""
+        `timeout_us` microseconds after the command went out. (The design
+        takes its time in clocks, whatever the baud rate, so the wait is in
+        time and not in bits.)"""
         self.received.clear()
         await self.send(bytes([0x52]) + addr.to_bytes(2, "little"))
-        for _ in range(timeout_bits):
+        for _ in range(timeout_us * 1000 // self.bit_ns + 1):
             if len(self.received) >= 4:
                 break
             await Timer(self.bit_ns, unit="ns")
@@ -58,11 +60,11 @@ class SerialPc:
         await self.send(bytes([0x77]) + addr.to_bytes(2, "little") + (len(values) - 1).to_bytes(2, "little")
                         + b"".join(v.to_bytes(2, "little") for v in values))
 
-    async def read_block(self, addr, count, timeout_bits=100):
+    async def read_block(self, addr, count, timeout_us=100):
         """Read one register `count` times; returns the low 16 bits of each."""
         self.received.clear()
         await self.send(bytes([0x72]) + addr.to_bytes(2, "little") + (count - 1).to_bytes(2, "little"))
-        for _ in range(timeout_bits + 20 * count):
+        for _ in range(timeout_us * 1000 // self.bit_ns + 20 * count):
             if len(self.received) >= 2 * count:
                 break
             await Timer(self.bit_ns, unit="ns")

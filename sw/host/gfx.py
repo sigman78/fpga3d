@@ -50,9 +50,10 @@ FB_BASE = 0x0304
 FRAMES = 0x0010
 
 # Commands are sent without waiting for the one before. The FPGA holds what
-# arrives meanwhile in a 1024-byte FIFO, which takes the serial line 10 ms to
-# fill: over 800,000 clocks. After about this many clocks' worth of drawing with
-# no reply in between, the library waits for the FPGA to catch up.
+# arrives meanwhile in a 4096-byte FIFO, which takes the serial line 14 ms to
+# fill at 3 Mbaud: over 1,100,000 clocks. After about this many clocks' worth
+# of drawing with no reply in between, the library waits for the FPGA to catch
+# up. (Gfx and Raster each count their own, so it can be twice this.)
 SYNC_CLOCKS = 300_000
 
 
@@ -318,10 +319,11 @@ def check(link, rounds, seed=1):
 def main():
     import argparse
 
-    from hostlink import HostLink
+    from hostlink import BAUD, HostLink
 
     parser = argparse.ArgumentParser(description="Draw with the FPGA's 2D accelerator.")
     parser.add_argument("--port", default="/dev/ttyUSB0")
+    parser.add_argument("--baud", type=int, default=BAUD, help="as the bitstream was built: UART_BAUD in the Makefile")
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("demo", help="sprites bouncing over a background; Ctrl-C stops it")
     p.add_argument("--frames", type=int, default=None, help="stop after this many (default: run on)")
@@ -331,7 +333,7 @@ def main():
     p.add_argument("--seed", type=int, default=1)
     args = parser.parse_args()
 
-    with HostLink(args.port) as link:
+    with HostLink(args.port, args.baud) as link:
         if args.command == "demo":
             return demo(link, args.frames, args.sprites)
         return check(link, args.rounds, args.seed)

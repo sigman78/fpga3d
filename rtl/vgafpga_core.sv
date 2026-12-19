@@ -18,7 +18,7 @@
 module vgafpga_core #(
     parameter int unsigned CLK_HZ            = 100_000_000,
     parameter int unsigned UART_BAUD         = 1_000_000,
-    parameter int unsigned HOST_FIFO_DEPTH   = 1024,
+    parameter int unsigned HOST_FIFO_DEPTH   = 4096,
     parameter int unsigned SDRAM_CAS_LATENCY = 2,
     parameter int unsigned SDRAM_READ_DELAY  = SDRAM_CAS_LATENCY,
     // Video mode, as in rtl/video/video_timing.sv: 640x480 @ 60 Hz. The

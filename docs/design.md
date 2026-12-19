@@ -263,10 +263,12 @@ and `python sw/host/raster.py check` does the same on the board with random tria
 
 Speed: about 1.15 clocks per pixel, whatever the pixel has (shading, texture, filtering,
 perspective, MIP levels), so the FPGA could fill some 70 million pixels a second. What limits
-the demo is the serial line: a shaded, textured triangle in perspective with MIP levels is 129
-bytes, which at 1 Mbaud allows about 775 triangles a second, or 12 per frame at 60 frames a
-second. Loading a texture into the store takes 1.1 clocks a word: under a millisecond for the
-largest, a third more with its smaller copies.
+the number of triangles is the serial line and the PC: a shaded, textured triangle in
+perspective with MIP levels is 129 bytes, which at 3 Mbaud allows about 2300 triangles a
+second, or 38 per frame at 60 frames a second, and the Python that works one out takes about a
+third of a millisecond. (At 1 Mbaud, where the line started, it was 12 per frame.) Loading a
+texture into the store takes 1.1 clocks a word: under a millisecond for the largest, a third
+more with its smaller copies.
 
 Block RAM: 75 for the depth buffer and 88 for the texture store (64 for the largest texture,
 24 for its smaller copies), of the chip's 208.

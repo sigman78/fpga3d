@@ -133,7 +133,8 @@ Phase 3:
 3. Done: block commands on the host link. `'w'` and `'r'` in `rtl/host/host_bridge.sv` repeat an
    access to one register 1 to 65536 times with 16 bits per value, 2 bytes per value on the wire
    instead of 7. Proven by induction (address, count, every value, exactly the announced number
-   of accesses). On the board: 50 k memory words/s each way, the limit of 1 Mbaud.
+   of accesses). On the board: 50 k memory words/s each way, the limit of 1 Mbaud (150 k since
+   the line went to 3 Mbaud, Phase 6 item 5).
 4. Done: a 320x240 RGB565 framebuffer in SDRAM, shown pixel-doubled, filled from the PC
    (`hostlink.py fb pattern`, `fb image <file>`, `fb scroll`). `rtl/video/fb_scanout.sv` fetches
    each line into a two-line buffer two display lines ahead; `rtl/mem/mem_arbiter.sv` (proven)
@@ -237,13 +238,27 @@ Phase 6:
    83.3 MHz (80 to 93 MHz; 89 to 97 before), on paths in the display fetch, the memory arbiter
    and the SDRAM controller that this step did not touch. Block RAM is at 166 of 208.
 
+5. Done: a faster serial line (`docs/hist/2026-12-19-serial-3-mbaud.md`). 3 Mbaud, the most the
+   board's USB chip does, by a parameter that was there from the first step: the FPGA counts 28
+   clocks of 83.33 MHz a bit, which is 2.976 Mbaud, 0.8% slow; its receiver, simulated at
+   exactly this ratio, takes a sender from 6% slow to 4% fast. The input FIFO is 4096 bytes,
+   from 1024 (one more block RAM, 167 of 208): at three times the bytes it takes longer to
+   fill, in clocks, than the old one did, so the libraries' rule for when to stop and ask
+   (`SYNC_CLOCKS`) holds as it stands. On the board every check passes; memory words go at
+   150 k a second each way, from 50 k; the demo with two solids and the floor is at 59.5 frames
+   a second with every frame on time (of 900: 104 took two refreshes at 1 Mbaud), and with
+   three solids, 2900 bytes a frame at most, the same. The line now carries about 38 of the
+   longest triangles a frame, and the PC's Python needs about a third of a millisecond for
+   each: the two limits are close together, at twice what the demo draws. Timing: 89.3 MHz on
+   the build's seed, seven of eight seeds meet 83.3. The whole-system simulation runs at
+   3 Mbaud too. With it, for debugging: `raster.py demo --slow`
+   draws into the page on the screen, with a pause after each triangle (`Raster.slow`).
+
 Next, in this order (see "Changes from the original outline", 8):
 
-1. **A faster serial line.** The USB chip does 3 Mbaud; shorter triangles would help as much.
-   Until then nothing drawn needs more than a few textures a frame.
-2. **A texture cache that loads on demand**, so that textures live in the SDRAM only. Tiles of
+1. **A texture cache that loads on demand**, so that textures live in the SDRAM only. Tiles of
    several textures, fetched when a pixel needs one that is not there: the first thing in the
    rasteriser that has to make pixels wait. Sketch: tiles stored one after the other in the
    SDRAM so that a miss is one run of reads, and one place in the pipeline where pixels can
    queue, between the division and the texels.
-3. Alpha blend and fog, which complete Phase 6's list.
+2. Alpha blend and fog, which complete Phase 6's list.

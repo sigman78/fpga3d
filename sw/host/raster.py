@@ -119,6 +119,7 @@ From the shell (after `source scripts/env.sh`), on the board:
 
 import math
 import sys
+import time
 from fractions import Fraction
 from pathlib import Path
 
@@ -405,6 +406,7 @@ class Raster:
         self._tex_size = None
         self._tex_levels = False
         self._mip = 0        # what is added to the level, or None for no smaller copies
+        self._pause = 0      # seconds to wait after each triangle, see slow()
         self.triangles = 0   # sent so far (those with no pixels are not sent)
         self.width, self.height = width, height
         self.target(base, width, height)
@@ -499,6 +501,16 @@ class Raster:
                        (colors is not None, uvs is not None, ws is not None, mip is not None))
         self.send(words)
         self._worked(time_estimate(words, corners))
+        if self._pause:
+            self.sync()
+            time.sleep(self._pause)
+
+    def slow(self, seconds=0.2):
+        """For watching a picture being made, triangle by triangle: after
+        each one, wait until the FPGA has drawn it and then for `seconds`.
+        0 is full speed again. To see anything of it, draw into the surface
+        that is on the screen."""
+        self._pause = seconds
 
     def send(self, words):
         """Send one triangle's parameter words as they are."""
@@ -710,7 +722,7 @@ def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False
 
 
 def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, perspective=True, floor=True, mip=True,
-         floor_bias=-1.0):
+         floor_bias=-1.0, slow=None):
     """Solids turning through each other over a tiled floor that slides
     past below. The PC turns
     the corners, works out the light at each and sends triangles; the FPGA
@@ -731,13 +743,17 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     they need be. A level sharper (-1) keeps them, and the far end still
     does not sparkle; 0 is the rule as it stands.
 
-    The serial line carries about 1600 bytes in a sixtieth of a second, and
-    a shaded, textured triangle in perspective is 129: two solids and the
-    floor are more than that in most frames, which then take two sixtieths
-    (about 50 frames a second on average). One solid with the floor, or two
-    without it, make 60."""
-    import time
+    The serial line carries about 4900 bytes in a sixtieth of a second, and
+    a shaded, textured triangle in perspective with levels is 129. Three
+    solids and the floor are 2900 at most, and every frame is on the screen
+    a sixtieth after the one before.
 
+    `slow`, in seconds, is for looking at how a frame is made: the page on
+    the screen is the one drawn into, with no second page and no swapping,
+    and after each triangle there is a pause of that long (and five times
+    that over the finished frame). The first thing seen of each frame is the
+    cleared page. Each frame is one sixtieth of a second on from the one
+    before, however long it took."""
     from gfx import FRAMES, Gfx, rgb
 
     W, H = 320, 240
@@ -764,6 +780,9 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
             link.mem_write(2 * W * H + n * room, with_levels(shape[-1]))
         link.mem_write(floor_at, with_levels(texture_tiles(TEX)))
 
+    if slow:
+        g.show(pages[0])
+        r.slow(slow)
     first_frame = link.read(FRAMES)
     started = time.perf_counter()
     back, drawn, triangles = 0, 0, 0
@@ -772,11 +791,14 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
             # Where everything is goes by the clock, in sixtieths of a second,
             # and not by the number of frames drawn: a frame that takes two
             # sixtieths then shows things two steps on, and nothing slows down.
-            tick = (time.perf_counter() - started) * 60
+            tick = drawn if slow else (time.perf_counter() - started) * 60
             g.target(pages[back])
             r.target(pages[back])
             g.clear(sky)
             r.clear_depth()
+            if slow:
+                g.sync()
+                time.sleep(slow)
             for n, (shape, colour, size, centre, turn, round_, _texels) in enumerate(shapes):
                 if centre is None:    # the small one goes round and through the others
                     centre = (2.6 * math.cos(tick * 0.02), 0.8 * math.sin(tick * 0.031),
@@ -790,11 +812,14 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
                 r.mip(bias=floor_bias)
                 triangles += draw_floor(r, TEX, perspective, slide=tick * 0.02)
                 r.mip()
+            drawn += 1
+            if slow:
+                time.sleep(5 * slow)
+                continue
             g.show(pages[back])
             g.next_frame()
             r._work = 0
             back ^= 1
-            drawn += 1
     except KeyboardInterrupt:
         pass
     seconds = time.perf_counter() - started
@@ -904,15 +929,18 @@ def check(link, rounds, seed=1):
 def main():
     import argparse
 
-    from hostlink import HostLink
+    from hostlink import BAUD, HostLink
 
     parser = argparse.ArgumentParser(description="Draw triangles with the FPGA's rasteriser.")
     parser.add_argument("--port", default="/dev/ttyUSB0")
+    parser.add_argument("--baud", type=int, default=BAUD, help="as the bitstream was built: UART_BAUD in the Makefile")
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("demo", help="solids turning through each other; Ctrl-C stops it")
     p.add_argument("--frames", type=int, default=None, help="stop after this many (default: run on)")
-    p.add_argument("--solids", type=int, default=2, choices=[1, 2, 3],
-                   help="with the floor, 1 is what the serial line carries in a sixtieth of a second; without, 2")
+    p.add_argument("--solids", type=int, default=2, choices=[1, 2, 3])
+    p.add_argument("--slow", type=float, nargs="?", const=0.2, default=None, metavar="SECONDS",
+                   help="for looking at how a frame is made: draw into the page on the screen, "
+                        "with a pause after each triangle (0.2 s if not given)")
     p.add_argument("--flat", action="store_true", help="one colour per triangle")
     p.add_argument("--plain", action="store_true", help="no textures")
     p.add_argument("--blocky", action="store_true", help="textures without filtering")
@@ -926,10 +954,10 @@ def main():
     p.add_argument("--seed", type=int, default=1)
     args = parser.parse_args()
 
-    with HostLink(args.port) as link:
+    with HostLink(args.port, args.baud) as link:
         if args.command == "demo":
             return demo(link, args.frames, args.solids, not args.flat, not args.plain, not args.blocky,
-                        not args.affine, not args.no_floor, not args.no_mip, args.floor_bias)
+                        not args.affine, not args.no_floor, not args.no_mip, args.floor_bias, args.slow)
         return check(link, args.rounds, args.seed)
 
 

@@ -3,7 +3,13 @@
 A Python UART receiver decodes the txd line by time alone (it knows the baud
 rate, not the clock), while the test feeds bytes through the valid/ready
 handshake as fast as the transmitter takes them.
+
+The tests run twice: at 25 MHz and 1 Mbaud, where a bit is exactly 25 clocks,
+and with the board's numbers, 83.33 MHz and 3 Mbaud, where the transmitter's
+bit is 28 clocks, 0.8 % longer than the receiver here expects.
 """
+
+import os
 
 import random
 from pathlib import Path
@@ -16,10 +22,12 @@ from cocotb_tools.runner import get_runner
 
 ROOT = Path(__file__).resolve().parents[2]
 
-CLK_HZ = 25_000_000
-BAUD = 1_000_000
-CLK_NS = 40
-BIT_NS = 1000  # 25 clocks
+CLK_NS = int(os.environ.get("UART_CLK_NS", "40"))
+BAUD = int(os.environ.get("UART_BAUD", "1000000"))
+CLK_HZ = round(1e9 / CLK_NS)
+DIV = (CLK_HZ + BAUD // 2) // BAUD   # clocks per bit, as the transmitter rounds it
+BIT_NS = DIV * CLK_NS                # a bit as the transmitter makes it
+LINE_PS = round(1e12 / BAUD)         # a bit as the other end expects it
 
 
 async def reset(dut):
@@ -47,13 +55,13 @@ async def receive(dut, received, start_times):
     while True:
         await FallingEdge(dut.txd)
         start_times.append(round(get_sim_time("ns")))
-        await Timer(BIT_NS // 2, unit="ns")
+        await Timer(LINE_PS // 2, unit="ps")
         assert int(dut.txd.value) == 0, "start bit"
         byte = 0
         for i in range(8):
-            await Timer(BIT_NS, unit="ns")
+            await Timer(LINE_PS, unit="ps")
             byte |= int(dut.txd.value) << i
-        await Timer(BIT_NS, unit="ns")
+        await Timer(LINE_PS, unit="ps")
         assert int(dut.txd.value) == 1, "stop bit"
         received.append(byte)
 
@@ -114,13 +122,13 @@ async def ready_low_while_sending(dut):
     assert int(dut.txd.value) == 1
 
 
-def test_uart_tx():
-    build_dir = ROOT / "build" / "cocotb" / "uart_tx"
+def run(clk_ns, baud):
+    build_dir = ROOT / "build" / "cocotb" / f"uart_tx_{baud}"
     runner = get_runner("verilator")
     runner.build(
         sources=[ROOT / "rtl" / "uart" / "uart_tx.sv"],
         hdl_toplevel="uart_tx",
-        parameters={"CLK_HZ": CLK_HZ, "BAUD": BAUD},
+        parameters={"CLK_HZ": round(1e9 / clk_ns), "BAUD": baud},
         build_args=["-Wall"],
         build_dir=build_dir,
         always=True,
@@ -130,4 +138,13 @@ def test_uart_tx():
         test_module="test_uart_tx",
         build_dir=build_dir,
         test_dir=build_dir,
+        extra_env={"UART_CLK_NS": str(clk_ns), "UART_BAUD": str(baud)},
     )
+
+
+def test_uart_tx():
+    run(40, 1_000_000)
+
+
+def test_uart_tx_as_on_the_board():
+    run(12, 3_000_000)

@@ -67,11 +67,17 @@ BUTTON_NAMES = ["PWR", "FIRE1", "FIRE2", "UP", "DOWN", "LEFT", "RIGHT"]
 # The bridge abandons a half-received command after 100 ms of silence.
 QUIET_S = 0.15
 
-# Reads sent without waiting for replies pile up in the FPGA's 1024-byte
-# FIFO at about one byte per read. One batch of this many fits in it whole.
+# The serial line: 3 Mbaud is the most the board's USB chip does. The FPGA
+# counts 28 of its 83.33 MHz clocks for a bit, which makes 2.976 Mbaud, near
+# enough (its receiver takes 6 % slow to 4 % fast). The bitstream has the rate
+# built in (UART_BAUD in the Makefile); both ends must agree.
+BAUD = 3_000_000
+
+# Reads sent without waiting for replies pile up in the FPGA's FIFO at about
+# one byte per read. One batch of this many fits in it whole.
 READ_BATCH = 256
 # Most values in one block command, and in one block read. A read of this many
-# takes a third of a second to arrive, well inside the serial timeout.
+# takes a ninth of a second to arrive, well inside the serial timeout.
 BLOCK_MAX = 65536
 BLOCK_READ_MAX = 16384
 
@@ -81,8 +87,9 @@ class HostLinkError(Exception):
 
 
 class HostLink:
-    def __init__(self, port="/dev/ttyUSB0", baud=1_000_000):
+    def __init__(self, port="/dev/ttyUSB0", baud=BAUD):
         self.ser = serial.Serial(port, baud, timeout=1.0)
+        self.sent = 0        # bytes sent so far
         try:
             # Without this the USB serial chip holds replies back for up to
             # 16 ms waiting for more bytes to send in the same USB packet.
@@ -112,8 +119,12 @@ class HostLink:
     def write(self, addr, value):
         self.write_many([(addr, value)])
 
+    def _send(self, data):
+        self.sent += len(data)
+        self.ser.write(data)
+
     def write_many(self, pairs):
-        self.ser.write(b"".join(_write_cmd(addr, value) for addr, value in pairs))
+        self._send(b"".join(_write_cmd(addr, value) for addr, value in pairs))
 
     def read(self, addr):
         return self.read_many([addr])[0]
@@ -122,7 +133,7 @@ class HostLink:
         values = []
         for i in range(0, len(addrs), READ_BATCH):
             batch = addrs[i : i + READ_BATCH]
-            self.ser.write(b"".join(_read_cmd(addr) for addr in batch))
+            self._send(b"".join(_read_cmd(addr) for addr in batch))
             reply = self.ser.read(4 * len(batch))
             if len(reply) != 4 * len(batch):
                 raise HostLinkError(f"expected {4 * len(batch)} reply bytes, got {len(reply)}")
@@ -136,15 +147,15 @@ class HostLink:
         value on the wire instead of seven."""
         for i in range(0, len(values), BLOCK_MAX):
             chunk = values[i : i + BLOCK_MAX]
-            self.ser.write(struct.pack("<BHH", 0x77, addr, len(chunk) - 1)
-                           + struct.pack(f"<{len(chunk)}H", *chunk))
+            self._send(struct.pack("<BHH", 0x77, addr, len(chunk) - 1)
+                       + struct.pack(f"<{len(chunk)}H", *chunk))
 
     def read_block(self, addr, count):
         """Read the same register count times; returns the low 16 bits of each."""
         values = []
         while len(values) < count:
             n = min(count - len(values), BLOCK_READ_MAX)
-            self.ser.write(struct.pack("<BHH", 0x72, addr, n - 1))
+            self._send(struct.pack("<BHH", 0x72, addr, n - 1))
             reply = self.ser.read(2 * n)
             if len(reply) != 2 * n:
                 raise HostLinkError(f"expected {2 * n} reply bytes, got {len(reply)}")
@@ -312,12 +323,14 @@ def cmd_test(link, args):
     # Now overflow the FPGA's FIFO on purpose: thousands of reads with nobody
     # waiting for replies. Every byte is 'R', so however the stream is cut up
     # it only ever reads the unmapped address 0x5252.
-    link.ser.write(b"R" * 9000)
+    # (A read is 3 bytes in and 4 out, so one byte in four stays behind: the
+    # FIFO's 4096 are full after 16,000 or so.)
+    link.ser.write(b"R" * 36000)
     link.ser.flush()
     discarded = link.sync()
     status = link.read(STATUS)
     link.write(STATUS, 1)
-    check("deliberate overflow is flagged", status == 1 and discarded < 12000, f"{discarded} of 12000 reply bytes came back")
+    check("deliberate overflow is flagged", status == 1 and discarded < 48000, f"{discarded} of 48000 reply bytes came back")
     check("flag clears, link back in step", link.read(STATUS) == 0 and link.read(ID) == ID_VALUE)
 
     print("FAILED: " + ", ".join(failures) if failures else "all ok")
@@ -499,7 +512,7 @@ def main():
     number = lambda text: int(text, 0)  # accepts 0x.. as well as decimal
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", default="/dev/ttyUSB0")
-    parser.add_argument("--baud", type=int, default=1_000_000)
+    parser.add_argument("--baud", type=int, default=BAUD, help="as the bitstream was built: UART_BAUD in the Makefile")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("info", help="show all system registers").set_defaults(func=cmd_info)

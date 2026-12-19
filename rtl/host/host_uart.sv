@@ -6,7 +6,11 @@
 // The FIFO is there because a UART receiver cannot be paused, while the bridge
 // stops taking bytes whenever it is busy with the bus or with a reply. A read
 // takes 3 bytes in and 4 bytes out, so a PC that sends reads without waiting
-// for the replies builds up a backlog of about one byte per read. If the FIFO
+// for the replies builds up a backlog of about one byte per read. And a write
+// to the 2D accelerator or the rasteriser waits for the drawing before it, for
+// as long as that takes, while the line goes on delivering: at 3 Mbaud a byte
+// every 280 clocks of 83.3 MHz. The PC's libraries count the drawing they have
+// sent and stop to ask before the FIFO could be full (sw/host/gfx.py). If it
 // ever fills, the byte is dropped and rx_overflow pulses for one clock.
 //
 // The FIFO's storage is a block RAM, whose output arrives late in the clock.
