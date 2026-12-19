@@ -5,9 +5,10 @@
 Sends single bytes first, then bursts of growing length, and reports the first
 mismatch if there is one. Exit status is 0 only if everything came back intact.
 
-The echo has a one-byte buffer, and the PC and the FPGA time their bits from
-separate oscillators, so an unbroken burst much longer than the default will
-eventually lose a byte. That is expected, not a fault.
+The PC and the FPGA time their bits from separate oscillators, so in an
+unbroken burst the echo slowly falls behind (about one byte in 7000 at 1 Mbaud).
+The FPGA buffers the backlog in a 1024-byte FIFO, which is enough for bursts of
+several megabytes; beyond that a byte will eventually be lost.
 """
 
 import argparse

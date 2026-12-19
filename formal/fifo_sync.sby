@@ -1,0 +1,27 @@
+# SymbiYosys job for rtl/common/fifo_sync.sv, at 4 words of 4 bits.
+#   prove - order, data integrity and the output handshake rule hold for all time
+#   bmc   - the same for the first 30 clocks, with a real trace on failure
+#   cover - the FIFO fills completely and drains again; push and pop coincide
+
+[tasks]
+prove
+bmc
+cover
+
+[options]
+prove: mode prove
+bmc:   mode bmc
+cover: mode cover
+prove: depth 4
+bmc:   depth 30
+cover: depth 30
+
+[engines]
+smtbmc yices
+
+[script]
+read_slang --top fifo_sync -D FORMAL -G WIDTH=4 -G DEPTH=4 fifo_sync.sv
+prep -top fifo_sync
+
+[files]
+rtl/common/fifo_sync.sv

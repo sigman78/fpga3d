@@ -62,35 +62,36 @@ module top_ulx3s #(
     gpdi_out u_gpdi (.clk_shift(clk_shift), .ddr(ddr), .gpdi_dp(gpdi_dp));
 
     // ---- UART echo: every byte from the PC is sent straight back -----------------
-    // Runs on the 25 MHz clock for now. A one-byte holding register sits
-    // between receiver and transmitter, because a byte can arrive a few clocks
-    // before the transmitter has finished the previous one. The PC's baud
-    // clock and ours are separate oscillators, so in an unbroken stream the
-    // echo slowly falls behind and a byte is eventually dropped (measured:
-    // about one in 7000 at 1 Mbaud).
-    logic [7:0] rx_data, hold_data;
-    logic       rx_valid, hold_valid, tx_ready;
+    // Runs on the 25 MHz clock for now. A FIFO sits between receiver and
+    // transmitter: the PC's baud clock and ours are separate oscillators, so
+    // in an unbroken stream the echo slowly falls behind (measured: about one
+    // byte in 7000 at 1 Mbaud) and the backlog has to go somewhere. The
+    // receiver cannot be paused; if the FIFO ever fills, the byte is dropped.
+    logic [7:0] rx_data, tx_data;
+    logic       rx_valid, tx_valid, tx_ready;
 
     uart_rx #(.CLK_HZ(25_000_000), .BAUD(UART_BAUD)) u_uart_rx (
         .clk(clk_pix), .rst(rst_pix), .rxd(ftdi_txd), .data(rx_data), .valid(rx_valid)
     );
 
-    always_ff @(posedge clk_pix) begin
-        if (rst_pix) begin
-            hold_valid <= 1'b0;
-        end else if (rx_valid) begin
-            hold_data  <= rx_data;
-            hold_valid <= 1'b1;
-        end else if (tx_ready) begin
-            hold_valid <= 1'b0;
-        end
-    end
+    /* verilator lint_off PINCONNECTEMPTY */
+    fifo_sync #(.WIDTH(8), .DEPTH(1024)) u_echo_fifo (
+        .clk      (clk_pix),
+        .rst      (rst_pix),
+        .in_data  (rx_data),
+        .in_valid (rx_valid),
+        .in_ready (),
+        .out_data (tx_data),
+        .out_valid(tx_valid),
+        .out_ready(tx_ready)
+    );
+    /* verilator lint_on PINCONNECTEMPTY */
 
     uart_tx #(.CLK_HZ(25_000_000), .BAUD(UART_BAUD)) u_uart_tx (
         .clk  (clk_pix),
         .rst  (rst_pix),
-        .data (hold_data),
-        .valid(hold_valid),
+        .data (tx_data),
+        .valid(tx_valid),
         .ready(tx_ready),
         .txd  (ftdi_rxd)
     );

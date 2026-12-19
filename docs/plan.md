@@ -97,5 +97,7 @@ Phase 2:
 1. Done: `rtl/uart/uart_tx.sv` and `uart_rx.sv` (8N1, 1 Mbaud on the 25 MHz clock), cocotb tests
    against Python UART models, a bounded formal check of the pair in loopback, and an echo on the
    board checked with `sw/host/uart_echo.py` (99 kB/s; bursts up to 4 kB intact).
-2. Next: synchronous FIFO with a formal proof, replacing the one-byte buffer in the echo.
-3. Register read/write protocol over the UART and a Python host tool.
+2. Done: `rtl/common/fifo_sync.sv`, block-RAM FIFO with valid/ready on both sides, proven by
+   induction (order, data integrity, output handshake rule) and tested against a Python queue.
+   In the echo it replaces the one-byte buffer; a 1 MB unbroken burst comes back intact.
+3. Next: register read/write protocol over the UART and a Python host tool.
