@@ -1,6 +1,6 @@
-// The rasteriser: draws trapezoids in one colour, with a depth buffer, on
-// parameters written to its registers. The PC cuts triangles into trapezoids
-// (sw/host/raster.py).
+// The rasteriser: draws triangles, in one colour or with the colour changing
+// evenly from corner to corner, with a depth buffer, on parameters written to
+// its registers. The PC works the parameters out (sw/host/raster.py).
 //
 //   register bus --> rast_regs --> rast_engine --> pipe_reg --> memory writes
 //                                    |      ^
@@ -8,7 +8,7 @@
 //                                   rast_depth (the depth buffer, block RAM)
 //
 // The registers and the parameter list are in rtl/rast/rast_regs.sv, how a
-// trapezoid becomes pixels is described in rtl/rast/rast_engine.sv, and what
+// triangle becomes pixels is described in rtl/rast/rast_engine.sv, and what
 // exactly is drawn is defined by the model in sim/models/raster_model.py.
 //
 // As in the 2D accelerator, the pipeline register gives the memory side
@@ -37,7 +37,7 @@ module rasteriser #(
     output logic [AW-1:0] req_addr,
     output logic [15:0]   req_wdata
 );
-    localparam int unsigned PARAMS = 19;
+    localparam int unsigned PARAMS = 43;
     localparam int unsigned BANKS  = (DEPTH_WORDS + 1023) / 1024;
     localparam int unsigned DAW    = ((BANKS > 1) ? $clog2(BANKS) : 1) + 10;
 
@@ -45,7 +45,8 @@ module rasteriser #(
     logic [16*PARAMS-1:0] params;
     logic [AW-1:0]        dst_base;
     logic [10:0]          dst_w, dst_h;
-    logic                 depth_test, depth_write;
+    logic                 depth_test, depth_write, shade, dither;
+    logic [15:0]          color;
 
     logic [DAW-1:0]       depth_raddr, depth_waddr;
     logic [15:0]          depth_rdata, depth_wdata;
@@ -53,6 +54,7 @@ module rasteriser #(
 
     logic                 eng_valid, eng_ready;
     logic [AW-1:0]        eng_addr;
+    logic [15:0]          eng_color;
 
     rast_regs #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .AW(AW), .PARAMS(PARAMS)) u_regs (
         .working(working || clearing || req_valid),
@@ -63,6 +65,7 @@ module rasteriser #(
         .req_valid(eng_valid),
         .req_ready(eng_ready),
         .req_addr (eng_addr),
+        .req_wdata(eng_color),
         .*
     );
 
@@ -78,12 +81,10 @@ module rasteriser #(
         .wr_data (depth_wdata)
     );
 
-    // The colour is the trapezoid's first parameter word, which stays until
-    // the next trapezoid's parameters are written: after `busy` has ended.
     pipe_reg #(.WIDTH(AW + 16), .REGISTER_READY(1'b1)) u_pipe (
         .clk      (clk),
         .rst      (rst),
-        .in_data  ({eng_addr, params[15:0]}),
+        .in_data  ({eng_addr, eng_color}),
         .in_valid (eng_valid),
         .in_ready (eng_ready),
         .out_data ({req_addr, req_wdata}),

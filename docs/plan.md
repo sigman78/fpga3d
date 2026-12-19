@@ -178,3 +178,13 @@ Phase 5:
    and the demo turns a cube and an octahedron through each other at 60 frames a second. All
    eight place-and-route seeds meet 83.3 MHz (91 to 106 MHz).
    The serial line is now the limit: 43 bytes per trapezoid, about 19 triangles per frame.
+
+Phase 6:
+1. Done: whole triangles and smooth shading. The hardware's unit is now a triangle (a long edge
+   and two short ones, walked from the long edge to the right or to the left) and no longer a
+   trapezoid, so every value that changes across a triangle is sent once: start, step per row,
+   step per pixel. With that, a colour per corner (`rtl/rast/rast_attr.sv` steps depth, red,
+   green and blue), and dithering from a 4x4 pattern on the way from 8 bits a part to the
+   memory's 5, 6 and 5. A triangle is 55 bytes in one colour and 91 shaded (two trapezoids with
+   depth only were 86). Same speed, 1.1 clocks per pixel; all eight seeds meet 83.3 MHz (88 to
+   105 MHz). On the board the demo's solids are lit by a lamp, the light worked out per corner.

@@ -2,12 +2,14 @@
 setup, without any simulator.
 
 The model (sim/models/raster_model.py) steps along edges with whole numbers
-and remainders; the setup (sw/host/raster.py) works those numbers out. Here
-the two together are compared with the plainest statement of what a triangle
-is: for every pixel, is its centre inside, by the three edge equations, in
-exact arithmetic.
+and remainders, and steps depth and colour by constants; the setup
+(sw/host/raster.py) works those numbers out. Here the two together are
+compared with the plainest statement of what a triangle is: for every pixel,
+is its centre inside, by the three edge equations, and what is the value of
+the plane through the corners there, in exact arithmetic.
 """
 
+import math
 import random
 import sys
 from fractions import Fraction
@@ -95,12 +97,21 @@ def area2(a, b, c):
     return (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
 
 
+def plane_at(a, b, c, values, px, py):
+    """The exact value at a pixel's centre of the plane that has `values` at
+    the three corners."""
+    va, vb, vc = values
+    per_x = Fraction((vb - va) * (c[1] - a[1]) - (vc - va) * (b[1] - a[1]), area2(a, b, c))
+    per_y = Fraction((vc - va) * (b[0] - a[0]) - (vb - va) * (c[0] - a[0]), area2(a, b, c))
+    return va + per_x * (SUB * px + HALF - a[0]) + per_y * (SUB * py + HALF - a[1])
+
+
 def depth_at(a, b, c, px, py):
-    """The exact depth of the triangle's plane at a pixel's centre."""
-    area2 = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
-    zx = Fraction((b[2] - a[2]) * (c[1] - a[1]) - (c[2] - a[2]) * (b[1] - a[1]), area2)
-    zy = Fraction((c[2] - a[2]) * (b[0] - a[0]) - (b[2] - a[2]) * (c[0] - a[0]), area2)
-    return a[2] + zx * (SUB * px + HALF - a[0]) + zy * (SUB * py + HALF - a[1])
+    return plane_at(a, b, c, (a[2], b[2], c[2]), px, py)
+
+
+def random_colours(rng):
+    return [[rng.choice([0, 255, rng.randrange(256)]) for _ in range(3)] for _ in range(3)]
 
 
 def covered(a, b, c, width, height):
@@ -171,7 +182,10 @@ def test_triangles_sharing_edges_share_no_pixels():
         for tri in triangles:
             tri = list(tri)
             rng.shuffle(tri)             # the order of the corners must not matter
-            r.triangle(*tri, color=rng.randrange(65536))
+            if n % 2:
+                r.triangle(*tri, color=rng.randrange(65536))
+            else:                        # nor whether the colour changes across it
+                r.triangle(*tri, colors=random_colours(rng))
         counts = [mem.count.get(y * width + x, 0) for y in range(height) for x in range(width)]
         assert set(counts) == {1}, f"sheet {n}: {counts.count(0)} pixels left out, {sum(c > 1 for c in counts)} drawn twice"
         assert all(0 <= addr < width * height for addr in mem)   # and nothing outside the surface
@@ -279,18 +293,143 @@ def test_surface_larger_than_the_depth_buffer():
     assert len(model.depth) == 100
 
 
+def test_colours_follow_the_plane():
+    rng = random.Random(7)
+    width, height = 40, 30
+    seen = set()
+    for n in range(300):
+        mem, model, link, r = setup(width, height)
+        r.depth(test=False, write=False)
+        tri, colours = random_triangle(rng, width, height), random_colours(rng)
+        r.triangle(*tri, colors=colours)
+        a, b, c = (sub(v) for v in tri)
+        for addr, value in mem.items():
+            got = value >> 11, (value >> 5) & 0x3F, value & 0x1F
+            for part, shift in enumerate((3, 2, 3)):
+                exact = plane_at(a, b, c, [colour[part] for colour in colours], addr % width, addr // width)
+                # The 8-bit value is the exact one rounded, give or take the
+                # steps' rounding; the memory gets its upper bits.
+                low, high = math.floor(exact + Fraction(1, 4)), math.floor(exact + Fraction(3, 4))
+                assert low >> shift <= got[part] <= high >> shift, \
+                    f"triangle {n} {tri} {colours}: part {part} is {got[part]} at {addr}, exactly {float(exact)}"
+            seen.add(value)
+    assert len(seen) > 3000   # the test did see many colours
+
+
+def test_dither():
+    """An area of one 8-bit colour: without dithering every pixel gets the
+    16-bit colour below it; with dithering a mix of that and the next one up,
+    in every 4x4 pixels, whose average is the 8-bit colour exactly."""
+    width = height = 16
+    square = [((0, 0, 0), (16, 0, 0), (0, 16, 0)), ((16, 0, 0), (16, 16, 0), (0, 16, 0))]
+    for level in (0, 1, 7, 100, 137, 201, 248):
+        for dither in (False, True):
+            mem, model, link, r = setup(width, height)
+            r.depth(test=False, write=False)
+            r.dither(dither)
+            for tri in square:
+                r.triangle(*tri, colors=[(level, level, 255 - level)] * 3)
+            assert len(mem) == 256
+            for ty in range(0, height, 4):
+                for tx in range(0, width, 4):
+                    tile = [mem[(ty + y) * width + tx + x] for y in range(4) for x in range(4)]
+                    reds, greens = [v >> 11 for v in tile], [(v >> 5) & 0x3F for v in tile]
+                    if dither:
+                        assert sum(reds) * 8 == 16 * level and sum(greens) * 4 == 16 * level
+                        assert set(reds) <= {level >> 3, (level >> 3) + 1}
+                    else:
+                        assert set(reds) == {level >> 3} and set(greens) == {level >> 2}
+    # The brightest colours cannot go up a step: they stay as they are.
+    mem, model, link, r = setup(width, height)
+    r.depth(test=False, write=False)
+    r.dither(True)
+    r.triangle(*square[0], colors=[(255, 253, 250)] * 3)
+    assert set(mem.values()) == {0xFFFF}
+
+
+def test_dither_pattern():
+    """Which pixels go up a step. The pattern is the 4x4 "ordered dither"
+    matrix, made here the usual way from the 2x2 one: every number 0..15
+    once, and neighbours far apart. Red and blue lose 3 bits and go up where
+    their lost bits plus half the pattern's number reach 8; green loses 2 and
+    goes up where its lost bits plus a quarter of the number reach 4."""
+    two = [[0, 2], [3, 1]]
+    pattern = [[4 * two[y % 2][x % 2] + two[y // 2][x // 2] for x in range(4)] for y in range(4)]
+    assert sorted(sum(pattern, [])) == list(range(16))
+    width, height = 12, 8
+    for level in range(256):
+        mem, model, link, r = setup(width, height)
+        r.depth(test=False, write=False)
+        r.dither()
+        r.triangle((0, 0, 0), (24, 0, 0), (0, 16, 0), colors=[(level, level, level)] * 3)
+        assert len(mem) == width * height
+        for at, value in mem.items():
+            t = pattern[at // width % 4][at % width % 4]
+            want_red = min(31, (level >> 3) + ((level & 7) + (t >> 1) >= 8))
+            want_green = min(63, (level >> 2) + ((level & 3) + (t >> 2) >= 4))
+            assert value == want_red << 11 | want_green << 5 | want_red, f"level {level} at {at % width}, {at // width}"
+
+
+def test_dither_of_one_colour():
+    """A triangle of one colour is dithered too, if dithering is on: from the
+    8 bits a part that its 5 or 6 bits stand for (the upper bits repeated
+    below, so that 0 stays 0 and the largest value becomes 255)."""
+    width = height = 8
+    for color in (0x8410, 0x1234, 0xF81F, 0x0000, 0xFFFF, 0x7BEF):
+        mem, model, link, r = setup(width, height)
+        r.depth(test=False, write=False)
+        r.dither()
+        r.triangle((0, 0, 0), (16, 0, 0), (0, 16, 0), color=color)
+        red8 = (color >> 11) << 3 | (color >> 11) >> 2
+        green8 = ((color >> 5) & 0x3F) << 2 | ((color >> 5) & 0x3F) >> 4
+        for ty in range(0, height, 4):
+            for tx in range(0, width, 4):
+                tile = [mem[(ty + y) * width + tx + x] for y in range(4) for x in range(4)]
+                assert sum(v >> 11 for v in tile) * 8 == 16 * red8 - (16 * 7 if red8 == 255 else 0)
+                assert sum((v >> 5) & 0x3F for v in tile) * 4 == 16 * green8 - (16 * 3 if green8 == 255 else 0)
+
+
+def test_flat_colour():
+    """One colour for the whole triangle comes out as it was given."""
+    mem, model, link, r = setup(16, 12)
+    r.depth(test=False, write=False)
+    for color in (0x0000, 0xFFFF, 0x1234, 0xF81F, 0x07E0, 0x8410):
+        r.triangle((0, 0, 0), (8, 0, 0), (0, 8, 0), color=color)
+        assert set(mem.values()) == {color}
+    # Also after a triangle with a colour per corner.
+    r.triangle((0, 0, 0), (8, 0, 0), (0, 8, 0), colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)])
+    assert len(set(mem.values())) > 10
+    r.triangle((0, 0, 0), (8, 0, 0), (0, 8, 0), color=0x4321)
+    assert set(mem.values()) == {0x4321} and len(mem) == 28
+
+
 def test_parameter_list():
     mem, model, link, r = setup(16, 12)
     r.depth(test=False, write=False)
-    words = raster.trapezoids((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0), 9)[0]
+    words = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0))
+    assert len(words) == rm.PARAMS_FLAT
+    link.write(raster.RAST_COLOR, 9)
     for word in words[:7]:
         link.write(raster.RAST_PARAM, word)
     assert link.read(raster.RAST_PARAM) == 7
     link.write(raster.RAST_CTRL, 0)               # starts the list afresh
     assert link.read(raster.RAST_PARAM) == 0
-    r.trapezoid(words)
+    r.send(words)
     assert link.read(raster.RAST_PARAM) == 0 and len(mem) == 28    # rows of 7, 6, ... 1 pixels
+    assert set(mem.values()) == {9}
     assert link.read(raster.RAST_DST_SIZE) == 12 << 16 | 16 and link.read(raster.RAST_MODE) == 0
+
+    # With shading on the list is longer: three more values of six words each.
+    shaded = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0), colors=[(255, 255, 255)] * 3)
+    assert len(shaded) == rm.PARAMS_SHADE and shaded[:rm.PARAMS_FLAT] == words
+    mem.clear()
+    link.write(raster.RAST_MODE, rm.MODE_SHADE)
+    for word in shaded[:rm.PARAMS_FLAT]:
+        link.write(raster.RAST_PARAM, word)
+    assert link.read(raster.RAST_PARAM) == rm.PARAMS_FLAT and not mem
+    for word in shaded[rm.PARAMS_FLAT:]:
+        link.write(raster.RAST_PARAM, word)
+    assert link.read(raster.RAST_PARAM) == 0 and set(mem.values()) == {0xFFFF} and len(mem) == 28
 
 
 def test_words_fit_for_the_largest_triangles():
@@ -299,11 +438,13 @@ def test_words_fit_for_the_largest_triangles():
     for n in range(2000):
         tri = [(rng.choice([-limit, limit, rng.randint(-limit, limit)]),
                 rng.choice([-limit, limit, rng.randint(-limit, limit)]), rng.randrange(65536)) for _ in range(3)]
-        for words in raster.trapezoids(*tri, 0, height=1024):
-            assert all(0 <= word <= 0xFFFF for word in words)
-            for edge in (rm.P_LX, rm.P_RX):
-                _x, _step, e, num, d = words[edge:edge + 5]
-                assert e < d and num < d, f"triangle {tri}: remainder {e}, fraction {num}/{d}"
+        words = raster.triangle_words(*tri, colors=random_colours(rng), height=1024)
+        if words is None:
+            continue
+        assert all(0 <= word <= 0xFFFF for word in words)
+        for edge, rows in ((rm.P_MAJOR, 1), (rm.P_MINOR1, words[rm.P_ROWS1]), (rm.P_MINOR2, words[rm.P_ROWS2])):
+            _x, _step, e, num, d = words[edge:edge + 5]
+            assert rows == 0 or (e < d and num < d), f"triangle {tri}: remainder {e}, fraction {num}/{d}"
 
 
 def test_large_triangles_on_a_large_surface():

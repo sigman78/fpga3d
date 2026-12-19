@@ -9,15 +9,19 @@
         g.clear(0)
         r.clear_depth()
         r.triangle((160, 20, 100), (300, 200, 100), (20, 220, 100), rgb(255, 160, 0))
+        r.triangle((10, 10, 50), (90, 20, 50), (40, 90, 50),
+                   colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)])     # a colour per corner
         g.show()
 
 A vertex is (x, y, z): x and y in pixels, fractions welcome, with pixel (0, 0)
 covering 0..1 in both directions, so its centre is at (0.5, 0.5); z is the
 depth, 0 (near) to 65535 (far).
 
-The FPGA draws trapezoids: rows of pixels between a left and a right edge.
-This file cuts a triangle into at most two and works out the numbers each
-needs. What the FPGA does with them is defined by sim/models/raster_model.py.
+The FPGA walks along the triangle's edges row by row and fills the pixels
+between them, adding a constant to the depth (and to red, green and blue)
+from each pixel to the next. This file works out the numbers it needs for
+that: everything that takes a division. What the FPGA does with them is
+defined by sim/models/raster_model.py.
 
 Which pixels a triangle covers
 ------------------------------
@@ -38,6 +42,14 @@ So in each row the first pixel is x = ceil(left - 0.5) and the first pixel
 gives that x for the first row, and how it changes from a row to the next,
 as a whole step plus a fraction n/d kept exactly.
 
+Values across a triangle
+------------------------
+Depth and colour are given at the corners; in between they lie on a plane
+through the three (class Plane). The FPGA needs the plane's slope per pixel
+and per row, and its value at the first pixel. These are rounded to 16.16
+fixed point; over a whole triangle the rounding adds up to far less than one
+step of an 8-bit colour or a 16-bit depth.
+
 From the shell (after `source scripts/env.sh`), on the board:
 
     python sw/host/raster.py demo          # solids turning, 60 frames a second
@@ -55,11 +67,16 @@ RAST_DST_BASE = RAST + 0x04
 RAST_DST_SIZE = RAST + 0x08
 RAST_MODE = RAST + 0x0C
 RAST_PARAM = RAST + 0x10
+RAST_COLOR = RAST + 0x14
 
 CTRL_CLEAR_DEPTH = 1
 MODE_DEPTH_TEST = 1
 MODE_DEPTH_WRITE = 2
-PARAMS = 19          # words per trapezoid, see sim/models/raster_model.py
+MODE_SHADE = 4
+MODE_DITHER = 8
+FLAG_DIR = 1         # first parameter word: the long edge is the right one
+PARAMS_FLAT = 25     # words per triangle, see sim/models/raster_model.py
+PARAMS_SHADE = 43    # with a colour per corner
 
 SUB = 16             # vertex positions are in 1/SUB of a pixel
 HALF = SUB // 2      # a pixel's centre, in the same units
@@ -113,66 +130,87 @@ class Edge:
 
 
 def to_fixed(value):
-    """A depth or depth step as 16.16 fixed point, rounded to nearest."""
+    """A value or a step as 16.16 fixed point, rounded to nearest."""
     return math.floor(value * 65536 + Fraction(1, 2))
 
 
-def trapezoids(a, b, c, color, height=1024):
-    """The trapezoids for a triangle, as lists of PARAMS words. Vertices are
-    (x, y, z) with x and y in sub-pixels. Rows outside 0..height-1 are left
-    out here; the FPGA leaves out what is beyond the left and right."""
-    a, b, c = sorted((a, b, c), key=lambda v: (v[1], v[0]))   # top to bottom
-    for v in (a, b, c):
-        if not (abs(v[0]) <= MAX_COORD and abs(v[1]) <= MAX_COORD and 0 <= v[2] <= 65535):
+class Plane:
+    """A value given at a triangle's three corners, and in between on the
+    plane through them. Corners are (x, y, ...) in sub-pixels."""
+
+    def __init__(self, a, b, c, values):
+        area2 = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
+        va, vb, vc = values
+        self.per_x = Fraction((vb - va) * (c[1] - a[1]) - (vc - va) * (b[1] - a[1]), area2)   # per sub-pixel
+        self.per_y = Fraction((vc - va) * (b[0] - a[0]) - (vb - va) * (c[0] - a[0]), area2)
+        self.corner, self.value = a, va
+
+    def at(self, x, row):
+        """The exact value at the centre of a pixel."""
+        return (self.value + self.per_x * (SUB * x + HALF - self.corner[0])
+                + self.per_y * (SUB * row + HALF - self.corner[1]))
+
+    def words(self, x, row, step):
+        """The six parameter words: the value at pixel x of `row`, what is
+        added per row when the long edge moves `step` pixels, and what is
+        added per pixel.
+
+        Half a unit is added to the value, so that cutting the fraction off
+        rounds to nearest, and so that the small errors of the rounded steps
+        can never take a value of 0 below 0, where it would wrap around to
+        the largest value there is."""
+        per_px = to_fixed(self.per_x * SUB)
+        per_row = to_fixed(self.per_y * SUB) + step * per_px
+        start = to_fixed(self.at(x, row) + Fraction(1, 2))
+        return [word for value in (start, per_row, per_px) for word in (value & M16, (value >> 16) & M16)]
+
+
+def triangle_words(a, b, c, colors=None, height=1024):
+    """The parameter words for a triangle, or None if it has no pixels.
+    Vertices are (x, y, z) with x and y in sub-pixels; `colors` are three
+    (red, green, blue), 0..255 each, for a colour per corner. Rows outside
+    0..height-1 are left out here; the FPGA leaves out what is beyond the left
+    and right."""
+    corners = [tuple(v) + (tuple(colors[i]) if colors else ()) for i, v in enumerate((a, b, c))]
+    for v in corners:
+        if not (abs(v[0]) <= MAX_COORD and abs(v[1]) <= MAX_COORD and all(0 <= part <= 65535 for part in v[2:3])
+                and all(0 <= part <= 255 for part in v[3:])):
             raise ValueError(f"vertex {v} is out of range")
+    a, b, c = sorted(corners, key=lambda v: (v[1], v[0]))      # top to bottom
     area2 = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
     if area2 == 0:
-        return []                                             # no area: no pixels
+        return None                                            # no area: no pixels
 
-    # The depth is a plane through the three vertices: z0 + zx * x + zy * y.
-    zx = Fraction((b[2] - a[2]) * (c[1] - a[1]) - (c[2] - a[2]) * (b[1] - a[1]), area2)   # per sub-pixel
-    zy = Fraction((c[2] - a[2]) * (b[0] - a[0]) - (b[2] - a[2]) * (c[0] - a[0]), area2)
-    zx_word = to_fixed(zx * SUB)
-    zy_word = to_fixed(zy * SUB)
+    top, bottom = max(first_row(a[1]), 0), min(first_row(c[1]), height)
+    if top >= bottom:
+        return None
+    middle = min(max(first_row(b[1]), top), bottom)            # the first row of the second short edge
 
-    long_edge = (a, c)
-    out = []
-    for upper, lower in ((a, b), (b, c)):
-        top, bottom = max(first_row(upper[1]), 0), min(first_row(lower[1]), height)
-        if top >= bottom:
-            continue
-        # area2 > 0: b is to the right of the long edge.
-        left, right = (long_edge, (upper, lower)) if area2 > 0 else ((upper, lower), long_edge)
-        left, right = Edge(*left), Edge(*right)
-        left_words, right_words = left.words(top), right.words(top)
+    # The long edge runs from the top corner to the bottom one. area2 > 0: the
+    # middle corner is to its right, so the long edge is the left one and the
+    # FPGA walks to the right from it; otherwise it walks to the left.
+    to_the_left = area2 < 0
+    major = Edge(a, c)
+    words = [FLAG_DIR if to_the_left else 0, top, middle - top, bottom - middle]
+    words += major.words(top)
+    words += Edge(a, b).words(top) if middle > top else [0] * 5
+    words += Edge(b, c).words(middle) if bottom > middle else [0] * 5
 
-        # Depth at the centre of the first row's first pixel. Half a unit is
-        # added so that cutting the fraction off rounds to nearest, and so
-        # that the small errors of the rounded steps can never take a depth
-        # of 0 below 0, where it would wrap around to "far".
-        x_first = left.at_row(top)[0]
-        z = to_fixed(a[2] + zx * (SUB * x_first + HALF - a[0]) + zy * (SUB * top + HALF - a[1]) + Fraction(1, 2))
-        # Per row: down one row, and along with the left edge's whole step.
-        zrow = zy_word + (left.dx // left.dy) * zx_word
-
-        words = [color & M16, top, bottom - top] + left_words + right_words
-        for value in (z, zrow, zx_word):
-            words += [value & M16, (value >> 16) & M16]
-        assert len(words) == PARAMS
-        out.append(words)
-    return out
+    # The first row's first pixel: at the long edge, on the triangle's side of it.
+    x_first = major.at_row(top)[0] - (1 if to_the_left else 0)
+    step = major.dx // major.dy
+    for part in range(2, len(a)):                              # depth, then red, green, blue
+        words += Plane(a, b, c, (a[part], b[part], c[part])).words(x_first, top, step)
+    assert len(words) == (PARAMS_SHADE if colors else PARAMS_FLAT)
+    return words
 
 
-def span_estimate(words, width):
-    """Roughly how many clocks a trapezoid takes: its rows times its widest
-    row, counting what lies left of the surface too (the FPGA steps through
-    that), plus a few clocks per row."""
-    def signed(value):
-        return value - 0x10000 if value & 0x8000 else value
-    rows = words[2]
-    x_left = signed(words[3]) + min(0, signed(words[4])) * rows
-    x_right = signed(words[8]) + max(0, signed(words[9]) + 1) * rows
-    return rows * (max(0, min(x_right, width) - x_left) + 6) + 20
+def time_estimate(words, corners):
+    """Roughly how many clocks a triangle takes: its rows times the width of
+    the box around it (the FPGA steps through what is outside the surface
+    too), plus a few clocks per row."""
+    xs = [v[0] // SUB for v in corners]
+    return (words[2] + words[3]) * (max(xs) - min(xs) + 6) + 30
 
 
 class Raster:
@@ -183,16 +221,21 @@ class Raster:
         self.link = link
         self._sent = {}
         self._work = 0
-        self.triangles = 0   # sent so far
-        self.trapezoids = 0
+        self._mode = MODE_DEPTH_TEST | MODE_DEPTH_WRITE
+        self.triangles = 0   # sent so far (those with no pixels are not sent)
         self.width, self.height = width, height
         self.target(base, width, height)
-        self.depth()
+        self._set(RAST_MODE, self._mode)
 
     def _set(self, addr, value):
         if self._sent.get(addr) != value:
             self.link.write(addr, value)
             self._sent[addr] = value
+
+    def _set_mode(self, bits, on):
+        for bit, value in zip(bits, on):
+            self._mode = self._mode | bit if value else self._mode & ~bit
+        self._set(RAST_MODE, self._mode)
 
     def target(self, base, width=None, height=None):
         """The surface drawn into from now on."""
@@ -205,30 +248,44 @@ class Raster:
     def depth(self, test=True, write=True):
         """Whether pixels are compared with the depth buffer (drawn only if
         nearer), and whether drawn pixels put their depth into it."""
-        self._set(RAST_MODE, (MODE_DEPTH_TEST if test else 0) | (MODE_DEPTH_WRITE if write else 0))
+        self._set_mode((MODE_DEPTH_TEST, MODE_DEPTH_WRITE), (test, write))
+
+    def dither(self, on=True):
+        """Whether colours between two of the memory's 16-bit colours are
+        drawn as a fine pattern of both. For triangles with a colour per
+        corner: one flat colour that is dithered looks speckled."""
+        self._set_mode((MODE_DITHER,), (on,))
 
     def clear_depth(self):
         """Set the whole depth buffer to "far"."""
         self.link.write(RAST_CTRL, CTRL_CLEAR_DEPTH)
         self._worked(1100)
 
-    def triangle(self, a, b, c, color):
-        """A triangle in one colour. Vertices are (x, y, z), see the top of
-        this file."""
+    def triangle(self, a, b, c, color=0xFFFF, colors=None):
+        """A triangle. Vertices are (x, y, z), see the top of this file.
+        `color` is one 16-bit colour for all of it; `colors` instead gives
+        (red, green, blue), 0..255 each, for each corner, and the colour
+        changes evenly in between."""
         corners = [(round(x * SUB), round(y * SUB), round(z)) for x, y, z in (a, b, c)]
-        self.triangles += 1
-        for words in trapezoids(*corners, color, self.height):
-            self.trapezoid(words)
+        if colors is not None:
+            colors = [tuple(round(part) for part in colour) for colour in colors]
+        words = triangle_words(*corners, colors, self.height)
+        if words is None:
+            return
+        if colors is None:
+            self._set(RAST_COLOR, color & M16)
+        self._set_mode((MODE_SHADE,), (colors is not None,))
+        self.send(words)
+        self._worked(time_estimate(words, corners))
 
-    def trapezoid(self, words):
-        """Send one trapezoid's parameter words as they are."""
+    def send(self, words):
+        """Send one triangle's parameter words as they are."""
         if hasattr(self.link, "write_block"):
             self.link.write_block(RAST_PARAM, words)
         else:
             for word in words:
                 self.link.write(RAST_PARAM, word)
-        self.trapezoids += 1
-        self._worked(span_estimate(words, self.width))
+        self.triangles += 1
 
     def _worked(self, clocks):
         self._work += clocks
@@ -308,14 +365,30 @@ def project(p, width=320, height=240):
     return width / 2 + FOCAL * x / z, height / 2 - FOCAL * y / z, depth
 
 
-def draw_solid(r, shape, colour, size, centre, angles, light=(-0.4, 0.7, -0.6)):
-    """Draw a solid with flat shading: every triangle in one colour, by how
-    much its face is turned towards the light. Returns the triangles drawn."""
+LAMP = (-3.0, 4.0, 1.5)   # a lamp up and to the left, a little in front of the solids
+
+
+def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False):
+    """Draw a solid lit by a lamp. Returns the number of triangles drawn.
+
+    The light is worked out at each corner: how much the surface there is
+    turned towards the lamp. With `smooth` every triangle gets these three
+    colours and the FPGA fills in between; without, one colour for the whole
+    triangle, from its middle. For `round_` the surface at a corner is taken
+    to point away from the solid's centre, as on a ball, and not as the flat
+    face does: the faces' edges then all but disappear."""
     from gfx import rgb
 
     vertices, faces = shape
-    points = [tuple(size * c + centre[i] for i, c in enumerate(rotate(v, *angles))) for v in vertices]
-    norm = math.sqrt(sum(c * c for c in light))
+    turned = [rotate(v, *angles) for v in vertices]
+    points = [tuple(size * c + centre[i] for i, c in enumerate(v)) for v in turned]
+
+    def lit(point, normal):
+        to_lamp = [LAMP[m] - point[m] for m in range(3)]
+        cos = sum(normal[m] * to_lamp[m] for m in range(3)) / (math.hypot(*normal) * math.hypot(*to_lamp) or 1.0)
+        level = 0.18 + 0.82 * max(0.0, cos)
+        return tuple(min(255, int(part * level)) for part in colour)
+
     drawn = 0
     for i, j, k in faces:
         a, b, c = points[i], points[j], points[k]
@@ -324,20 +397,22 @@ def draw_solid(r, shape, colour, size, centre, angles, light=(-0.4, 0.7, -0.6)):
         n = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
         if sum(n[m] * a[m] for m in range(3)) >= 0:
             continue                      # faces away from the camera: never seen on a closed solid
-        length = math.sqrt(sum(m * m for m in n)) or 1.0
-        lit = max(0.0, sum(n[m] * light[m] for m in range(3)) / (length * norm))
-        shade = 0.25 + 0.75 * lit
-        r.triangle(project(a, r.width, r.height), project(b, r.width, r.height), project(c, r.width, r.height),
-                   rgb(*(min(255, int(part * shade)) for part in colour)))
+        corners = [project(q, r.width, r.height) for q in (a, b, c)]
+        if smooth:
+            r.triangle(*corners, colors=[lit(q, turned[m] if round_ else n) for q, m in ((a, i), (b, j), (c, k))])
+        else:
+            middle = [(a[m] + b[m] + c[m]) / 3 for m in range(3)]
+            r.triangle(*corners, color=rgb(*lit(middle, n)))
         drawn += 1
     return drawn
 
 
-def demo(link, frames, solids=2):
+def demo(link, frames, solids=2, smooth=True):
     """Solids turning through each other, 60 frames a second. The PC turns
-    the corners and sends triangles; which pixel of which triangle is in
-    front is decided in the FPGA, pixel by pixel, by the depth buffer.
-    Two pages are drawn in turn and shown when complete."""
+    the corners, works out the light at each and sends triangles; the FPGA
+    fills them, and which pixel of which triangle is in front it decides
+    pixel by pixel, by the depth buffer. Two pages are drawn in turn and
+    shown when complete."""
     import time
 
     from gfx import FRAMES, Gfx, rgb
@@ -345,12 +420,13 @@ def demo(link, frames, solids=2):
     W, H = 320, 240
     pages = [0, W * H]
     g, r = Gfx(link, pages[0], W, H), Raster(link, pages[0], W, H)
+    r.dither(smooth)
     sky = rgb(16, 24, 56)
     shapes = [
-        # shape, colour, size, where, turns per frame about x, y, z
-        (cube(), (230, 120, 40), 1.25, (0.0, 0.0, 6.5), (0.011, 0.017, 0.005)),
-        (octahedron(), (60, 170, 230), 2.2, (0.0, 0.0, 6.5), (-0.013, 0.008, 0.019)),
-        (icosahedron(), (120, 220, 90), 0.55, None, (0.03, 0.02, 0.01)),
+        # shape, colour, size, where, turns per frame about x, y, z, round
+        (cube(), (240, 130, 45), 1.25, (0.0, 0.0, 6.5), (0.011, 0.017, 0.005), False),
+        (octahedron(), (70, 180, 240), 2.2, (0.0, 0.0, 6.5), (-0.013, 0.008, 0.019), False),
+        (icosahedron(), (130, 230, 100), 0.55, None, (0.03, 0.02, 0.01), True),
     ][:solids]
 
     first_frame = link.read(FRAMES)
@@ -362,11 +438,12 @@ def demo(link, frames, solids=2):
             r.target(pages[back])
             g.clear(sky)
             r.clear_depth()
-            for shape, colour, size, centre, turn in shapes:
+            for shape, colour, size, centre, turn, round_ in shapes:
                 if centre is None:    # the small one goes round and through the others
                     centre = (2.6 * math.cos(drawn * 0.02), 0.8 * math.sin(drawn * 0.031),
                               6.5 + 2.6 * math.sin(drawn * 0.02))
-                triangles += draw_solid(r, shape, colour, size, centre, tuple(drawn * t for t in turn))
+                triangles += draw_solid(r, shape, colour, size, centre, tuple(drawn * t for t in turn),
+                                        smooth, round_)
             g.show(pages[back])
             g.next_frame()
             r._work = 0
@@ -434,12 +511,18 @@ def check(link, rounds, seed=1):
                        rng.getrandbits(16))
             elif kind < 0.19:
                 r.clear_depth()
+            elif kind < 0.24:
+                r.dither(rng.random() < 0.5)
             else:
                 spread = rng.choice([1.0, 1.0, 3.0])   # some reach far outside the surface
                 tri = [(rng.uniform(-spread * width / 2, (1 + spread / 2) * width),
                         rng.uniform(-spread * height / 2, (1 + spread / 2) * height),
                         rng.choice([0, 65535, rng.randrange(65536)])) for _ in range(3)]
-                r.triangle(*tri, color=rng.getrandbits(16))
+                if rng.random() < 0.5:
+                    r.triangle(*tri, color=rng.getrandbits(16))
+                else:
+                    r.triangle(*tri, colors=[[rng.choice([0, 255, rng.randrange(256)]) for _ in range(3)]
+                                             for _ in range(3)])
         got = link.mem_read(base, width * height)   # waits for the drawing by itself
         wrong = [i for i in range(width * height) if got[i] != mem[base + i]]
         failures += bool(wrong)
@@ -465,7 +548,8 @@ def main():
     p = sub.add_parser("demo", help="solids turning through each other; Ctrl-C stops it")
     p.add_argument("--frames", type=int, default=None, help="stop after this many (default: run on)")
     p.add_argument("--solids", type=int, default=2, choices=[1, 2, 3],
-                   help="3 is more than the serial line carries in a frame: 30 frames a second")
+                   help="3 is more than the serial line carries in a frame")
+    p.add_argument("--flat", action="store_true", help="one colour per triangle, no dithering")
     p = sub.add_parser("check", help="random triangles off screen, compared with the reference model")
     p.add_argument("--rounds", type=int, default=5)
     p.add_argument("--seed", type=int, default=1)
@@ -473,7 +557,7 @@ def main():
 
     with HostLink(args.port) as link:
         if args.command == "demo":
-            return demo(link, args.frames, args.solids)
+            return demo(link, args.frames, args.solids, not args.flat)
         return check(link, args.rounds, args.seed)
 
 

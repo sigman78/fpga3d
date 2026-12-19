@@ -128,17 +128,28 @@ A 320x240 clear takes about 0.9 ms, a copy of that size about 1.9 ms.
 
 ## The rasteriser
 
-`rtl/rast/rasteriser.sv` draws triangles in one colour each, with a depth buffer: of all the
-triangles that cover a pixel, the nearest one shows, whatever order they were drawn in.
+`rtl/rast/rasteriser.sv` draws triangles with a depth buffer: of all the triangles that cover a
+pixel, the nearest one shows, whatever order they were drawn in. A triangle has one colour, or a
+colour at each corner with the colours in between filled in (smooth, or Gouraud, shading).
 
 The work is split between the PC and the FPGA where the arithmetic changes character:
 
-- **The PC** (`sw/host/raster.py`) does what needs division, once per triangle. It cuts the
-  triangle at its middle corner into at most two **trapezoids** (flat top and bottom, a straight
-  edge on the left and one on the right), and for each works out 19 numbers: the colour, the
-  first row and the number of rows, each edge's starting x and its step per row, and the depth
-  of the first pixel with its step per row and per pixel.
+- **The PC** (`sw/host/raster.py`) does what needs division, once per triangle, and sends the
+  result as a list of 16-bit numbers: 25 for a triangle of one colour, 43 with shading.
 - **The FPGA** does what happens per row and per pixel, with additions only.
+
+**What a triangle is to the hardware.** One long edge, from the top corner to the bottom one,
+and on its other side two short edges, one after the other. Row by row, the pixels between the
+long edge and the short edge of the moment are drawn, walking away from the long edge: to the
+right if it is the left edge, to the left if it is the right one. The parameter list has the
+first row, the number of rows along each short edge, the three edges, and then the values that
+change across the triangle (depth; with shading also red, green, blue), each as: the value at
+the first pixel, what is added per row, what is added per pixel.
+
+Starting every row at the same edge is what makes one set of numbers do for the whole triangle:
+along one straight edge the value changes by the same amount every row. (An earlier version cut
+the triangle into two trapezoids and sent each with all its numbers; this one needs fewer bytes
+for a triangle with depth and colour than that one needed with depth only.)
 
 **Which pixels.** Those whose centre is inside the triangle. A centre exactly on an edge counts
 for a left edge or a horizontal top edge and not otherwise, so two triangles that share an edge
@@ -156,18 +167,26 @@ of the surface must be written exactly once (`sim/cocotb/test_raster_model.py`).
 is stepped by a constant per pixel (16.16 fixed point). The PC derives depth from 1/z: that is
 what changes evenly across the screen, so the constant step is exact for perspective too.
 
+**Colour.** With shading, red, green and blue are stepped like the depth
+(`rtl/rast/rast_attr.sv`, one for each value), with 8 whole bits each. The memory has 5, 6 and
+5 bits. Cutting the lower bits off shows as bands on a smooth slope, so there is **dithering**
+(a mode bit): before the cut, each pixel gets a small number added that depends on where it is,
+from a 4x4 pattern. An area whose colour lies between two of the memory's colours then comes
+out as a fine mix of the two, in the right proportion.
+
 **Inside** (`rtl/rast/rast_engine.sv`). Per row, four clocks of preparation, in which the edges
 step on. Then one pixel per clock goes into a pipeline that never stops: ask the depth buffer
-(three clocks), compare, and if the pixel is nearer, write the new depth and put the pixel's
-memory address into a small FIFO, from which the memory writes go out as fast as the SDRAM
-takes them. Because the pipeline cannot wait, the engine counts the pixels between the start of
-the pipeline and the exit of the FIFO, and stops walking while that count equals the FIFO's
-size. A pixel that fails the depth test costs one clock and no memory access.
+(three clocks, in which the colour is brought to 16 bits), compare, and if the pixel is nearer,
+write the new depth and put the pixel's memory address and colour into a small FIFO, from which
+the memory writes go out as fast as the SDRAM takes them. Because the pipeline cannot wait, the
+engine counts the pixels between the start of the pipeline and the exit of the FIFO, and stops
+walking while that count equals the FIFO's size. A pixel that fails the depth test costs one
+clock and no memory access.
 
 As for the 2D accelerator, a Python model defines what is drawn (`sim/models/raster_model.py`),
 the tests compare every memory write of the hardware with it (`sim/cocotb/test_rasteriser.py`),
 and `python sw/host/raster.py check` does the same on the board with random triangles.
 
-Speed: about 1.1 clocks per pixel, so the FPGA could fill some 70 million pixels a second. What
-limits the demo is the serial line: a trapezoid is 43 bytes, which at 1 Mbaud allows about a
-thousand triangles a second, or 19 per frame at 60 frames a second.
+Speed: about 1.1 clocks per pixel, shaded or not, so the FPGA could fill some 70 million pixels
+a second. What limits the demo is the serial line: a shaded triangle is 91 bytes, which at
+1 Mbaud allows about a thousand triangles a second, or 18 per frame at 60 frames a second.

@@ -21,7 +21,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, Timer
 from cocotb_tools.runner import get_runner
 
-from test_raster_model import random_triangle, setup  # also puts the model and the library on the path
+from test_raster_model import random_colours, random_triangle, setup  # also puts the model and the library on the path
 import raster
 import raster_model as rm
 
@@ -156,30 +156,32 @@ async def registers(dut):
     bench = Bench(dut)
     await bench.start()
     model = rm.RasterModel({}, DEPTH_WORDS)
-    for addr in range(0, 0x18, 4):
+    for addr in range(0, 0x20, 4):
         assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after reset"
 
     rng = random.Random(5)
-    values = [0, 0xFFFFFFFF, 0x04000400, 0x04010401, 0x03FF03FF, 2, 1] + [rng.getrandbits(32) for _ in range(6)]
+    values = [0, 0xFFFFFFFF, 0x04000400, 0x04010401, 0x03FF03FF, 2, 1, 4, 8] + [rng.getrandbits(32) for _ in range(6)]
     for value in values:
-        for addr in (rm.DST_BASE, rm.DST_SIZE, rm.MODE):
+        for addr in (rm.DST_BASE, rm.DST_SIZE, rm.MODE, rm.COLOR):
             await bench.write(addr, value)
             model.write(addr, value)
-        for addr in range(0, 0x18, 4):
+        for addr in range(0, 0x20, 4):
             assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after writing {value:#x}"
 
     # The parameter list counts up, and a write to CTRL starts it afresh.
-    await bench.write(rm.MODE, 0)
-    for n in range(1, 8):
-        await bench.write(rm.PARAM, 0)      # zeros: a trapezoid of no rows, if it came to that
-        assert await bench.read(rm.PARAM) == n
-    await bench.write(rm.CTRL, 0)
-    assert await bench.read(rm.PARAM) == 0
-    for n in range(1, rm.PARAMS):
-        await bench.write(rm.PARAM, 0)
-        assert await bench.read(rm.PARAM) == n
-    await bench.write(rm.PARAM, 0)          # the last word
-    assert await bench.read(rm.PARAM) == 0
+    # It is 25 words long, and 43 with shading on.
+    for mode, length in ((0, rm.PARAMS_FLAT), (rm.MODE_SHADE, rm.PARAMS_SHADE)):
+        await bench.write(rm.MODE, mode)
+        for n in range(1, 8):
+            await bench.write(rm.PARAM, 0)      # zeros: a triangle of no rows, if it came to that
+            assert await bench.read(rm.PARAM) == n
+        await bench.write(rm.CTRL, 0)
+        assert await bench.read(rm.PARAM) == 0
+        for n in range(1, length):
+            await bench.write(rm.PARAM, 0)
+            assert await bench.read(rm.PARAM) == n
+        await bench.write(rm.PARAM, 0)          # the last word
+        assert await bench.read(rm.PARAM) == 0
     await bench.wait()
     assert not bench.log and not bench.errors
 
@@ -187,14 +189,20 @@ async def registers(dut):
 @cocotb.test()
 @cocotb.parametrize(stall=MEMORIES)
 async def triangles(dut, stall):
-    """Triangles over each other, with the depth test and without."""
+    """Triangles over each other: with the depth test and without, in one
+    colour and with a colour per corner, with dithering and without."""
     def draw(r, rng):
         r.clear_depth()
         for n in range(30):
             if rng.random() < 0.2:
                 r.depth(test=rng.random() < 0.7, write=rng.random() < 0.7)
+            if rng.random() < 0.2:
+                r.dither(rng.random() < 0.5)
             tri = random_triangle(rng, r.width, r.height)
-            r.triangle(*tri, color=rng.getrandbits(16))
+            if rng.random() < 0.5:
+                r.triangle(*tri, color=rng.getrandbits(16))
+            else:
+                r.triangle(*tri, colors=random_colours(rng))
             if rng.random() < 0.15:
                 r.triangle(*tri, color=rng.getrandbits(16))   # the same again: nowhere nearer
             if rng.random() < 0.05:
@@ -205,38 +213,102 @@ async def triangles(dut, stall):
     for seed, (base, width, height) in enumerate(SURFACES):
         writes = await compare(bench, draw, base, width, height, seed=seed)
         assert writes > 500
+        assert len({data for _addr, data in bench.log}) > 100    # many colours were seen
+
+
+@cocotb.test()
+async def colours(dut):
+    """Every level of a part, with and without dithering, on rows that walk
+    to the right and rows that walk to the left."""
+    def draw(r, rng):
+        r.depth(test=False, write=False)
+        for dither in (False, True):
+            r.dither(dither)
+            for part in range(3):
+                ends = [[0, 0, 0], [0, 0, 0]]
+                ends[1][part] = 255
+                left, right = (rng.choice(ends), rng.choice(ends)) if part == 2 else ends
+                # A square of two triangles, the part going from 0 to 255 across.
+                r.triangle((0, 0, 0), (64, 0, 0), (0, 8, 0), colors=[left, right, left])
+                r.triangle((64, 0, 0), (64, 8, 0), (0, 8, 0), colors=[right, right, left])
+                # And one colour at the very top of each part: it cannot go higher.
+                r.triangle((0, 8, 0), (64, 8, 0), (0, 12, 0), colors=[[255, 254, 251]] * 3)
+                r.triangle((0, 8, 0), (64, 8, 0), (0, 12, 0), color=0xFFFF)   # dithered or not, it stays
+                r.triangle((0, 8, 0), (64, 8, 0), (0, 12, 0), color=0x8410)   # and this one does not, quite
+
+    bench = Bench(dut)
+    await bench.start()
+    await compare(bench, draw, 0x800, 64, 12)
+    reds = {data >> 11 for _addr, data in bench.log}
+    greens = {(data >> 5) & 0x3F for _addr, data in bench.log}
+    assert reds == set(range(32)) and greens == set(range(64))
 
 
 @cocotb.test()
 @cocotb.parametrize(stall=[0.0, 0.5])
 async def any_parameters(dut, stall):
     """Numbers no triangle gives: remainders and fractions at or above d,
-    rows above and below the surface, a right edge left of the left one,
-    steps and depths of any size. The hardware does what the model does."""
+    rows above and below the surface, a short edge on the wrong side of the
+    long one, steps, depths and colours of any size. The hardware does what
+    the model does."""
     def draw(r, rng):
         r.clear_depth()
         word = lambda: rng.getrandbits(16)  # noqa: E731
         near = lambda limit: rng.randint(-8, limit + 8) & 0xFFFF  # noqa: E731
-        for n in range(60):
+        for n in range(80):
             if rng.random() < 0.1:
                 r.depth(test=rng.random() < 0.5, write=rng.random() < 0.5)
+            if rng.random() < 0.1:
+                r.dither(rng.random() < 0.5)
+            shade = rng.random() < 0.5
+            r._set_mode((raster.MODE_SHADE,), (shade,))
+            r._set(raster.RAST_COLOR, word())
 
             def edge():
                 d = rng.choice([0, 1, 7, 100, word()])
                 return [near(r.width), rng.randint(-3, 3) & 0xFFFF,
                         rng.choice([0, d, word()]), rng.choice([0, d, word(), max(d - 1, 0)]), d]
 
+            def value():
+                words = [word() for _ in range(6)]
+                if rng.random() < 0.5:
+                    words[5] = rng.choice([0, 0xFFFF])     # a step per pixel that is not wild
+                return words
+
             y = rng.choice([near(r.height), near(r.height), 0xFFFF, 0x8000, 1023, 1024])
-            rows = rng.choice([0, 1, rng.randint(0, r.height + 4)])
-            depth = [word() for _ in range(6)]
-            if rng.random() < 0.5:
-                depth[5] = rng.choice([0, 0xFFFF])     # a step per pixel that is not wild
-            r.trapezoid([word(), y, rows] + edge() + edge() + depth)
+            rows = [rng.choice([0, 1, rng.randint(0, r.height + 4)]) for _ in range(2)]
+            words = [word(), y] + rows + edge() + edge() + edge() + value()
+            for _ in range(3 if shade else 0):
+                words += value()
+            r.send(words)
 
     bench = Bench(dut, stall=stall, seed=2)
     await bench.start()
     for seed, (base, width, height) in enumerate(SURFACES):
         await compare(bench, draw, base, width, height, seed=seed + 10)
+
+
+@cocotb.test()
+async def shading_turned_off_within_a_list(dut):
+    """The list ends with the word that makes it long enough for the mode of
+    the moment. With 30 words of a shaded triangle there and shading then
+    turned off, the next word ends it, and the triangle is drawn in one
+    colour from what is there."""
+    def draw(r, rng):
+        r.depth(test=False, write=False)
+        words = raster.triangle_words((0, 0, 5), (16 * 12, 0, 5), (0, 16 * 12, 5), colors=[(255, 0, 0)] * 3)
+        r._set_mode((raster.MODE_SHADE,), (True,))
+        for word in words[:30]:
+            r.link.write(raster.RAST_PARAM, word)
+        r._set_mode((raster.MODE_SHADE,), (False,))
+        r._set(raster.RAST_COLOR, 0x1234)
+        r.link.write(raster.RAST_PARAM, words[30])
+        r.triangle((8, 8, 0), (16, 8, 0), (16, 16, 0), color=0x4321)   # and the next list starts at its start
+
+    bench = Bench(dut)
+    await bench.start()
+    assert await compare(bench, draw, 0x900, 16, 16) == 66 + 36
+    assert [data for _addr, data in bench.log] == [0x1234] * 66 + [0x4321] * 36
 
 
 @cocotb.test()
@@ -318,25 +390,28 @@ async def commands_wait_for_each_other(dut):
     assert 1015 < waited < 1030                            # 1024 clocks to clear
     assert await bench.read(rm.CTRL) == 0
 
-    # Two trapezoids one behind the other: 8 x 4 pixels, then the same place
+    # Two rectangles one behind the other: 8 x 4 pixels, then the same place
     # in another colour and further away, which must find the first one's
-    # depths there and draw nothing.
-    def square(color, z):
-        return [color, 1, 4, 2, 0, 0, 0, 1, 10, 0, 0, 0, 1, 0, z, 0, 0, 0, 0]
+    # depths there and draw nothing. (As parameters a rectangle is a triangle
+    # with upright edges: the long edge at x = 2, the first short one at 10
+    # for 4 rows, and no rows for the second.)
+    def square(z):
+        return [0, 1, 4, 0] + [2, 0, 0, 0, 1] + [10, 0, 0, 0, 1] + [0] * 5 + [0, z, 0, 0, 0, 0]
 
-    for word in square(0xAAAA, 100):
+    assert await bench.write(rm.COLOR, 0xAAAA) == 0
+    for word in square(100):
         assert await bench.write(rm.PARAM, word) == 0
     assert await bench.read(rm.CTRL) == 1
-    waited = 0
-    for word in square(0x5555, 200):
-        waited += await bench.write(rm.PARAM, word)
-    assert waited > 30                                     # the first word waited for the drawing
+    assert await bench.write(rm.COLOR, 0x5555) > 30        # waited for the drawing: the colour was in use
+    for word in square(200):
+        assert await bench.write(rm.PARAM, word) == 0
     await bench.wait()
     assert not bench.errors, bench.errors[:3]
     assert bench.log == [(0x100 + y * 16 + x, 0xAAAA) for y in range(1, 5) for x in range(2, 10)]
 
-    # A mode written behind a trapezoid does not change that trapezoid.
-    for word in square(0x7777, 300):                       # further away still: nothing
+    # A mode written behind a triangle does not change that triangle.
+    await bench.write(rm.COLOR, 0x7777)
+    for word in square(300):                               # further away still: nothing
         await bench.write(rm.PARAM, word)
     await bench.write(rm.MODE, 0)                          # depth test off, but only from here on
     await bench.wait()
@@ -360,6 +435,16 @@ async def speed(dut):
     dut._log.info(f"two triangles, {pixels} pixels: {clocks} clocks, {clocks / pixels:.3f} per pixel")
     assert clocks < pixels + 4 * 46 * 6
 
+    # The same with a colour per corner and dithering: not a clock more.
+    def shaded(r, rng):
+        r.clear_depth()
+        r.dither()
+        r.triangle((0, 0, 500), (64, 0, 500), (0, 46, 500), colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)])
+        r.triangle((64, 0, 500), (64, 46, 500), (0, 46, 500), colors=[(0, 255, 0), (255, 255, 0), (0, 0, 255)])
+
+    assert await compare(bench, shaded, 0, 64, 48) == pixels
+    assert bench.busy_clocks - 1024 == clocks
+
     def hidden(r, rng):
         draw(r, rng)
         r.sync()
@@ -381,6 +466,7 @@ def test_rasteriser():
             rtl / "rast" / "rast_regs.sv",
             rtl / "rast" / "rast_engine.sv",
             rtl / "rast" / "rast_edge.sv",
+            rtl / "rast" / "rast_attr.sv",
             rtl / "rast" / "rast_depth.sv",
             rtl / "common" / "ram_dual_clock.sv",
             rtl / "common" / "fifo_sync.sv",

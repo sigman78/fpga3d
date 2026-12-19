@@ -441,7 +441,8 @@ async def triangles_and_rectangles(dut):
     comes out in the wrong order.
 
     This test bench's input buffer holds 64 bytes, a sixteenth of the
-    board's, and a trapezoid is 43 bytes. So the test waits for the drawing
+    board's, and a triangle is 55 bytes, or 91 with a colour per corner. So
+    the test waits for the drawing
     (sync) after most commands, where on the board the library would send a
     few hundred triangles first."""
     pc = await start(dut)
@@ -461,7 +462,8 @@ async def triangles_and_rectangles(dut):
     # of the list arrives half way through the copy and must wait, word by
     # word: taken then, the triangle would be drawn at once, in between the
     # copy's own accesses, and the copy would go over it when it gets there.
-    words = raster.trapezoids((40 * 16, 125 * 16, 100), (280 * 16, 125 * 16, 100), (160 * 16, 165 * 16, 100), 0xF81F)[0]
+    words = raster.triangle_words((40 * 16, 125 * 16, 100), (280 * 16, 125 * 16, 100), (160 * 16, 165 * 16, 100))
+    link.write(raster.RAST_COLOR, 0xF81F)
     link.write_block(raster.RAST_PARAM, words[:5])
     g.copy(0, 0, FB_W, FB_H // 2, 0, FB_H // 2)
     link.write_block(raster.RAST_PARAM, words[5:])
@@ -490,8 +492,14 @@ async def triangles_and_rectangles(dut):
     g.fill(160, 170, 50, 25, 0xFFFF)
     g.sync()
 
+    # A triangle with a colour per corner, dithered.
+    r.dither()
+    r.triangle((200, 5, 10), (315, 5, 10), (315, 60, 10), colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)])
+    r.dither(False)
+    r.sync()
+
     await link.send(pc)
-    assert r.trapezoids == 6
+    assert r.triangles == 5
 
     # A large triangle whose last row has pixel (100, 237), and a read of
     # that pixel sent right behind it: the read waits for the drawing.
@@ -501,7 +509,7 @@ async def triangles_and_rectangles(dut):
     assert await pc.read(MEM_DATA, timeout_bits=3000) == 0x2104
 
     # The memory, read back at once.
-    for x, y, count in [(0, 0, 64), (0, 45, 320), (0, 120, 320), (0, 125, 320), (0, 126, 320), (0, 150, 320),
+    for x, y, count in [(0, 0, 64), (0, 30, 320), (0, 45, 320), (0, 120, 320), (0, 125, 320), (0, 126, 320), (0, 150, 320),
                         (140, 180, 120), (0, 236, 320)]:
         at = y * FB_W + x
         await pc.write(MEM_ADDR, at)
@@ -509,7 +517,8 @@ async def triangles_and_rectangles(dut):
         wrong = [(x + i, hex(a), hex(b)) for i, (a, b) in enumerate(zip(got, want)) if a != b]
         assert not wrong, f"row {y}: {len(wrong)} pixels differ; (x, hardware, model): {wrong[:6]}"
     colours = {mem[at] for at in range(FB_W * FB_H)}
-    assert colours == {0x0010, 0xF81F, 0xF800, 0x07E0, 0xFFFF, 0x001F, 0x8410, 0x2104}   # every one shows somewhere
+    assert colours >= {0x0010, 0xF81F, 0xF800, 0x07E0, 0xFFFF, 0x001F, 0x8410, 0x2104}   # every one shows somewhere
+    assert len(colours) > 300                                                            # and the shaded triangle's
     assert mem[180 * FB_W + 185] == 0xFFFF and mem[180 * FB_W + 215] == 0x8410   # the rectangle, over the triangle
 
     # The screen.
@@ -525,6 +534,7 @@ async def triangles_and_rectangles(dut):
     await pc.write(raster.RAST_CTRL, 0)
     assert await pc.read(raster.RAST_PARAM) == 0
     assert await pc.read(raster.RAST_MODE) == 0
+    assert await pc.read(raster.RAST_COLOR) == 0x2104
     assert await pc.read(raster.RAST_CTRL) == 0
     assert await pc.read(STATUS) == 0, "bytes were lost: the PC sent faster than the drawing went"
     assert await pc.read(FB_STATUS) == 0, "a line arrived too late"
@@ -568,6 +578,7 @@ def test_core():
             rtl / "rast" / "rast_regs.sv",
             rtl / "rast" / "rast_engine.sv",
             rtl / "rast" / "rast_edge.sv",
+            rtl / "rast" / "rast_attr.sv",
             rtl / "rast" / "rast_depth.sv",
         ],
         hdl_toplevel="tb_core",
