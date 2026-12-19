@@ -75,11 +75,48 @@ u and v are counted in texels, u to the right and v down, with texel (0, 0)
 covering 0..1 in both. They wrap around at the texture's size, so that the
 texture repeats in all directions.
 
+Where a pixel is in the texture
+-------------------------------
+On a surface seen at an angle u and v do not change evenly from pixel to
+pixel: the far part of the surface takes fewer pixels than the near part.
+What does change evenly on the screen is u/w, v/w and 1/w, with w the
+distance from the eye. So three values are stepped across the triangle, S,
+T and Q, and every pixel divides:
+
+    u = 4096 * S / Q,  v = 4096 * T / Q   texels
+
+S and T are signed 32-bit numbers and Q an unsigned one. Only the ratios
+count, so the PC is free to scale all three by any one factor per triangle,
+and uses that to make Q large (about 2**31 at the corner nearest the eye),
+which keeps the division precise. With perspective off (mode bit 6) Q is
+not in the list and is taken as 2**28 everywhere: then u = S / 65536, S is
+plain u in 16.16 fixed point, and the division changes nothing.
+
+The division is done the way the hardware can do it for a pixel every clock
+(`perspective` below):
+
+    n = the number of leading zero bits of Q (31 for a Q of 0 or 1)
+    m = Q << n: its upper 16 bits are 1 and fifteen more, the "mantissa"
+    r = 2**31 // (those upper 16 bits): the reciprocal, 32768 .. 65536,
+        exact but for its own rounding down
+    s = bits 32..15 of S << n, a signed 18-bit number
+    u = (s * r) >> 16, of which the lowest 12 bits are used: 8 for the
+        texel (the texture is at most 256 wide and repeats) and 4 for the
+        fraction
+
+For a Q that is a power of two (so always with perspective off) this is
+the exact quotient rounded down to a sixteenth of a texel: r is 65536 and
+the rest is shifts. Otherwise it can be up to one more sixteenth too small
+(S is cut to 18 bits), and off by one part in 32768 of itself either way (Q
+is cut to 16 bits and r is rounded down, which pull opposite ways). The
+whole part of u must fit 12 bits (4096 texels either way); what does not fit
+wraps around.
+
 Without filtering a pixel gets the texel that its u, v lie in. With
 filtering it gets a mix of the four texels whose centres are around it, by
 how near it is to each: u and v less a half are split into a whole part (the
-upper left one of the four) and a fraction, of which 4 bits are used. The
-mix is exact for those 4 bits, rounded once at the end.
+upper left one of the four) and a fraction, the 4 bits there are. The mix is
+exact for those 4 bits, rounded once at the end.
 
 The parameter list
 ------------------
@@ -91,10 +128,12 @@ The parameter list
     14..18   the second short edge, the same, in its own first row
     19..24   depth: start, per row, per pixel (two words each, low half first)
     25..42   red, green, blue, six words each: only with shading on
-    43..54   u, v, six words each: only with texture on
+    43..54   S, T, six words each: only with texture on. Without
+             perspective they are u and v in 16.16 fixed point
+    55..60   Q, six words: only with texture and perspective on
 The words that the mode leaves out are not sent: after word 24 comes word 43
 if shading is off and texture on. The list ends with the last word that the
-mode has (24, 42 or 54), or any word after that one. The PARAM register
+mode has (24, 42, 54 or 60), or any word after that one. The PARAM register
 reads as the number of the word that comes next.
 """
 
@@ -116,7 +155,8 @@ MODE_SHADE = 4
 MODE_DITHER = 8
 MODE_TEXTURE = 16
 MODE_FILTER = 32
-MODE_MASK = 0x3F
+MODE_PERSP = 64
+MODE_MASK = 0x7F
 TEX_BITS = 8             # the largest texture is 256 x 256
 
 # The parameter words of a triangle, in the order they are written.
@@ -124,8 +164,10 @@ P_FLAGS, P_Y, P_ROWS1, P_ROWS2 = 0, 1, 2, 3
 P_MAJOR, P_MINOR1, P_MINOR2 = 4, 9, 14      # five words each: x, step, e, n, d
 P_Z = 19                                    # six words each: start, row, px; low half first
 P_R, P_G, P_B = 25, 31, 37                  # only with shading on
-P_U, P_V = 43, 49                           # only with texture on
-PARAMS = 55                                 # places in the list
+P_U, P_V = 43, 49                           # only with texture on: S and T
+P_Q = 55                                    # only with texture and perspective on
+PARAMS = 61                                 # places in the list
+Q_ONE = 1 << 28                             # the Q of a triangle without perspective
 FLAG_DIR = 1                                # the major edge is the right one: walk to the left
 
 BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
@@ -160,9 +202,43 @@ def to565(r, g, b, x, y, dither):
     return (r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)
 
 
+def last_word(mode):
+    """The place of the last parameter word a triangle has in this mode."""
+    if mode & MODE_TEXTURE:
+        return P_Q + 5 if mode & MODE_PERSP else P_V + 5
+    return P_B + 5 if mode & MODE_SHADE else P_Z + 5
+
+
 def list_length(mode):
     """How many parameter words a triangle has in this mode."""
-    return 25 + (18 if mode & MODE_SHADE else 0) + (12 if mode & MODE_TEXTURE else 0)
+    return 25 + (18 if mode & MODE_SHADE else 0) + (
+        (18 if mode & MODE_PERSP else 12) if mode & MODE_TEXTURE else 0)
+
+
+def signed32(value):
+    value &= M32
+    return value - (1 << 32) if value & (1 << 31) else value
+
+
+def reciprocal(mantissa):
+    """2**31 divided by a 16-bit number whose top bit is set and whose other
+    15 bits are `mantissa`, rounded down: 32768 .. 65536."""
+    return (1 << 31) // (0x8000 | mantissa)
+
+
+def perspective(s, t, q):
+    """u = S / Q and v = T / Q for one pixel, as the hardware divides (see
+    "Where a pixel is in the texture" at the top). Returns the lowest 12
+    bits of each, in sixteenths of a texel."""
+    q &= M32
+    n = min(32 - q.bit_length(), 31)             # leading zeros
+    r = reciprocal(((q << n) >> 16) & 0x7FFF)
+    out = []
+    for value in (s, t):
+        window = ((signed32(value) << n) >> 15) & 0x3FFFF      # 18 bits, signed
+        window -= (window & 0x20000) << 1
+        out.append(((window * r) >> 16) & 0xFFF)
+    return out
 
 
 class RasterModel:
@@ -207,12 +283,11 @@ class RasterModel:
                 self.tex[v << self.tex_bits | u] = self._mem_read((self.tex_base + at) & MASK)
         elif addr == PARAM:
             self.params[self.count] = value & M16
-            shade, texture = self.mode & MODE_SHADE, self.mode & MODE_TEXTURE
             # (>= and not ==: the mode may have been changed within a list.)
-            if self.count >= (P_V + 5 if texture else P_B + 5 if shade else P_Z + 5):
+            if self.count >= last_word(self.mode):
                 self.count = 0
                 self._triangle()
-            elif self.count == P_Z + 5 and not shade:
+            elif self.count == P_Z + 5 and not self.mode & MODE_SHADE:
                 self.count = P_U
             else:
                 self.count += 1
@@ -246,10 +321,11 @@ class RasterModel:
         minor = P_MINOR1
 
         # The values that change across the triangle: depth; with shading
-        # red, green, blue; with texture u, v. (Those that the mode leaves
-        # out are not looked at.)
+        # red, green, blue; with texture S, T and Q. (Those that the mode
+        # leaves out are not looked at; without perspective Q is in the
+        # list's place 55 all the same, and is not used.)
         texture = bool(self.mode & MODE_TEXTURE)
-        places = [P_Z] + ([P_R, P_G, P_B] if shade else []) + ([P_U, P_V] if texture else [])
+        places = [P_Z] + ([P_R, P_G, P_B] if shade else []) + ([P_U, P_V, P_Q] if texture else [])
         value = [p[at] | p[at + 1] << 16 for at in places]          # at the row's first pixel
         per_row = [p[at + 2] | p[at + 3] << 16 for at in places]
         per_px = [p[at + 4] | p[at + 5] << 16 for at in places]
@@ -285,19 +361,20 @@ class RasterModel:
             self.depth[at] = depth
         parts = [(v >> 16) & 0xFF for v in here[1:4]] if shade else expand565(self.color)
         if texture:
-            texel = self.texel(here[-2], here[-1])
+            q = here[-1] if self.mode & MODE_PERSP else Q_ONE
+            texel = self.texel(*perspective(here[-3], here[-2], q))
             parts = [(t * (c + 1)) >> 8 for t, c in zip(texel, parts)]
         self.mem[(self.dst_base + at) & MASK] = to565(*parts, x, row, bool(self.mode & MODE_DITHER))
 
     def texel(self, u, v):
-        """The texture's red, green and blue (8 bits each) at u, v, which are
-        16.16 fixed point and count in texels."""
+        """The texture's red, green and blue (8 bits each) at u, v, which
+        count in sixteenths of a texel."""
         mask = (1 << self.tex_n) - 1
         fu = fv = 0
         if self.mode & MODE_FILTER:
-            u, v = u - 0x8000, v - 0x8000          # from the texels' corners to their centres
-            fu, fv = (u >> 12) & 15, (v >> 12) & 15
-        u0, v0 = (u >> 16) & mask, (v >> 16) & mask
+            u, v = u - 8, v - 8                    # from the texels' corners to their centres
+            fu, fv = u & 15, v & 15
+        u0, v0 = (u >> 4) & mask, (v >> 4) & mask
         u1, v1 = (u0 + 1) & mask, (v0 + 1) & mask
         t00, t01, t10, t11 = (expand565(self.tex[y << self.tex_bits | x])
                               for y, x in ((v0, u0), (v0, u1), (v1, u0), (v1, u1)))

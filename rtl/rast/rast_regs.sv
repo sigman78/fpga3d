@@ -13,6 +13,8 @@
 //                        [3] dithering
 //                        [4] texture: the colour is multiplied by the texture's
 //                        [5] filtering: a mix of the four texels around, not the nearest
+//                        [6] perspective: with texture, the place in the texture
+//                            is divided out per pixel (rtl/rast/rast_persp.sv)
 //   +0x10 RAST_PARAM     write  [15:0] the next parameter word of a triangle;
 //                               the last one starts the drawing
 //                        read   [5:0] how many words of the list are there
@@ -34,10 +36,12 @@
 //   19..24   depth: at the first pixel; added per row; added per pixel
 //            (two words each, low half first: 16.16 fixed point)
 //   25..42   with shading only: red, green, blue, six words each like depth
-//   43..54   with texture only: u, v, six words each like depth, in texels
+//   43..54   with texture only: u, v, six words each like depth, in texels;
+//            with perspective they are S and T (u/w and v/w), 32 bits each
+//   55..60   with texture and perspective only: Q (1/w), six words, 32 bits
 // Words that the mode leaves out are not sent: after word 24 comes word 43 if
-// shading is off. The list ends with the last word the mode has (24, 42 or
-// 54), or any word after that one (if the mode was changed within a list).
+// shading is off. The list ends with the last word the mode has (24, 42, 54
+// or 60), or any word after that one (if the mode was changed within a list).
 // RAST_PARAM reads as the number of the word that comes next.
 //
 // Keep this in step with sw/host/raster.py and sim/models/raster_model.py.
@@ -51,7 +55,7 @@ module rast_regs #(
     parameter int unsigned HEIGHT = 240,
     parameter int unsigned AW     = 24,
     parameter int unsigned TB     = 8,     // the largest texture is 2**TB texels a side
-    parameter int unsigned PARAMS = 55
+    parameter int unsigned PARAMS = 61
 ) (
     input  logic                   clk,
     input  logic                   rst,        // synchronous, active high
@@ -83,6 +87,7 @@ module rast_regs #(
     output logic                   dither,
     output logic                   texture,
     output logic                   filter,
+    output logic                   persp,
     output logic [15:0]            color,
     output logic [AW-1:0]          tex_base,
     output logic [3:0]             tex_n       // the texture is 2**tex_n texels a side
@@ -96,12 +101,13 @@ module rast_regs #(
     localparam logic [7:0] A_TEX_BASE = 8'h18;
     localparam logic [7:0] A_TEX_LOAD = 8'h1C;
 
-    // The last word of the depth, of the colours and of the texture
-    // coordinates, and the first of the latter.
+    // The last word of the depth, of the colours, of the texture
+    // coordinates and of Q, and the first of the texture coordinates.
     localparam logic [5:0] LAST_Z   = 6'd24;
     localparam logic [5:0] LAST_RGB = 6'd42;
     localparam logic [5:0] FIRST_UV = 6'd43;
     localparam logic [5:0] LAST_UV  = 6'd54;
+    localparam logic [5:0] LAST_Q   = 6'd60;
 
     // An 11-bit size field, stopped at 1024.
     function automatic logic [10:0] size(input logic [10:0] field);
@@ -109,11 +115,11 @@ module rast_regs #(
     endfunction
 
     logic [5:0] count;   // the place in the list of the next parameter word
-    wire  [5:0] last = texture ? LAST_UV : shade ? LAST_RGB : LAST_Z;
+    wire  [5:0] last = texture ? (persp ? LAST_Q : LAST_UV) : shade ? LAST_RGB : LAST_Z;
 
     // A parameter word is not written into the list straight from the bus:
     // "is this write taken?" comes late in the clock (it depends on who is
-    // busy), and from it to the right 16 of 880 flip-flops is a long way.
+    // busy), and from it to the right 16 of 976 flip-flops is a long way.
     // So the word, its place and "write it" wait in registers for a clock,
     // and the drawing starts a clock later too, when the last word is in.
     logic        param_we;
@@ -151,6 +157,7 @@ module rast_regs #(
             dither      <= 1'b0;
             texture     <= 1'b0;
             filter      <= 1'b0;
+            persp       <= 1'b0;
             color       <= '0;
             tex_base    <= '0;
             tex_n       <= '0;
@@ -165,7 +172,7 @@ module rast_regs #(
                     dst_w <= size(bus_wdata[10:0]);
                     dst_h <= size(bus_wdata[26:16]);
                 end
-                A_MODE:  {filter, texture, dither, shade, depth_write, depth_test} <= bus_wdata[5:0];
+                A_MODE:  {persp, filter, texture, dither, shade, depth_write, depth_test} <= bus_wdata[6:0];
                 A_COLOR: color <= bus_wdata[15:0];
                 A_TEX_BASE: tex_base <= bus_wdata[AW-1:0];
                 A_TEX_LOAD: begin
@@ -195,7 +202,7 @@ module rast_regs #(
             A_CTRL:     bus_rdata = {31'd0, busy};
             A_DST_BASE: bus_rdata = 32'(dst_base);
             A_DST_SIZE: bus_rdata = {5'd0, dst_h, 5'd0, dst_w};
-            A_MODE:     bus_rdata = {26'd0, filter, texture, dither, shade, depth_write, depth_test};
+            A_MODE:     bus_rdata = {25'd0, persp, filter, texture, dither, shade, depth_write, depth_test};
             A_PARAM:    bus_rdata = {26'd0, count};
             A_COLOR:    bus_rdata = {16'd0, color};
             A_TEX_BASE: bus_rdata = 32'(tex_base);

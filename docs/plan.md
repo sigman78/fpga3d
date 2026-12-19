@@ -40,7 +40,7 @@ Each phase ends with something visible on the board and a set of tests that stay
 | 3 | SDRAM and framebuffer | Image uploaded from the PC is stored in SDRAM and scanned out tear-free; SDRAM timing rules proven |
 | 4 | 2D accelerator | The FPGA fills, outlines and copies rectangles on command; sprites move over a background at 60 frames a second; RTL makes the same memory accesses as the reference model |
 | 5 | First triangles | Turning flat-shaded, depth-buffered solids at 320×240; RTL makes the same memory writes as the reference model |
-| 6 | Voodoo-era features | Gouraud, perspective-correct textures, bilinear filter, alpha blend, fog, dithering |
+| 6 | Voodoo-era features | Gouraud, perspective-correct textures, bilinear filter, MIP levels, alpha blend, fog, dithering |
 | 7 | Scale-up | 640×480 native, textures in SDRAM with a block-RAM cache, faster host link, more pixels per clock |
 
 ### Changes from the original outline
@@ -61,6 +61,13 @@ Each phase ends with something visible on the board and a set of tests that stay
    and copying rectangles needs the same things a rasteriser does, in a simpler setting: commands
    in registers, clipping, address arithmetic, runs of memory accesses, and a reference model
    that the hardware is compared with access by access.
+
+8. **MIP levels added to Phase 6, and an order for what is left of the textures** (decided with
+   perspective, 2026-12-19): perspective, then MIP levels in the texture store as it is, then a
+   faster serial line, then the cache that takes textures from the SDRAM on demand. The first two
+   change what is drawn and the cache must not, so with the cache last it can be checked against a
+   model that no longer moves; and a cache needs MIP levels to work at all, since without them a
+   texture seen small is read all over.
 
 ### Things to keep in mind
 
@@ -199,13 +206,35 @@ Phase 6:
    accelerator, with 68% of the block RAM in use). On the board: textured, lit, filtered solids
    at 60 frames a second; a shaded textured triangle is 115 bytes.
 
-Not built, and where the line is for now:
-- **Perspective-correct textures.** u and v are stepped evenly on the screen, which bends a
-  texture on a surface seen at an angle. Correct is to step u/w, v/w and 1/w and divide per
-  pixel. Sketch: a pipelined divider of about 16 stages in front of the texture stages (a few
-  thousand flip-flops, which the chip has); without perspective the divisor is 1, so there is
-  one path. A good module for a proof (quotient x divisor + remainder = dividend).
-- **A texture cache that loads on demand.** The store holds one texture and is filled whole;
-  switching texture costs up to a millisecond. Phase 7's cache would hold tiles of several
-  textures and fetch what a triangle touches.
-- **A faster serial line.** The USB chip does 3 Mbaud; the FPGA is idle most of the frame.
+3. Done: perspective. With a distance from the eye at each corner (`ws=` in `raster.py`), the
+   PC sends S = u/w, T = v/w and Q = 1/w, the FPGA steps them like every other value, and each
+   pixel gets u = S / Q, v = T / Q (`rtl/rast/rast_persp.sv`): Q is shifted left until its top
+   bit is 1, 2^31 is divided by its upper 16 bits (`rtl/rast/rast_recip.sv`, one digit per clock,
+   proven: result times divisor plus a remainder below the divisor is 2^31), and S and T are
+   multiplied by the result. Without perspective the hardware sets Q to 2^28, which makes the
+   division one by 1 and exact, so there is one path and every earlier texture test goes
+   through the divider. The pixel pipeline is 31 stages now (the FIFO behind it 64 pixels), still
+   a pixel a clock: 1.15 clocks per pixel. Six more parameter words, 127 bytes for a shaded
+   textured triangle. All eight seeds meet 83.3 MHz (89 to 97 MHz); 11,400 flip-flops (8,000
+   before), 8 multiplier blocks, block RAM unchanged. On the board: `raster.py check` passes
+   with perspective in the mix, and the demo has a tiled floor running into the distance
+   (`--affine` shows it without perspective). With the floor the serial line is full: two
+   solids and the floor make about 50 frames a second, one solid and the floor 60.
+
+Next, in this order (see "Changes from the original outline", 8):
+
+1. **MIP levels.** Smaller copies of a texture (half, quarter, ...) next to it in the store, and
+   for each pixel the copy whose texels are about a pixel large. The far end of the demo's floor
+   shows what for: it shimmers as it moves, because each pixel there picks one texel out of
+   many. The number that chooses the copy is mostly there already: the PC gives a base per
+   triangle, and the count of Q's leading zeros in `rast_persp` is the whole part of log2 of
+   the distance. Bilinear filtering then works within the chosen copy. The store grows from 64
+   to about 88 block RAMs (80% of the chip's), so timing is the risk.
+2. **A faster serial line.** The USB chip does 3 Mbaud; shorter triangles would help as much.
+   Until then nothing drawn needs more than a few textures a frame.
+3. **A texture cache that loads on demand**, so that textures live in the SDRAM only. Tiles of
+   several textures, fetched when a pixel needs one that is not there: the first thing in the
+   rasteriser that has to make pixels wait. Sketch: tiles stored one after the other in the
+   SDRAM so that a miss is one run of reads, and one place in the pipeline where pixels can
+   queue, between the division and the texels.
+4. Alpha blend and fog, which complete Phase 6's list.

@@ -600,6 +600,8 @@ def test_core():
             rtl / "rast" / "rast_engine.sv",
             rtl / "rast" / "rast_edge.sv",
             rtl / "rast" / "rast_attr.sv",
+            rtl / "rast" / "rast_persp.sv",
+            rtl / "rast" / "rast_recip.sv",
             rtl / "rast" / "rast_tex.sv",
             rtl / "rast" / "rast_texram.sv",
             rtl / "rast" / "rast_texload.sv",

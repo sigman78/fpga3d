@@ -204,7 +204,7 @@ async def registers(dut):
         assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after reset"
 
     rng = random.Random(5)
-    values = ([0, 0xFFFFFFFF, 0x04000400, 0x04010401, 0x03FF03FF, 2, 1, 4, 8, 16, 32]
+    values = ([0, 0xFFFFFFFF, 0x04000400, 0x04010401, 0x03FF03FF, 2, 1, 4, 8, 16, 32, 64]
               + [rng.getrandbits(32) for _ in range(6)])
     for value in values:
         for addr in (rm.DST_BASE, rm.DST_SIZE, rm.MODE, rm.COLOR, rm.TEX_BASE):
@@ -215,8 +215,11 @@ async def registers(dut):
 
     # The parameter list: the place of the next word counts up, leaves out
     # what the mode leaves out, and a write to CTRL starts it afresh.
-    lengths = {0: 25, rm.MODE_SHADE: 43, rm.MODE_TEXTURE: 37, rm.MODE_SHADE | rm.MODE_TEXTURE: 55}
+    lengths = {0: 25, rm.MODE_SHADE: 43, rm.MODE_TEXTURE: 37, rm.MODE_SHADE | rm.MODE_TEXTURE: 55,
+               rm.MODE_PERSP: 25, rm.MODE_PERSP | rm.MODE_SHADE: 43, rm.MODE_PERSP | rm.MODE_TEXTURE: 43,
+               rm.MODE_PERSP | rm.MODE_SHADE | rm.MODE_TEXTURE: 61}
     for mode, length in lengths.items():
+        assert rm.list_length(mode) == length
         for device in (bench, model):
             res = device.write(rm.MODE, mode)
             if device is bench:
@@ -300,8 +303,10 @@ async def colours(dut):
 async def any_parameters(dut, stall):
     """Numbers no triangle gives: remainders and fractions at or above d,
     rows above and below the surface, a short edge on the wrong side of the
-    long one, steps, depths, colours and texture coordinates of any size.
-    The hardware does what the model does."""
+    long one, steps, depths, colours and texture coordinates of any size,
+    and with perspective any S, T and Q: a Q of 0, one that changes sign
+    across the triangle, quotients that do not fit. The hardware does what
+    the model does."""
     def draw(r, rng):
         r.clear_depth()
         r.texture(TEX_A, 16)
@@ -315,9 +320,9 @@ async def any_parameters(dut, stall):
             if rng.random() < 0.1:
                 at = rng.choice(list(TEXTURE_SIZES))
                 r.texture(at, rng.choice(TEXTURE_SIZES[at]))
-            shade, texture = rng.random() < 0.5, rng.random() < 0.5
-            r._set_mode((raster.MODE_SHADE, raster.MODE_TEXTURE, raster.MODE_FILTER),
-                        (shade, texture, rng.random() < 0.5))
+            shade, texture, persp = rng.random() < 0.5, rng.random() < 0.5, rng.random() < 0.5
+            r._set_mode((raster.MODE_SHADE, raster.MODE_TEXTURE, raster.MODE_FILTER, raster.MODE_PERSP),
+                        (shade, texture, rng.random() < 0.5, persp))
             r._set(raster.RAST_COLOR, word())
 
             def edge():
@@ -336,6 +341,14 @@ async def any_parameters(dut, stall):
             words = [word(), y] + rows + edge() + edge() + edge() + value()
             for _ in range((3 if shade else 0) + (2 if texture else 0)):
                 words += value()
+            if texture and persp:
+                q = value()
+                if rng.random() < 0.3:
+                    q = [0] * 6                      # Q is 0 everywhere
+                elif rng.random() < 0.5:
+                    q[1], q[5] = rng.getrandbits(15), rng.choice([0, 0xFFFF])    # mostly not near 0
+                words += q
+            assert len(words) == rm.list_length(r._mode)
             r.send(words)
 
     bench = Bench(dut, stall=stall, seed=2)
@@ -371,7 +384,8 @@ async def shading_turned_off_within_a_list(dut):
 @cocotb.parametrize(stall=[0.0, 0.4])
 async def textured_triangles(dut, stall):
     """Triangles with a texture, over each other: filtered or not, in white,
-    in a colour or shaded, with textures of all sizes loaded in between."""
+    in a colour or shaded, with perspective (near corners and far ones) or
+    without, with textures of all sizes loaded in between."""
     def draw(r, rng):
         r.clear_depth()
         for n in range(40):
@@ -388,13 +402,17 @@ async def textured_triangles(dut, stall):
             tri = random_triangle(rng, r.width, r.height)
             spread = rng.choice([4, 40, 300])
             uvs = [(rng.uniform(-spread, spread), rng.uniform(-spread, spread)) for _ in range(3)]
+            more = {}
+            if rng.random() < 0.6:
+                far = rng.choice([1, 1.2, 5, 60, 4000])
+                more["ws"] = [rng.uniform(1, far) for _ in range(3)]
             kind = rng.random()
             if kind < 0.4:
-                r.triangle(*tri, uvs=uvs)
+                r.triangle(*tri, uvs=uvs, **more)
             elif kind < 0.6:
-                r.triangle(*tri, uvs=uvs, color=rng.getrandbits(16))
+                r.triangle(*tri, uvs=uvs, color=rng.getrandbits(16), **more)
             elif kind < 0.85:
-                r.triangle(*tri, uvs=uvs, colors=random_colours(rng))
+                r.triangle(*tri, uvs=uvs, colors=random_colours(rng), **more)
             else:
                 r.triangle(*tri, colors=random_colours(rng))     # one without texture in between
 
@@ -418,7 +436,7 @@ async def texture_sizes(dut):
             for filtered in (False, True):
                 r.texture(TEX_B, size, filter=filtered)
                 quad(r, 0, 0, min(size, 64), min(size, 64), 0, 0, min(size, 64), min(size, 64))
-                quad(r, 0, 0, 64, 64, -size / 2, -size / 4, size, size * 1.25)
+                quad(r, 0, 0, 64, 64, -size / 2, -size / 4, size, size * 1.25, w=3 if n % 2 else None)
         r.texture(TEX_B, 256)                  # as much as the store holds: 128 x 128 words
         quad(r, 0, 0, 64, 64, 0, 0, 128, 128)
         # Draw a picture into the memory at 0x1000, 8 x 8, and use it as a texture.
@@ -602,6 +620,20 @@ async def speed(dut):
     dut._log.info(f"the same textured and filtered: {loading} clocks more, for loading 256 texels")
     assert 256 < loading < 256 * 4 + 60
 
+    # And in perspective: the same again. The division is in every pixel's way anyhow.
+    def deep(r, rng):
+        r.clear_depth()
+        r.sync()
+        r.texture(TEX_A, 16, filter=True)
+        r.sync()
+        r.triangle((0, 0, 500), (64, 0, 500), (0, 46, 500), uvs=[(0, 0), (40, 0), (0, 30)], ws=[9, 9, 2],
+                   colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)])
+        r.triangle((64, 0, 500), (64, 46, 500), (0, 46, 500), uvs=[(40, 0), (40, 30), (0, 30)], ws=[9, 2, 2],
+                   colors=[(0, 255, 0), (255, 255, 0), (0, 0, 255)])
+
+    assert await compare(bench, deep, 0, 64, 48, textures=some_textures(random.Random(1))) == pixels
+    assert bench.busy_clocks - 1024 - clocks == loading
+
 
 def run(tex_bits, only=None):
     build_dir = ROOT / "build" / "cocotb" / f"rasteriser_tex{tex_bits}"
@@ -614,6 +646,8 @@ def run(tex_bits, only=None):
             rtl / "rast" / "rast_engine.sv",
             rtl / "rast" / "rast_edge.sv",
             rtl / "rast" / "rast_attr.sv",
+            rtl / "rast" / "rast_persp.sv",
+            rtl / "rast" / "rast_recip.sv",
             rtl / "rast" / "rast_tex.sv",
             rtl / "rast" / "rast_texram.sv",
             rtl / "rast" / "rast_texload.sv",

@@ -52,15 +52,17 @@ docs/             plan, design overview with block diagrams, worklog, board and 
 
 The FPGA fills rectangles, draws outlines and copies rectangles between pictures in its memory
 on its own; the PC only says where (`rtl/blit/`). It also fills triangles, in one colour or
-shaded smoothly between a colour at each corner, with a texture if wanted (filtered or not),
-and with a depth buffer that decides pixel by pixel which triangle is in front (`rtl/rast/`).
+shaded smoothly between a colour at each corner, with a texture if wanted (filtered or not,
+in perspective or not), and with a depth buffer that decides pixel by pixel which triangle is
+in front (`rtl/rast/`).
 Both are described in `docs/design.md`.
 
 ```
 python sw/host/gfx.py demo      # sprites bouncing over a background, Ctrl-C stops it
 python sw/host/gfx.py check     # random drawing, compared with the reference model
-python sw/host/raster.py demo   # lit, textured solids turning through each other
-                                # (--plain: no textures, --blocky: no filtering, --flat: one colour a triangle)
+python sw/host/raster.py demo   # lit, textured solids turning through each other over a tiled floor
+                                # (--affine: no perspective, --no-floor, --solids 1: 60 frames a second,
+                                #  --plain: no textures, --blocky: no filtering, --flat: one colour a triangle)
 python sw/host/raster.py check  # random triangles, compared with the reference model
 ```
 
@@ -91,6 +93,9 @@ from raster import Raster
     r.texture(0x40000, 64, filter=True)
     r.triangle((200, 10, 50), (300, 10, 50), (200, 110, 50),
                uvs=[(0, 0), (64, 0), (0, 64)])     # a place in the texture per corner
+    r.triangle((10, 120, 50), (150, 120, 50), (60, 230, 30),
+               uvs=[(0, 0), (64, 0), (32, 64)],
+               ws=[9, 9, 3])                       # and its distance from the eye: perspective
 ```
 
 ## Licence

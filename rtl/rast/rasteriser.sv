@@ -1,7 +1,7 @@
 // The rasteriser: draws triangles with a depth buffer, on parameters written
 // to its registers: in one colour or with the colour changing evenly from
-// corner to corner, and with a texture if wanted. The PC works the parameters
-// out (sw/host/raster.py).
+// corner to corner, and with a texture if wanted, which can be drawn in
+// perspective. The PC works the parameters out (sw/host/raster.py).
 //
 //   register bus --> rast_regs --> rast_engine --> pipe_reg --> memory
 //                        |           |  ^    ^        ^           |
@@ -13,6 +13,9 @@
 //
 // The depth buffer and the texture store are block RAM. The texture store
 // holds one texture, which rast_texload copies from the memory when told to.
+// Inside the engine, rast_edge follows a triangle's edges, a rast_attr steps
+// each value that changes across it, and rast_persp (with rast_recip) divides
+// for the place in the texture.
 //
 // The registers and the parameter list are in rtl/rast/rast_regs.sv, how a
 // triangle becomes pixels is described in rtl/rast/rast_engine.sv, and what
@@ -48,7 +51,7 @@ module rasteriser #(
     input  logic          rsp_valid,  // what was read
     input  logic [15:0]   rsp_rdata
 );
-    localparam int unsigned PARAMS = 55;
+    localparam int unsigned PARAMS = 61;
     localparam int unsigned TB     = TEX_BITS;
     localparam int unsigned BANKS  = (DEPTH_WORDS + 1023) / 1024;
     localparam int unsigned DAW    = ((BANKS > 1) ? $clog2(BANKS) : 1) + 10;
@@ -57,7 +60,7 @@ module rasteriser #(
     logic [16*PARAMS-1:0] params;
     logic [AW-1:0]        dst_base;
     logic [10:0]          dst_w, dst_h;
-    logic                 depth_test, depth_write, shade, dither, texture, filter;
+    logic                 depth_test, depth_write, shade, dither, texture, filter, persp;
     logic [15:0]          color;
     logic [AW-1:0]        tex_base;
     logic [3:0]           tex_n;

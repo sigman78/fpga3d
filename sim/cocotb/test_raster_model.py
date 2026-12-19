@@ -463,6 +463,32 @@ def test_parameter_list():
         link.write(raster.RAST_PARAM, word)
     assert link.read(raster.RAST_PARAM) == 0 and len(mem) == 28
 
+    # With perspective, six more words after the texture's: 43 or 61 in all.
+    # Without texture the perspective bit adds none.
+    deep = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0), uvs=uvs, ws=[2, 3, 4])
+    assert len(deep) == 43 == rm.list_length(rm.MODE_TEXTURE | rm.MODE_PERSP) and deep[:25] == words
+    mem.clear()
+    link.write(raster.RAST_MODE, rm.MODE_TEXTURE | rm.MODE_PERSP)
+    for n, word in enumerate(deep):
+        assert link.read(raster.RAST_PARAM) == (n if n < 25 else n + 18) and not mem
+        link.write(raster.RAST_PARAM, word)
+    assert link.read(raster.RAST_PARAM) == 0 and len(mem) == 28
+    all_of_it = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0), colors=[(255, 255, 255)] * 3,
+                                      uvs=uvs, ws=[2, 3, 4])
+    assert len(all_of_it) == 61 == rm.list_length(rm.MODE_MASK) == rm.PARAMS
+    assert all_of_it[:43] == shaded and all_of_it[43:] == deep[25:]
+    mem.clear()
+    link.write(raster.RAST_MODE, rm.MODE_TEXTURE | rm.MODE_SHADE | rm.MODE_PERSP)
+    for n, word in enumerate(all_of_it):
+        assert link.read(raster.RAST_PARAM) == n and not mem
+        link.write(raster.RAST_PARAM, word)
+    assert link.read(raster.RAST_PARAM) == 0 and len(mem) == 28
+    assert rm.list_length(rm.MODE_PERSP) == 25 and rm.list_length(rm.MODE_PERSP | rm.MODE_SHADE) == 43
+    mem.clear()
+    link.write(raster.RAST_MODE, rm.MODE_PERSP)
+    r.send(words)
+    assert len(mem) == 28
+
 
 def test_words_fit_for_the_largest_triangles():
     rng = random.Random(5)
@@ -505,11 +531,20 @@ def stored(red, green, blue):
     return (red >> 3) << 11 | (green >> 2) << 5 | (blue >> 3)
 
 
-def quad(r, x0, y0, x1, y1, u0, v0, u1, v1, **more):
+def quad(r, x0, y0, x1, y1, u0, v0, u1, v1, w=None, **more):
     """A rectangle of two triangles, with the texture's u0, v0 at its upper
-    left corner and u1, v1 at its lower right."""
+    left corner and u1, v1 at its lower right. `w`: drawn with perspective,
+    every corner that far from the eye (which must change nothing: it is a
+    rectangle facing the viewer)."""
+    if w is not None:
+        more["ws"] = [w] * 3
     r.triangle((x0, y0, 0), (x1, y0, 0), (x0, y1, 0), uvs=[(u0, v0), (u1, v0), (u0, v1)], **more)
     r.triangle((x1, y0, 0), (x1, y1, 0), (x0, y1, 0), uvs=[(u1, v0), (u1, v1), (u0, v1)], **more)
+
+
+# Distances from the eye for the tests that say exactly what must come out:
+# none (no perspective), and a few that all corners share.
+FACING = [None, 1, 3, 0.37, 1000]
 
 
 def test_texture_pixel_for_texel():
@@ -520,14 +555,15 @@ def test_texture_pixel_for_texel():
     for size in (1, 2, 4, 16, 64):
         texels = random_texture(rng, size)
         for filtered in (False, True):
-            mem, model, link, r = setup(size, size)
-            put_texture(mem, texels)
-            r.depth(test=False, write=False)
-            r.texture(TEX_AT, size, filter=filtered)
-            assert link.read(raster.RAST_TEX_LOAD) == size.bit_length() - 1
-            assert link.read(raster.RAST_TEX_BASE) == TEX_AT
-            quad(r, 0, 0, size, size, 0, 0, size, size)
-            assert sorted(mem.log) == [(y * size + x, texels[y][x]) for y in range(size) for x in range(size)]
+            for w in FACING:
+                mem, model, link, r = setup(size, size)
+                put_texture(mem, texels)
+                r.depth(test=False, write=False)
+                r.texture(TEX_AT, size, filter=filtered)
+                assert link.read(raster.RAST_TEX_LOAD) == size.bit_length() - 1
+                assert link.read(raster.RAST_TEX_BASE) == TEX_AT
+                quad(r, 0, 0, size, size, 0, 0, size, size, w=w)
+                assert sorted(mem.log) == [(y * size + x, texels[y][x]) for y in range(size) for x in range(size)]
 
 
 def test_texture_repeats():
@@ -537,33 +573,36 @@ def test_texture_repeats():
     for size in (1, 2, 8):
         texels = random_texture(rng, size)
         width = 5 * size
-        mem, model, link, r = setup(width, width)
-        put_texture(mem, texels)
-        r.depth(test=False, write=False)
-        r.texture(TEX_AT, size)
-        quad(r, 0, 0, width, width, -2 * size, -3 * size, 3 * size, 2 * size)
-        assert len(mem.log) == width * width
-        for at, value in mem.log:
-            assert value == texels[(at // width) % size][(at % width) % size]
+        for w in FACING:
+            mem, model, link, r = setup(width, width)
+            put_texture(mem, texels)
+            r.depth(test=False, write=False)
+            r.texture(TEX_AT, size)
+            quad(r, 0, 0, width, width, -2 * size, -3 * size, 3 * size, 2 * size, w=w)
+            assert len(mem.log) == width * width
+            for at, value in mem.log:
+                assert value == texels[(at // width) % size][(at % width) % size]
 
     # At twice the size, a pixel's centre is a quarter of a texel from its
     # texel's centre, to one side: it is 3/4 that texel and 1/4 the neighbour
     # on that side, and the same up or down. For the first column the
     # neighbour is the texture's last column.
     size, texels = 4, random_texture(rng, 4)
-    mem, model, link, r = setup(2 * size, 2 * size)
-    put_texture(mem, texels)
-    r.depth(test=False, write=False)
-    r.texture(TEX_AT, size, filter=True)
-    quad(r, 0, 0, 2 * size, 2 * size, 0, 0, size, size)
-    for at, value in mem.log:
-        x, y = at % (2 * size), at // (2 * size)
-        near_x, near_y = x // 2, y // 2
-        far_x, far_y = (near_x + (1 if x % 2 else -1)) % size, (near_y + (1 if y % 2 else -1)) % size
-        mix = [(9 * a + 3 * b + 3 * c + d + 8) // 16 for a, b, c, d in zip(
-            parts(texels[near_y][near_x]), parts(texels[near_y][far_x]),
-            parts(texels[far_y][near_x]), parts(texels[far_y][far_x]))]
-        assert value == stored(*mix), f"pixel {x}, {y}"
+    for w in FACING:
+        mem, model, link, r = setup(2 * size, 2 * size)
+        put_texture(mem, texels)
+        r.depth(test=False, write=False)
+        r.texture(TEX_AT, size, filter=True)
+        quad(r, 0, 0, 2 * size, 2 * size, 0, 0, size, size, w=w)
+        assert len(mem.log) == 4 * size * size
+        for at, value in mem.log:
+            x, y = at % (2 * size), at // (2 * size)
+            near_x, near_y = x // 2, y // 2
+            far_x, far_y = (near_x + (1 if x % 2 else -1)) % size, (near_y + (1 if y % 2 else -1)) % size
+            mix = [(9 * a + 3 * b + 3 * c + d + 8) // 16 for a, b, c, d in zip(
+                parts(texels[near_y][near_x]), parts(texels[near_y][far_x]),
+                parts(texels[far_y][near_x]), parts(texels[far_y][far_x]))]
+            assert value == stored(*mix), f"pixel {x}, {y}"
 
 
 def test_texture_enlarged():
@@ -574,7 +613,7 @@ def test_texture_enlarged():
     rng = random.Random(3)
     size = 8
     texels = random_texture(rng, size)
-    for scale in (4, 8):
+    for scale, w in ((4, None), (8, None), (4, 7), (8, 0.37)):
         width = size * scale
         mem, model, link, r = setup(width, width)
         put_texture(mem, texels)
@@ -583,7 +622,7 @@ def test_texture_enlarged():
         for filtered in (True, False, True):       # on, off again, on again
             r.filter(filtered)
             mem.log.clear()
-            quad(r, 0, 0, width, width, 0, 0, size, size)
+            quad(r, 0, 0, width, width, 0, 0, size, size, w=w)
             assert len(mem.log) == width * width
             for at, value in mem.log:
                 x, y = at % width, at // width
@@ -647,6 +686,180 @@ def test_texture_follows_the_plane():
                 assert math.floor(low) >> shift <= got <= math.floor(high) >> shift, f"triangle {n} {tri} {uvs}"
             checked += 1
     assert checked > 20000
+
+
+# ---- perspective -----------------------------------------------------------------
+def exact_sixteenths(s, q):
+    """16 * 4096 * S / Q: u in sixteenths of a texel, as a fraction."""
+    return Fraction(65536 * s, q)
+
+
+def test_division_by_one_changes_nothing():
+    """Without perspective Q is 2**28, and u is S's bits 23..12 as it always
+    was, whatever S's other bits are."""
+    rng = random.Random(1)
+    for n in range(20000):
+        s, t = rng.getrandbits(32), rng.getrandbits(32)
+        assert rm.perspective(s, t, rm.Q_ONE) == [(s >> 12) & 0xFFF, (t >> 12) & 0xFFF]
+    # And for any Q that is a power of two the division is exact.
+    for bit in range(32):
+        for n in range(500):
+            s = rng.randint(-(1 << 31), (1 << 31) - 1)
+            want = math.floor(exact_sixteenths(s, 1 << bit))
+            if abs(want) < 1 << 16:              # u fits
+                assert rm.perspective(s, -s, 1 << bit) == [want & 0xFFF, math.floor(exact_sixteenths(-s, 1 << bit)) & 0xFFF]
+
+
+def test_reciprocal():
+    """All 32768 of them: r * d + remainder = 2**31, the remainder below d."""
+    for mantissa in range(1 << 15):
+        d = 0x8000 | mantissa
+        r = rm.reciprocal(mantissa)
+        assert 0 <= (1 << 31) - r * d < d and 32768 <= r <= 65536
+    assert rm.reciprocal(0) == 65536 and rm.reciprocal(1) == 65534 and rm.reciprocal(0x7FFF) == 32768
+
+
+def test_division_is_close():
+    """Any Q, and any S for which u fits: the result is the exact quotient,
+    rounded down to a sixteenth, less up to one sixteenth more, give or take
+    one part in 32768 of itself."""
+    rng = random.Random(2)
+    lowest, highest, largest = 0, 0, 0
+    for n in range(100000):
+        q = rng.getrandbits(rng.randint(1, 32)) or 1
+        if rng.random() < 0.1:
+            q = rng.choice([1, 2, 3, 0xFFFFFFFF, 0x80000000, 0x7FFFFFFF, 0x8000FFFF, 0xFFFF0000, 0x80010000])
+        limit = min((q << 16) // 65536, (1 << 31) - 1)        # |S| for which |u| stays below 4096 texels
+        s = rng.choice([rng.randint(-limit, limit), rng.randint(-limit, limit) >> rng.randint(0, 20), limit, -limit])
+        exact = exact_sixteenths(s, q)
+        got = rm.perspective(s, 0, q)[0]
+        error = ((got - math.floor(exact) + 0x800) & 0xFFF) - 0x800     # got is known modulo 4096 only
+        error += math.floor(exact) - exact
+        slack = abs(exact) / 32768
+        assert -2 - slack < error <= slack, f"S {s}, Q {q}: {got}, exactly {float(exact)}"
+        lowest, highest, largest = min(lowest, error + slack), max(highest, error - slack), max(largest, abs(exact))
+    assert lowest < Fraction(-3, 2) and highest > Fraction(-1, 10) and largest > 60000    # the test did reach the ends
+    # A Q of 0 is taken as 1.
+    assert rm.perspective(5, -5, 0) == rm.perspective(5, -5, 1)
+
+
+def surface_at(a, b, c, values, ws, px, py):
+    """The exact value at a pixel's centre of something given at the three
+    corners of a flat triangle in space, seen in perspective: value / w and
+    1 / w lie on planes across the screen, and the value is their quotient."""
+    over_w = plane_at(a, b, c, [Fraction(value) / Fraction(w) for value, w in zip(values, ws)], px, py)
+    return over_w / plane_at(a, b, c, [1 / Fraction(w) for w in ws], px, py)
+
+
+def test_perspective_far_end_is_squeezed():
+    """A rectangle on the screen that is a floor seen from above its near
+    end: the top edge twice as far from the eye as the bottom edge, the
+    texture's top row at the top. Halfway down the screen is then not
+    halfway down the texture but two thirds: v = 2f / (1 + f) of the
+    texture at f of the way down. Every row shows one row of the texture,
+    across both triangles. Without perspective it is the plain f."""
+    size, width, height = 64, 16, 48
+    texels = [[row] * size for row in range(size)]       # a texel's value is its row
+    for ws in ((2, 2, 1, 1), None):
+        mem, model, link, r = setup(width, height)
+        put_texture(mem, texels)
+        r.depth(test=False, write=False)
+        r.texture(TEX_AT, size)
+        corners = [(0, 0, 0), (width, 0, 0), (0, height, 0), (width, height, 0)]
+        uvs = [(0, 0), (size, 0), (0, size), (size, size)]
+        for i, j, k in ((0, 1, 2), (1, 3, 2)):
+            more = {"ws": [ws[i], ws[j], ws[k]]} if ws else {}
+            r.triangle(corners[i], corners[j], corners[k], uvs=[uvs[i], uvs[j], uvs[k]], **more)
+        assert len(mem.log) == width * height
+        checked = 0
+        for y in range(height):
+            f = Fraction(2 * y + 1, 2 * height)
+            v = size * (2 * f / (1 + f) if ws else f)
+            row = {mem[y * width + x] for x in range(width)}
+            if min(v % 1, -v % 1) > Fraction(1, 8):
+                assert row == {math.floor(v)}, f"row {y}"
+                checked += 1
+            assert len(row) == 1 or not ws
+        assert checked > height // 2
+        if ws:
+            assert mem[(height // 2) * width] == 43      # two thirds of 64, and not 32
+
+
+def test_perspective_follows_the_surface():
+    """Any triangle, any u and v and any distance at its corners. Without
+    filtering, a pixel whose exact u, v are not close to a texel's border
+    has that texel; with filtering on a smooth texture, it is close to the
+    exact mix. The texture repeats, and u and v are sometimes far from 0."""
+    rng = random.Random(8)
+    width, height, size = 40, 30, 32
+    texels = smooth_texture(size)
+    checked = 0
+    for n in range(300):
+        filtered = bool(n % 2)
+        mem, model, link, r = setup(width, height)
+        put_texture(mem, texels)
+        r.depth(test=False, write=False)
+        r.texture(TEX_AT, size, filter=filtered)
+        tri = random_triangle(rng, width, height)
+        spread, off = rng.choice([20, 80, 300]), rng.choice([0, 0, 1000, -3000])
+        uvs = [(off + rng.randint(-spread, spread), rng.randint(-spread, spread) - off) for _ in range(3)]
+        far, unit = rng.choice([1.5, 4, 30, 500]), rng.choice([0.01, 1, 77])     # the unit must not matter
+        ws = [unit * rng.uniform(1, far) for _ in range(3)]
+        if rng.random() < 0.15:
+            ws = [ws[0]] * 3
+        r.triangle(*tri, uvs=uvs, ws=ws)
+        a, b, c = (sub(v) for v in tri)
+        for at, value in mem.log:
+            u, v = (surface_at(a, b, c, [uv[k] for uv in uvs], ws, at % width, at // width) for k in (0, 1))
+            if not filtered:
+                if min(u % 1, -u % 1, v % 1, -v % 1) > Fraction(1, 8):
+                    assert value == texels[math.floor(v) % size][math.floor(u) % size], f"triangle {n} {tri} {uvs} {ws}"
+                    checked += 1
+                continue
+            u, v = u - Fraction(1, 2), v - Fraction(1, 2)
+            x0, y0, fx, fy = math.floor(u), math.floor(v), u % 1, v % 1
+            corners = [parts(texels[(y0 + dy) % size][(x0 + dx) % size]) for dy in (0, 1) for dx in (0, 1)]
+            weights = [(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy]
+            for part, shift in enumerate((3, 2, 3)):
+                exact = sum(w * corner[part] for w, corner in zip(weights, corners))
+                spread_ = max(corner[part] for corner in corners) - min(corner[part] for corner in corners)
+                got = [value >> 11, (value >> 5) & 0x3F, value & 0x1F][part]
+                # Fractions cut to sixteenths, and u, v a little off: a fifth of the way at most.
+                low, high = exact - spread_ / 5 - 1, exact + spread_ / 5 + 1
+                assert math.floor(low) >> shift <= got <= math.floor(high) >> shift, f"triangle {n} {tri} {uvs} {ws}"
+            checked += 1
+    assert checked > 20000
+
+
+def test_perspective_limits():
+    """What the library refuses, and that what it accepts fits the words."""
+    words = lambda **more: raster.triangle_words((0, 0, 0), (160, 0, 0), (0, 160, 0), **more)  # noqa: E731
+    uvs = [(0, 0), (8, 0), (0, 8)]
+    import pytest
+    for ws, why in (([1, 0, 1], "above 0"), ([1, -2, 1], "above 0"), ([1, 1, 5000], "too far apart")):
+        with pytest.raises(ValueError, match=why):
+            words(uvs=uvs, ws=ws)
+    with pytest.raises(ValueError):
+        words(uvs=[(0, 0), (5000, 0), (0, 8)], ws=[1, 1, 1])
+    # Far from 0 but close together is fine if the texture's size is known: moved by a whole number of textures.
+    assert raster.around_zero([1000, 1010, 990], 64) == [-24, -14, -34]
+    assert raster.around_zero([Fraction(-7, 2), 100, 20], 16) == [Fraction(-103, 2), 52, -28]
+    assert words(uvs=[(8000, -8000), (8010, -8000), (8000, -7990)], ws=[1, 2, 3], wrap=64) is not None
+    with pytest.raises(ValueError):
+        words(uvs=[(8000, -8000), (8010, -8000), (8000, -7990)], ws=[1, 2, 3])
+    # The nearest corner's Q is 2**31, the others' smaller in proportion.
+    s, t, q = raster.perspective_values([(4, 8), (0, 0), (-16, 2)], [3, 1.5, 12])
+    assert [value * 65536 for value in q] == [1 << 30, 1 << 31, 1 << 28]
+    assert [value * 65536 for value in s] == [1 << 20, 0, -(1 << 20)] and t[2] * 65536 == 1 << 17
+    rng = random.Random(9)
+    for n in range(500):
+        limit = raster.MAX_COORD
+        tri = [(rng.randint(-limit, limit), rng.randint(-limit, limit), 0) for _ in range(3)]
+        ws = [rng.choice([1, raster.MAX_W_RATIO, rng.uniform(1, raster.MAX_W_RATIO)]) for _ in range(3)]
+        uvs = [(rng.choice([-2048, 2048, rng.randint(-2048 * 256, 2048 * 256) / Fraction(256)]),
+                Fraction(rng.randint(-2048 * 256, 2048 * 256), 256)) for _ in range(3)]
+        got = raster.triangle_words(*tri, uvs=uvs, ws=ws)
+        assert got is None or (len(got) == 43 and all(0 <= word <= 0xFFFF for word in got))
 
 
 def test_texture_times_colour():

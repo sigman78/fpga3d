@@ -3,7 +3,7 @@
 | File | What it is |
 | --- | --- |
 | `plan.md` | Scope, roadmap and current next steps |
-| `design.md` | Block diagrams: blocks, clock domains and crossings, the path from the PC to the SDRAM |
+| `design.md` | Block diagrams: blocks, clock domains and crossings, the path from the PC to the SDRAM, a pixel's way through the rasteriser |
 | `diagrams/` | Mermaid sources of those diagrams and their rendered SVG (`make diagrams`) |
 | `worklog.md` | Append-only log, one line per completed step |
 | `hist/` | One longer entry per change or decision: what was built, what was found on the way, and why it went the way it did. Raw material for write-ups. Named `YYYY-MM-DD-topic.md` |

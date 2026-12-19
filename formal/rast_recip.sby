@@ -1,0 +1,24 @@
+# Proof of rtl/rast/rast_recip.sv; the properties are at the end of that file.
+#   prove - every stage of the division holds digits and a remainder that
+#           add up, so the result times the divisor, plus a remainder below
+#           the divisor, is 2**31
+#   cover - the largest and the smallest result, and the largest remainder
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+cover: mode cover
+prove: depth 17
+cover: depth 20
+
+[engines]
+smtbmc yices
+
+[script]
+read_slang --top rast_recip -D FORMAL rast_recip.sv
+prep -top rast_recip
+
+[files]
+rtl/rast/rast_recip.sv

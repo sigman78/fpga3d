@@ -15,6 +15,8 @@
         r.texture(0x40000, 64)
         r.triangle((200, 10, 50), (300, 10, 50), (200, 110, 50),
                    uvs=[(0, 0), (64, 0), (0, 64)])                     # a place in the texture per corner
+        r.triangle((10, 120, 50), (150, 120, 50), (60, 230, 30),
+                   uvs=[(0, 0), (64, 0), (32, 64)], ws=[9, 9, 3])      # and each corner's distance from the eye
         g.show()
 
 A vertex is (x, y, z): x and y in pixels, fractions welcome, with pixel (0, 0)
@@ -64,9 +66,31 @@ makes it the one triangles are drawn with (the FPGA copies it into a store of
 its own, in about a millisecond for the largest). uvs gives each corner its
 place in the texture, in texels; places beyond the texture repeat it.
 
+Perspective
+-----------
+Between the corners the place in the texture is filled in evenly across the
+*screen*. That is right for a triangle that faces the viewer. On one seen at
+an angle the far end takes fewer pixels than the near end, so equal steps on
+the screen are unequal steps on the surface, and the texture comes out bent.
+ws gives each corner's distance from the eye (in any unit: only the ratios
+count), and the triangle is then drawn right: u/w, v/w and 1/w, which do
+change evenly across the screen, are what the FPGA steps, and it divides the
+first two by the third for every pixel. What is sent:
+
+    Q = 1/w, scaled so that the nearest corner's is 2**31
+    S = u * Q / 4096,  T = v * Q / 4096
+
+The FPGA's u is 4096 * S / Q. Q is made as large as it can be because the
+precision of the division is that of Q; S and T then fit 32 bits for u and v
+up to 4096 texels either way. To stay well within that for a texture that
+repeats many times, u and v of all three corners are first moved by a whole
+number of textures, which changes nothing, so that they lie around 0.
+
 From the shell (after `source scripts/env.sh`), on the board:
 
-    python sw/host/raster.py demo          # solids turning, 60 frames a second
+    python sw/host/raster.py demo          # solids turning over a tiled floor
+    python sw/host/raster.py demo --affine # the same without perspective: see the textures bend
+    python sw/host/raster.py demo --solids 1   # one solid: 60 frames a second (see demo())
     python sw/host/raster.py check         # random triangles, compared with the model
 """
 
@@ -92,6 +116,7 @@ MODE_SHADE = 4
 MODE_DITHER = 8
 MODE_TEXTURE = 16
 MODE_FILTER = 32
+MODE_PERSP = 64
 FLAG_DIR = 1         # first parameter word: the long edge is the right one
 
 SUB = 16             # vertex positions are in 1/SUB of a pixel
@@ -103,6 +128,9 @@ M32 = 0xFFFFFFFF
 # See gfx.py: after about this many clocks' worth of drawing with no reply,
 # wait for the FPGA to catch up, so that its input buffer cannot overflow.
 MAX_UV = 16384       # texels: the 16.16 values keep some room above
+MAX_UV_PERSP = 2048  # with perspective, after moving u and v towards 0: S and T keep a bit of room
+MAX_W_RATIO = 4096   # farthest corner's w by the nearest's: Q keeps 19 bits at least
+Q_NEAR = 1 << 31     # Q at the corner nearest the eye
 SYNC_CLOCKS = 300_000
 
 
@@ -183,12 +211,43 @@ class Plane:
         return [word for value in (start, per_row, per_px) for word in (value & M16, (value >> 16) & M16)]
 
 
-def triangle_words(a, b, c, colors=None, uvs=None, height=1024):
+def around_zero(values, period):
+    """The three values moved by one whole multiple of `period`, so that the
+    middle of their range is within half a period of 0."""
+    middle = (min(values) + max(values)) / 2
+    shift = period * math.floor(middle / period + Fraction(1, 2))
+    return [value - shift for value in values]
+
+
+def perspective_values(uvs, ws, wrap=None):
+    """What the FPGA steps across a triangle drawn in perspective: S, T and
+    Q at the three corners, as the values whose 16.16 fixed point form is
+    sent. `uvs` are the corners' (u, v) in texels and `ws` their distances
+    from the eye; `wrap` is the texture's size, if u and v may be moved by
+    multiples of it."""
+    ws = [Fraction(w) for w in ws]
+    if min(ws) <= 0:
+        raise ValueError(f"distances {ws} must be above 0: cut the triangle off in front of the eye")
+    if max(ws) > MAX_W_RATIO * min(ws):
+        raise ValueError(f"distances {ws} are too far apart")
+    us, vs = [uv[0] for uv in uvs], [uv[1] for uv in uvs]
+    if wrap:
+        us, vs = around_zero(us, wrap), around_zero(vs, wrap)
+    if max(abs(part) for part in us + vs) > MAX_UV_PERSP:
+        raise ValueError(f"texture coordinates {uvs} are out of range")
+    # Q as whole numbers, 2**31 at the nearest corner; then as 16.16 values.
+    qs = [Fraction(round(Q_NEAR * min(ws) / w), 65536) for w in ws]
+    return ([u * q / 4096 for u, q in zip(us, qs)], [v * q / 4096 for v, q in zip(vs, qs)], qs)
+
+
+def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=None):
     """The parameter words for a triangle, or None if it has no pixels.
     Vertices are (x, y, z) with x and y in sub-pixels; `colors` are three
     (red, green, blue), 0..255 each, for a colour per corner; `uvs` are three
-    (u, v) in texels, for a textured triangle. Rows outside 0..height-1 are
-    left out here; the FPGA leaves out what is beyond the left and right."""
+    (u, v) in texels, for a textured triangle; `ws` with them are the three
+    distances from the eye, for perspective (`wrap`: see perspective_values).
+    Rows outside 0..height-1 are left out here; the FPGA leaves out what is
+    beyond the left and right."""
     for v in (a, b, c):
         if not (abs(v[0]) <= MAX_COORD and abs(v[1]) <= MAX_COORD and 0 <= v[2] <= 65535):
             raise ValueError(f"vertex {v} is out of range")
@@ -196,6 +255,10 @@ def triangle_words(a, b, c, colors=None, uvs=None, height=1024):
         raise ValueError(f"colours {colors} are out of range")
     if uvs and not all(abs(part) <= MAX_UV for uv in uvs for part in uv):
         raise ValueError(f"texture coordinates {uvs} are out of range")
+
+    # With perspective, S, T and Q take the place of u and v.
+    if uvs and ws:
+        uvs = list(zip(*perspective_values(uvs, ws, wrap)))
 
     # Each corner with everything that is given at it, sorted from top to bottom.
     corners = [(tuple(v), tuple(colors[i]) if colors else (), tuple(uvs[i]) if uvs else ())
@@ -226,7 +289,7 @@ def triangle_words(a, b, c, colors=None, uvs=None, height=1024):
     words += Plane(a, b, c, (a[2], b[2], c[2])).words(x_first, top, step)                     # depth
     for part in range(len(colour_a)):                                                          # red, green, blue
         words += Plane(a, b, c, (colour_a[part], colour_b[part], colour_c[part])).words(x_first, top, step)
-    for part in range(len(uv_a)):                                                              # u, v
+    for part in range(len(uv_a)):                                                              # u, v; or S, T, Q
         # (No bias: the FPGA uses fractions of these, and a texel has no "nearest".)
         words += Plane(a, b, c, (uv_a[part], uv_b[part], uv_c[part])).words(x_first, top, step, bias=0)
     return words
@@ -249,6 +312,7 @@ class Raster:
         self._sent = {}
         self._work = 0
         self._mode = MODE_DEPTH_TEST | MODE_DEPTH_WRITE
+        self._tex_size = None
         self.triangles = 0   # sent so far (those with no pixels are not sent)
         self.width, self.height = width, height
         self.target(base, width, height)
@@ -283,6 +347,7 @@ class Raster:
         if size & (size - 1) or not 1 <= size <= 256:
             raise ValueError("a texture is 1, 2, 4, ... 256 texels a side")
         self._set(RAST_TEX_BASE, base)
+        self._tex_size = size
         self.link.write(RAST_TEX_LOAD, size.bit_length() - 1)
         self._worked(4 * size * size)
         if filter is not None:
@@ -304,25 +369,29 @@ class Raster:
         self.link.write(RAST_CTRL, CTRL_CLEAR_DEPTH)
         self._worked(1100)
 
-    def triangle(self, a, b, c, color=0xFFFF, colors=None, uvs=None):
+    def triangle(self, a, b, c, color=0xFFFF, colors=None, uvs=None, ws=None):
         """A triangle. Vertices are (x, y, z), see the top of this file.
         `color` is one 16-bit colour for all of it; `colors` instead gives
         (red, green, blue), 0..255 each, for each corner, and the colour
         changes evenly in between. `uvs` gives each corner's place in the
         texture, (u, v) in texels: the triangle then shows the texture, as
         if lit by light of its colour (white, the default, leaves the
-        texture as it is)."""
+        texture as it is). `ws` with `uvs` gives each corner's distance from
+        the eye, and the texture is drawn in perspective; without it, as on
+        a triangle that faces the viewer."""
         corners = [(round(x * SUB), round(y * SUB), round(z)) for x, y, z in (a, b, c)]
         if colors is not None:
             colors = [tuple(round(part) for part in colour) for colour in colors]
         if uvs is not None:
             uvs = [tuple(Fraction(round(part * 256), 256) for part in uv) for uv in uvs]
-        words = triangle_words(*corners, colors, uvs, self.height)
+        if uvs is None:
+            ws = None
+        words = triangle_words(*corners, colors, uvs, self.height, ws, self._tex_size)
         if words is None:
             return
         if colors is None:
             self._set(RAST_COLOR, color & M16)
-        self._set_mode((MODE_SHADE, MODE_TEXTURE), (colors is not None, uvs is not None))
+        self._set_mode((MODE_SHADE, MODE_TEXTURE, MODE_PERSP), (colors is not None, uvs is not None, ws is not None))
         self.send(words)
         self._worked(time_estimate(words, corners))
 
@@ -470,7 +539,23 @@ def project(p, width=320, height=240):
 LAMP = (-3.0, 4.0, 1.5)   # a lamp up and to the left, a little in front of the solids
 
 
-def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False, texture=None):
+def draw_floor(r, texture, perspective=True, level=-2.6, near=5.2, far=20.0, repeat=4.0):
+    """A floor under the solids: flat, from just below the screen's lower
+    edge into the distance, showing the texture (of `texture` texels a side)
+    once every `repeat` units. Two triangles; it is what perspective is for.
+    It is as wide as the screen shows at each end and no wider (the FPGA
+    steps through what is beyond the screen's sides pixel by pixel), so in
+    space it is a trapezoid. Returns the number of triangles drawn."""
+    half = lambda z: 1.05 * z * r.width / (2 * FOCAL)  # noqa: E731
+    corners = [(-half(near), level, near), (half(near), level, near), (half(far), level, far), (-half(far), level, far)]
+    uvs = [(x * texture / repeat, -z * texture / repeat) for x, _y, z in corners]
+    for i, j, k in ((0, 1, 2), (0, 2, 3)):
+        more = {"ws": [corners[m][2] for m in (i, j, k)]} if perspective else {}
+        r.triangle(*(project(corners[m], r.width, r.height) for m in (i, j, k)), uvs=[uvs[m] for m in (i, j, k)], **more)
+    return 2
+
+
+def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False, texture=None, perspective=True):
     """Draw a solid lit by a lamp. Returns the number of triangles drawn.
 
     The light is worked out at each corner: how much the surface there is
@@ -481,7 +566,9 @@ def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False
     face does: the faces' edges then all but disappear.
 
     `texture`: the size of the texture that has been loaded, if the solid is
-    to show it; the light's colour then multiplies the texture's."""
+    to show it; the light's colour then multiplies the texture's. With
+    `perspective` each corner's distance from the eye goes along, and the
+    texture lies on the faces as on a real solid."""
     from gfx import rgb
 
     vertices, faces, face_uvs = shape
@@ -504,6 +591,8 @@ def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False
             continue                      # faces away from the camera: never seen on a closed solid
         corners = [project(q, r.width, r.height) for q in (a, b, c)]
         more = {"uvs": [(s * texture, t * texture) for s, t in uv]} if texture else {}
+        if texture and perspective:
+            more["ws"] = [a[2], b[2], c[2]]       # the eye looks along z: that is the distance that counts
         if smooth:
             more["colors"] = [lit(q, turned[m] if round_ else n) for q, m in ((a, i), (b, j), (c, k))]
         else:
@@ -514,13 +603,22 @@ def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False
     return drawn
 
 
-def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True):
-    """Solids turning through each other, 60 frames a second. The PC turns
+def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, perspective=True, floor=True):
+    """Solids turning through each other over a tiled floor. The PC turns
     the corners, works out the light at each and sends triangles; the FPGA
     fills them, and which pixel of which triangle is in front it decides
     pixel by pixel, by the depth buffer. Two pages are drawn in turn and
     shown when complete. The textures are put into the memory behind the two
-    pages once, and the FPGA takes the one each solid needs from there."""
+    pages once, and the FPGA takes the one each solid needs from there.
+    Without `perspective` the textures are filled in evenly across the
+    screen: the floor's tiles then bend along the line where its two
+    triangles meet, and swim as nothing on a real floor does.
+
+    The serial line carries about 1600 bytes in a sixtieth of a second, and
+    a shaded, textured triangle in perspective is 127: two solids and the
+    floor are more than that in most frames, which then take two sixtieths
+    (about 50 frames a second on average). One solid with the floor, or two
+    without it, make 60."""
     import time
 
     from gfx import FRAMES, Gfx, rgb
@@ -544,6 +642,8 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True):
     if textured:
         for n, shape in enumerate(shapes):
             link.mem_write(2 * W * H + n * TEX * TEX, [word for row in shape[-1] for word in row])
+        floor_at = 2 * W * H + 3 * TEX * TEX
+        link.mem_write(floor_at, [word for row in texture_tiles(TEX) for word in row])
 
     first_frame = link.read(FRAMES)
     started = time.perf_counter()
@@ -561,7 +661,10 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True):
                 if textured:
                     r.texture(2 * W * H + n * TEX * TEX, TEX)
                 triangles += draw_solid(r, shape, colour, size, centre, tuple(drawn * t for t in turn),
-                                        smooth, round_, TEX if textured else None)
+                                        smooth, round_, TEX if textured else None, perspective)
+            if textured and floor:
+                r.texture(floor_at, TEX)
+                triangles += draw_floor(r, TEX, perspective)
             g.show(pages[back])
             g.next_frame()
             r._work = 0
@@ -646,6 +749,9 @@ def check(link, rounds, seed=1):
                 more = {}
                 if rng.random() < 0.5:
                     more["uvs"] = [(rng.uniform(-100, 100), rng.uniform(-100, 100)) for _ in range(3)]
+                    if rng.random() < 0.6:     # in perspective: corners near and far
+                        far = rng.choice([1.0, 1.3, 8.0, 300.0])
+                        more["ws"] = [rng.uniform(1.0, far) for _ in range(3)]
                 if rng.random() < 0.5:
                     more["color"] = rng.getrandbits(16)
                 else:
@@ -676,10 +782,12 @@ def main():
     p = sub.add_parser("demo", help="solids turning through each other; Ctrl-C stops it")
     p.add_argument("--frames", type=int, default=None, help="stop after this many (default: run on)")
     p.add_argument("--solids", type=int, default=2, choices=[1, 2, 3],
-                   help="3 is more than the serial line carries in a frame")
+                   help="with the floor, 1 is what the serial line carries in a sixtieth of a second; without, 2")
     p.add_argument("--flat", action="store_true", help="one colour per triangle")
     p.add_argument("--plain", action="store_true", help="no textures")
     p.add_argument("--blocky", action="store_true", help="textures without filtering")
+    p.add_argument("--affine", action="store_true", help="textures without perspective")
+    p.add_argument("--no-floor", action="store_true", help="the solids only")
     p = sub.add_parser("check", help="random triangles off screen, compared with the reference model")
     p.add_argument("--rounds", type=int, default=5)
     p.add_argument("--seed", type=int, default=1)
@@ -687,7 +795,8 @@ def main():
 
     with HostLink(args.port) as link:
         if args.command == "demo":
-            return demo(link, args.frames, args.solids, not args.flat, not args.plain, not args.blocky)
+            return demo(link, args.frames, args.solids, not args.flat, not args.plain, not args.blocky,
+                        not args.affine, not args.no_floor)
         return check(link, args.rounds, args.seed)
 
 

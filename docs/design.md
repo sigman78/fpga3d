@@ -137,8 +137,11 @@ The work is split between the PC and the FPGA where the arithmetic changes chara
 
 - **The PC** (`sw/host/raster.py`) does what needs division, once per triangle, and sends the
   result as a list of 16-bit numbers: 25 for a triangle of one colour, 18 more with shading,
-  12 more with a texture.
-- **The FPGA** does what happens per row and per pixel, with additions only.
+  12 more with a texture, 6 more if the texture is to be in perspective.
+- **The FPGA** does what happens per row and per pixel: additions, and for a texture one
+  division per pixel.
+
+![Inside the rasteriser](diagrams/raster.svg)
 
 **What a triangle is to the hardware.** One long edge, from the top corner to the bottom one,
 and on its other side two short edges, one after the other. Row by row, the pixels between the
@@ -192,29 +195,45 @@ even and odd u and v: of any four neighbouring texels, each memory holds exactly
 (`rtl/rast/rast_tex.sv`). The texture's colour is then multiplied by the triangle's, part by
 part, so a texture can be lit; white leaves it as it is.
 
-u and v are stepped evenly across the screen, like the colours. That is exact for a triangle
-facing the viewer and wrong for one seen at an angle, where equal steps on the screen are not
-equal steps on the surface (the texture seems to bend along the line where two triangles
-meet). Correcting it takes a division per pixel; that is not built yet.
+**Perspective.** Stepping u and v evenly across the screen, like the colours, is exact for a
+triangle facing the viewer and wrong for one seen at an angle: its far end takes fewer pixels
+than its near end, so equal steps on the screen are not equal steps on the surface, and the
+texture bends along the line where two triangles meet. What does change evenly on the screen is
+u/w, v/w and 1/w, with w the distance from the eye. So the PC sends those (called S, T and Q;
+`ws=` in `raster.py`), the FPGA steps them like everything else, and each pixel gets
+u = S / Q and v = T / Q (`rtl/rast/rast_persp.sv`).
+
+Only the ratios matter, so the PC scales all three by one factor per triangle, such that Q is
+2^31 at the corner nearest the eye: the division is as precise as Q is. And it is one division
+and two multiplications, not two divisions: Q is first shifted left until its top bit is 1 (S
+and T by the same amount, which changes nothing about the quotients), 2^31 is divided by its
+upper 16 bits (`rtl/rast/rast_recip.sv`: long division, one binary digit per clock, sixteen
+clocks, a new one starting every clock), and S and T are multiplied by the result in two of
+the chip's multiplier blocks. The result is exact to a sixteenth of a texel when Q is a power
+of two, and otherwise up to another sixteenth too small and one part in 32768 off.
+
+A triangle without perspective takes the same way with Q set to 2^28 by the hardware, which
+makes S and T plain u and v and the division one by 1: exact, and one path for both kinds.
 
 **Inside** (`rtl/rast/rast_engine.sv`). Per row, four clocks of preparation, in which the edges
-step on. Then one pixel per clock goes into a pipeline of twelve stages that never stops: split
-u and v into texel numbers and fractions, ask the texture store (four clocks), mix the four
-texels, multiply by the pixel's colour, add the dithering pattern, cut to 16 bits; meanwhile
-ask the depth buffer (three clocks), compare, and if the pixel is nearer, write the new depth
-and put the pixel's memory address and colour into a small FIFO, from which the memory writes
-go out as fast as the SDRAM takes them. Because the pipeline cannot wait, the engine counts the
-pixels between the start of the pipeline and the exit of the FIFO, and stops walking while that
-count equals the FIFO's size. A pixel that fails the depth test costs one clock and no memory
-access. A pixel without a texture goes the same way with the texture left out.
+step on. Then one pixel per clock goes into a pipeline of 31 stages that never stops: divide for
+u and v (19 clocks), split them into texel numbers and fractions, ask the texture store (four
+clocks), mix the four texels, multiply by the pixel's colour, add the dithering pattern, cut to
+16 bits; meanwhile ask the depth buffer (three clocks), compare, and if the pixel is nearer,
+write the new depth and put the pixel's memory address and colour into a small FIFO, from which
+the memory writes go out as fast as the SDRAM takes them. Because the pipeline cannot wait, the
+engine counts the pixels between the start of the pipeline and the exit of the FIFO, and stops
+walking while that count equals the FIFO's size (64: more than the pipeline is long, or the
+walk would stop with the FIFO empty). A pixel that fails the depth test costs one clock and no
+memory access. A pixel without a texture goes the same way with the texture left out.
 
 As for the 2D accelerator, a Python model defines what is drawn (`sim/models/raster_model.py`),
 the tests compare every memory write of the hardware with it (`sim/cocotb/test_rasteriser.py`),
 and `python sw/host/raster.py check` does the same on the board with random triangles.
 
-Speed: about 1.1 clocks per pixel, whatever the pixel has (shading, texture, filtering), so the
-FPGA could fill some 70 million pixels a second. What limits the demo is the serial line: a
-shaded, textured triangle is 115 bytes, which at 1 Mbaud allows about 870 triangles a second,
-or 14 per frame at 60 frames a second.
+Speed: about 1.15 clocks per pixel, whatever the pixel has (shading, texture, filtering,
+perspective), so the FPGA could fill some 70 million pixels a second. What limits the demo is
+the serial line: a shaded, textured triangle in perspective is 127 bytes, which at 1 Mbaud
+allows about 790 triangles a second, or 13 per frame at 60 frames a second.
 
 Block RAM: 75 for the depth buffer and 64 for the texture store, of the chip's 208.
