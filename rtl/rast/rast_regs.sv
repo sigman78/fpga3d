@@ -11,10 +11,17 @@
 //                        [2] shading: red, green and blue change across the
 //                            triangle (else every pixel has RAST_COLOR)
 //                        [3] dithering
+//                        [4] texture: the colour is multiplied by the texture's
+//                        [5] filtering: a mix of the four texels around, not the nearest
 //   +0x10 RAST_PARAM     write  [15:0] the next parameter word of a triangle;
 //                               the last one starts the drawing
 //                        read   [5:0] how many words of the list are there
 //   +0x14 RAST_COLOR     [15:0] the colour of triangles drawn without shading
+//   +0x18 RAST_TEX_BASE  [23:0] memory word address of a texture
+//   +0x1C RAST_TEX_LOAD  write  [3:0] n: copy the texture of 2**n x 2**n words at
+//                               RAST_TEX_BASE into the texture store (n above the
+//                               store's largest is taken as the largest)
+//                        read   [3:0] the n of the texture in the store
 //
 // The parameter words, in order (sim/models/raster_model.py says what the
 // rasteriser does with them, and has the same list as P_ names):
@@ -27,20 +34,24 @@
 //   19..24   depth: at the first pixel; added per row; added per pixel
 //            (two words each, low half first: 16.16 fixed point)
 //   25..42   with shading only: red, green, blue, six words each like depth
-// The list is 25 words without shading and 43 with: the word that makes it
-// that long, or longer (if shading was turned off within a list), is the last.
+//   43..54   with texture only: u, v, six words each like depth, in texels
+// Words that the mode leaves out are not sent: after word 24 comes word 43 if
+// shading is off. The list ends with the last word the mode has (24, 42 or
+// 54), or any word after that one (if the mode was changed within a list).
+// RAST_PARAM reads as the number of the word that comes next.
 //
 // Keep this in step with sw/host/raster.py and sim/models/raster_model.py.
 //
-// A write to any of these registers waits until the drawing before it has
-// finished (bus_ready stays low meanwhile), so triangles can be sent one
-// after another without asking. Reads never wait. After reset: 320x240 at
+// A write to any of these registers waits until the drawing, clearing or
+// loading before it has finished (bus_ready stays low meanwhile), so
+// triangles can be sent one after another without asking. Reads never wait. After reset: 320x240 at
 // address 0, depth test and depth write on.
 module rast_regs #(
     parameter int unsigned WIDTH  = 320,   // of the surface after reset
     parameter int unsigned HEIGHT = 240,
     parameter int unsigned AW     = 24,
-    parameter int unsigned PARAMS = 43
+    parameter int unsigned TB     = 8,     // the largest texture is 2**TB texels a side
+    parameter int unsigned PARAMS = 55
 ) (
     input  logic                   clk,
     input  logic                   rst,        // synchronous, active high
@@ -54,12 +65,13 @@ module rast_regs #(
     output logic                   bus_ready,
     output logic [31:0]            bus_rdata,
 
-    input  logic                   working,    // drawing or clearing
+    input  logic                   working,    // drawing, clearing or loading
     output logic                   busy,       // from the clock after the write that started it,
                                                //   until the clock after `working` has ended
 
     output logic                   start,      // one clock: draw the triangle in `params`
     output logic                   clear,      // one clock: clear the depth buffer
+    output logic                   tex_load,   // one clock: load the texture
     output logic [16*PARAMS-1:0]   params,     // word k is params[16*k +: 16]
 
     output logic [AW-1:0]          dst_base,
@@ -69,7 +81,11 @@ module rast_regs #(
     output logic                   depth_write,
     output logic                   shade,
     output logic                   dither,
-    output logic [15:0]            color
+    output logic                   texture,
+    output logic                   filter,
+    output logic [15:0]            color,
+    output logic [AW-1:0]          tex_base,
+    output logic [3:0]             tex_n       // the texture is 2**tex_n texels a side
 );
     localparam logic [7:0] A_CTRL     = 8'h00;
     localparam logic [7:0] A_DST_BASE = 8'h04;
@@ -77,32 +93,53 @@ module rast_regs #(
     localparam logic [7:0] A_MODE     = 8'h0C;
     localparam logic [7:0] A_PARAM    = 8'h10;
     localparam logic [7:0] A_COLOR    = 8'h14;
+    localparam logic [7:0] A_TEX_BASE = 8'h18;
+    localparam logic [7:0] A_TEX_LOAD = 8'h1C;
 
-    localparam logic [5:0] LAST_FLAT  = 6'd24;
-    localparam logic [5:0] LAST_SHADE = 6'd42;
+    // The last word of the depth, of the colours and of the texture
+    // coordinates, and the first of the latter.
+    localparam logic [5:0] LAST_Z   = 6'd24;
+    localparam logic [5:0] LAST_RGB = 6'd42;
+    localparam logic [5:0] FIRST_UV = 6'd43;
+    localparam logic [5:0] LAST_UV  = 6'd54;
 
     // An 11-bit size field, stopped at 1024.
     function automatic logic [10:0] size(input logic [10:0] field);
         return field[10] ? 11'd1024 : field;
     endfunction
 
-    logic [5:0] count;   // parameter words received
+    logic [5:0] count;   // the place in the list of the next parameter word
+    wire  [5:0] last = texture ? LAST_UV : shade ? LAST_RGB : LAST_Z;
 
-    // `start` and `clear` are registers, so the engine sees them one clock
-    // after the write; `busy` covers that clock too. `working` is gathered
+    // A parameter word is not written into the list straight from the bus:
+    // "is this write taken?" comes late in the clock (it depends on who is
+    // busy), and from it to the right 16 of 880 flip-flops is a long way.
+    // So the word, its place and "write it" wait in registers for a clock,
+    // and the drawing starts a clock later too, when the last word is in.
+    logic        param_we;
+    logic [5:0]  param_at;
+    logic [15:0] param_word;
+    logic        start_next;   // the last word has been taken: `start` in the next clock
+
+    // `start`, `clear` and `tex_load` are registers, so the rest sees them
+    // one clock after the write (`start` two); `busy` covers those clocks too. `working` is gathered
     // from all over the rasteriser (the depth buffer's part of it sits among
     // 75 block RAMs), so it goes through a flip-flop of its own here before
     // it travels on to the bus and to the rest of the system.
     logic working_q;
 
-    assign busy      = working_q || start || clear;
+    assign busy      = working_q || start_next || start || clear || tex_load;
     assign bus_ready = !(bus_write && busy);
 
-    always_ff @(posedge clk) working_q <= !rst && (working || start || clear);
+    always_ff @(posedge clk) working_q <= !rst && (working || start_next || start || clear || tex_load);
 
     always_ff @(posedge clk) begin
-        start <= 1'b0;
-        clear <= 1'b0;
+        start_next <= 1'b0;
+        start      <= start_next && !rst;
+        clear      <= 1'b0;
+        tex_load   <= 1'b0;
+        param_we   <= 1'b0;
+        if (param_we) params[16*param_at +: 16] <= param_word;
         if (rst) begin
             count       <= '0;
             dst_base    <= '0;
@@ -112,7 +149,11 @@ module rast_regs #(
             depth_write <= 1'b1;
             shade       <= 1'b0;
             dither      <= 1'b0;
+            texture     <= 1'b0;
+            filter      <= 1'b0;
             color       <= '0;
+            tex_base    <= '0;
+            tex_n       <= '0;
         end else if (bus_valid && bus_write && !busy) begin
             unique case (bus_addr)
                 A_CTRL: begin
@@ -124,13 +165,22 @@ module rast_regs #(
                     dst_w <= size(bus_wdata[10:0]);
                     dst_h <= size(bus_wdata[26:16]);
                 end
-                A_MODE:  {dither, shade, depth_write, depth_test} <= bus_wdata[3:0];
+                A_MODE:  {filter, texture, dither, shade, depth_write, depth_test} <= bus_wdata[5:0];
                 A_COLOR: color <= bus_wdata[15:0];
+                A_TEX_BASE: tex_base <= bus_wdata[AW-1:0];
+                A_TEX_LOAD: begin
+                    tex_n    <= (bus_wdata[3:0] > 4'(TB)) ? 4'(TB) : bus_wdata[3:0];
+                    tex_load <= 1'b1;
+                end
                 A_PARAM: begin
-                    params[16*count +: 16] <= bus_wdata[15:0];
-                    if (count >= (shade ? LAST_SHADE : LAST_FLAT)) begin
-                        count <= '0;
-                        start <= 1'b1;
+                    param_we   <= 1'b1;
+                    param_at   <= count;
+                    param_word <= bus_wdata[15:0];
+                    if (count >= last) begin
+                        count      <= '0;
+                        start_next <= 1'b1;
+                    end else if (count == LAST_Z && !shade) begin
+                        count <= FIRST_UV;
                     end else begin
                         count <= count + 6'd1;
                     end
@@ -145,9 +195,11 @@ module rast_regs #(
             A_CTRL:     bus_rdata = {31'd0, busy};
             A_DST_BASE: bus_rdata = 32'(dst_base);
             A_DST_SIZE: bus_rdata = {5'd0, dst_h, 5'd0, dst_w};
-            A_MODE:     bus_rdata = {28'd0, dither, shade, depth_write, depth_test};
+            A_MODE:     bus_rdata = {26'd0, filter, texture, dither, shade, depth_write, depth_test};
             A_PARAM:    bus_rdata = {26'd0, count};
             A_COLOR:    bus_rdata = {16'd0, color};
+            A_TEX_BASE: bus_rdata = 32'(tex_base);
+            A_TEX_LOAD: bus_rdata = {28'd0, tex_n};
             default:    bus_rdata = '0;
         endcase
     end

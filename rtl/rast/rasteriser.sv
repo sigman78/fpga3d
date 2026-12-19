@@ -1,11 +1,18 @@
-// The rasteriser: draws triangles, in one colour or with the colour changing
-// evenly from corner to corner, with a depth buffer, on parameters written to
-// its registers. The PC works the parameters out (sw/host/raster.py).
+// The rasteriser: draws triangles with a depth buffer, on parameters written
+// to its registers: in one colour or with the colour changing evenly from
+// corner to corner, and with a texture if wanted. The PC works the parameters
+// out (sw/host/raster.py).
 //
-//   register bus --> rast_regs --> rast_engine --> pipe_reg --> memory writes
-//                                    |      ^
-//                                    v      |
-//                                   rast_depth (the depth buffer, block RAM)
+//   register bus --> rast_regs --> rast_engine --> pipe_reg --> memory
+//                        |           |  ^    ^        ^           |
+//                        |           v  |    |        |           |
+//                        |    rast_depth    rast_tex  |           |
+//                        |    (depth buffer)   ^      | reads     | answers
+//                        |                     |      |           |
+//                        +-----------------> rast_texload <-------+
+//
+// The depth buffer and the texture store are block RAM. The texture store
+// holds one texture, which rast_texload copies from the memory when told to.
 //
 // The registers and the parameter list are in rtl/rast/rast_regs.sv, how a
 // triangle becomes pixels is described in rtl/rast/rast_engine.sv, and what
@@ -18,7 +25,8 @@ module rasteriser #(
     parameter int unsigned WIDTH       = 320,   // of the surface after reset
     parameter int unsigned HEIGHT      = 240,
     parameter int unsigned AW          = 24,
-    parameter int unsigned DEPTH_WORDS = 320 * 240
+    parameter int unsigned DEPTH_WORDS = 320 * 240,
+    parameter int unsigned TEX_BITS    = 8      // the largest texture is 2**TEX_BITS texels a side
 ) (
     input  logic          clk,
     input  logic          rst,        // synchronous, active high
@@ -32,21 +40,36 @@ module rasteriser #(
 
     output logic          busy,
 
-    output logic          req_valid,  // memory writes
+    output logic          req_valid,  // memory accesses: pixels written, textures read
     input  logic          req_ready,
+    output logic          req_write,
     output logic [AW-1:0] req_addr,
-    output logic [15:0]   req_wdata
+    output logic [15:0]   req_wdata,
+    input  logic          rsp_valid,  // what was read
+    input  logic [15:0]   rsp_rdata
 );
-    localparam int unsigned PARAMS = 43;
+    localparam int unsigned PARAMS = 55;
+    localparam int unsigned TB     = TEX_BITS;
     localparam int unsigned BANKS  = (DEPTH_WORDS + 1023) / 1024;
     localparam int unsigned DAW    = ((BANKS > 1) ? $clog2(BANKS) : 1) + 10;
 
-    logic                 start, clear, clearing, working;
+    logic                 start, clear, clearing, working, tex_load, loading;
     logic [16*PARAMS-1:0] params;
     logic [AW-1:0]        dst_base;
     logic [10:0]          dst_w, dst_h;
-    logic                 depth_test, depth_write, shade, dither;
+    logic                 depth_test, depth_write, shade, dither, texture, filter;
     logic [15:0]          color;
+    logic [AW-1:0]        tex_base;
+    logic [3:0]           tex_n;
+
+    logic [TB-1:0]        tex_u0, tex_v0, tex_u1, tex_v1;
+    logic [15:0]          tex_t00, tex_t01, tex_t10, tex_t11;
+    logic                 tex_wr;
+    logic [TB-1:0]        tex_wr_u, tex_wr_v;
+    logic [15:0]          tex_wr_data;
+
+    logic                 load_valid, load_ready;
+    logic [AW-1:0]        load_addr;
 
     logic [DAW-1:0]       depth_raddr, depth_waddr;
     logic [15:0]          depth_rdata, depth_wdata;
@@ -56,12 +79,12 @@ module rasteriser #(
     logic [AW-1:0]        eng_addr;
     logic [15:0]          eng_color;
 
-    rast_regs #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .AW(AW), .PARAMS(PARAMS)) u_regs (
-        .working(working || clearing || req_valid),
+    rast_regs #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .AW(AW), .TB(TB), .PARAMS(PARAMS)) u_regs (
+        .working(working || clearing || loading || tex_wr || req_valid),
         .*
     );
 
-    rast_engine #(.AW(AW), .DEPTH_WORDS(DEPTH_WORDS), .DAW(DAW), .PARAMS(PARAMS)) u_engine (
+    rast_engine #(.AW(AW), .DEPTH_WORDS(DEPTH_WORDS), .DAW(DAW), .TB(TB), .PARAMS(PARAMS)) u_engine (
         .req_valid(eng_valid),
         .req_ready(eng_ready),
         .req_addr (eng_addr),
@@ -81,13 +104,54 @@ module rasteriser #(
         .wr_data (depth_wdata)
     );
 
-    pipe_reg #(.WIDTH(AW + 16), .REGISTER_READY(1'b1)) u_pipe (
+    rast_tex #(.TB(TB)) u_tex (
+        .clk    (clk),
+        .wr_en  (tex_wr),
+        .wr_u   (tex_wr_u),
+        .wr_v   (tex_wr_v),
+        .wr_data(tex_wr_data),
+        .u0     (tex_u0),
+        .v0     (tex_v0),
+        .u1     (tex_u1),
+        .v1     (tex_v1),
+        .t00    (tex_t00),
+        .t01    (tex_t01),
+        .t10    (tex_t10),
+        .t11    (tex_t11)
+    );
+
+    rast_texload #(.AW(AW), .TB(TB)) u_texload (
         .clk      (clk),
         .rst      (rst),
-        .in_data  ({eng_addr, eng_color}),
-        .in_valid (eng_valid),
-        .in_ready (eng_ready),
-        .out_data ({req_addr, req_wdata}),
+        .load     (tex_load),
+        .n        (tex_n),
+        .base     (tex_base),
+        .loading  (loading),
+        .req_valid(load_valid),
+        .req_ready(load_ready),
+        .req_addr (load_addr),
+        .rsp_valid(rsp_valid),
+        .rsp_rdata(rsp_rdata),
+        .wr_en    (tex_wr),
+        .wr_u     (tex_wr_u),
+        .wr_v     (tex_wr_v),
+        .wr_data  (tex_wr_data)
+    );
+
+    // Loading and drawing never happen at the same time (each is a command,
+    // and a command waits for the one before), so the two share the way to
+    // the memory: the loader's reads while it is loading, else the pixels.
+    wire pipe_ready;
+    assign load_ready = loading && pipe_ready;
+    assign eng_ready  = !loading && pipe_ready;
+
+    pipe_reg #(.WIDTH(1 + AW + 16), .REGISTER_READY(1'b1)) u_pipe (
+        .clk      (clk),
+        .rst      (rst),
+        .in_data  (loading ? {1'b0, load_addr, 16'd0} : {1'b1, eng_addr, eng_color}),
+        .in_valid (loading ? load_valid : eng_valid),
+        .in_ready (pipe_ready),
+        .out_data ({req_write, req_addr, req_wdata}),
         .out_valid(req_valid),
         .out_ready(req_ready)
     );

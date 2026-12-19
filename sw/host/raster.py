@@ -11,6 +11,10 @@
         r.triangle((160, 20, 100), (300, 200, 100), (20, 220, 100), rgb(255, 160, 0))
         r.triangle((10, 10, 50), (90, 20, 50), (40, 90, 50),
                    colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)])     # a colour per corner
+        link.mem_write(0x40000, picture)                               # 64 x 64 words, somewhere off screen
+        r.texture(0x40000, 64)
+        r.triangle((200, 10, 50), (300, 10, 50), (200, 110, 50),
+                   uvs=[(0, 0), (64, 0), (0, 64)])                     # a place in the texture per corner
         g.show()
 
 A vertex is (x, y, z): x and y in pixels, fractions welcome, with pixel (0, 0)
@@ -44,11 +48,21 @@ as a whole step plus a fraction n/d kept exactly.
 
 Values across a triangle
 ------------------------
-Depth and colour are given at the corners; in between they lie on a plane
-through the three (class Plane). The FPGA needs the plane's slope per pixel
-and per row, and its value at the first pixel. These are rounded to 16.16
-fixed point; over a whole triangle the rounding adds up to far less than one
-step of an 8-bit colour or a 16-bit depth.
+Depth, colour and the place in the texture are given at the corners; in
+between they lie on a plane through the three (class Plane). The FPGA needs
+the plane's slope per pixel and per row, and its value at the first pixel.
+These are rounded to 16.16 fixed point; over a whole triangle the rounding
+adds up to far less than one step of an 8-bit colour or a 16-bit depth, and
+to less than a tenth of a texel.
+
+Textures
+--------
+A texture is a square picture, 1 to 256 pixels a side (a power of two), of
+16-bit colours like the framebuffer's, anywhere in the FPGA's memory: put
+there with link.mem_write, or drawn there. Raster.texture(address, size)
+makes it the one triangles are drawn with (the FPGA copies it into a store of
+its own, in about a millisecond for the largest). uvs gives each corner its
+place in the texture, in texels; places beyond the texture repeat it.
 
 From the shell (after `source scripts/env.sh`), on the board:
 
@@ -68,15 +82,17 @@ RAST_DST_SIZE = RAST + 0x08
 RAST_MODE = RAST + 0x0C
 RAST_PARAM = RAST + 0x10
 RAST_COLOR = RAST + 0x14
+RAST_TEX_BASE = RAST + 0x18
+RAST_TEX_LOAD = RAST + 0x1C
 
 CTRL_CLEAR_DEPTH = 1
 MODE_DEPTH_TEST = 1
 MODE_DEPTH_WRITE = 2
 MODE_SHADE = 4
 MODE_DITHER = 8
+MODE_TEXTURE = 16
+MODE_FILTER = 32
 FLAG_DIR = 1         # first parameter word: the long edge is the right one
-PARAMS_FLAT = 25     # words per triangle, see sim/models/raster_model.py
-PARAMS_SHADE = 43    # with a colour per corner
 
 SUB = 16             # vertex positions are in 1/SUB of a pixel
 HALF = SUB // 2      # a pixel's centre, in the same units
@@ -86,6 +102,7 @@ M32 = 0xFFFFFFFF
 
 # See gfx.py: after about this many clocks' worth of drawing with no reply,
 # wait for the FPGA to catch up, so that its input buffer cannot overflow.
+MAX_UV = 16384       # texels: the 16.16 values keep some room above
 SYNC_CLOCKS = 300_000
 
 
@@ -150,33 +167,40 @@ class Plane:
         return (self.value + self.per_x * (SUB * x + HALF - self.corner[0])
                 + self.per_y * (SUB * row + HALF - self.corner[1]))
 
-    def words(self, x, row, step):
+    def words(self, x, row, step, bias=Fraction(1, 2)):
         """The six parameter words: the value at pixel x of `row`, what is
         added per row when the long edge moves `step` pixels, and what is
         added per pixel.
 
-        Half a unit is added to the value, so that cutting the fraction off
-        rounds to nearest, and so that the small errors of the rounded steps
-        can never take a value of 0 below 0, where it would wrap around to
-        the largest value there is."""
+        `bias` is added to the value. Half a unit, for a value of which the
+        FPGA uses the whole part: cutting the fraction off then rounds to
+        nearest, and the small errors of the rounded steps can never take a
+        value of 0 below 0, where it would wrap around to the largest value
+        there is."""
         per_px = to_fixed(self.per_x * SUB)
         per_row = to_fixed(self.per_y * SUB) + step * per_px
-        start = to_fixed(self.at(x, row) + Fraction(1, 2))
+        start = to_fixed(self.at(x, row) + bias)
         return [word for value in (start, per_row, per_px) for word in (value & M16, (value >> 16) & M16)]
 
 
-def triangle_words(a, b, c, colors=None, height=1024):
+def triangle_words(a, b, c, colors=None, uvs=None, height=1024):
     """The parameter words for a triangle, or None if it has no pixels.
     Vertices are (x, y, z) with x and y in sub-pixels; `colors` are three
-    (red, green, blue), 0..255 each, for a colour per corner. Rows outside
-    0..height-1 are left out here; the FPGA leaves out what is beyond the left
-    and right."""
-    corners = [tuple(v) + (tuple(colors[i]) if colors else ()) for i, v in enumerate((a, b, c))]
-    for v in corners:
-        if not (abs(v[0]) <= MAX_COORD and abs(v[1]) <= MAX_COORD and all(0 <= part <= 65535 for part in v[2:3])
-                and all(0 <= part <= 255 for part in v[3:])):
+    (red, green, blue), 0..255 each, for a colour per corner; `uvs` are three
+    (u, v) in texels, for a textured triangle. Rows outside 0..height-1 are
+    left out here; the FPGA leaves out what is beyond the left and right."""
+    for v in (a, b, c):
+        if not (abs(v[0]) <= MAX_COORD and abs(v[1]) <= MAX_COORD and 0 <= v[2] <= 65535):
             raise ValueError(f"vertex {v} is out of range")
-    a, b, c = sorted(corners, key=lambda v: (v[1], v[0]))      # top to bottom
+    if colors and not all(0 <= part <= 255 for colour in colors for part in colour):
+        raise ValueError(f"colours {colors} are out of range")
+    if uvs and not all(abs(part) <= MAX_UV for uv in uvs for part in uv):
+        raise ValueError(f"texture coordinates {uvs} are out of range")
+
+    # Each corner with everything that is given at it, sorted from top to bottom.
+    corners = [(tuple(v), tuple(colors[i]) if colors else (), tuple(uvs[i]) if uvs else ())
+               for i, v in enumerate((a, b, c))]
+    (a, colour_a, uv_a), (b, colour_b, uv_b), (c, colour_c, uv_c) = sorted(corners, key=lambda v: (v[0][1], v[0][0]))
     area2 = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
     if area2 == 0:
         return None                                            # no area: no pixels
@@ -199,9 +223,12 @@ def triangle_words(a, b, c, colors=None, height=1024):
     # The first row's first pixel: at the long edge, on the triangle's side of it.
     x_first = major.at_row(top)[0] - (1 if to_the_left else 0)
     step = major.dx // major.dy
-    for part in range(2, len(a)):                              # depth, then red, green, blue
-        words += Plane(a, b, c, (a[part], b[part], c[part])).words(x_first, top, step)
-    assert len(words) == (PARAMS_SHADE if colors else PARAMS_FLAT)
+    words += Plane(a, b, c, (a[2], b[2], c[2])).words(x_first, top, step)                     # depth
+    for part in range(len(colour_a)):                                                          # red, green, blue
+        words += Plane(a, b, c, (colour_a[part], colour_b[part], colour_c[part])).words(x_first, top, step)
+    for part in range(len(uv_a)):                                                              # u, v
+        # (No bias: the FPGA uses fractions of these, and a texel has no "nearest".)
+        words += Plane(a, b, c, (uv_a[part], uv_b[part], uv_c[part])).words(x_first, top, step, bias=0)
     return words
 
 
@@ -250,6 +277,22 @@ class Raster:
         nearer), and whether drawn pixels put their depth into it."""
         self._set_mode((MODE_DEPTH_TEST, MODE_DEPTH_WRITE), (test, write))
 
+    def texture(self, base, size, filter=None):
+        """Draw textured triangles with the square picture of `size` x `size`
+        words at memory address `base`. `filter`: see filter()."""
+        if size & (size - 1) or not 1 <= size <= 256:
+            raise ValueError("a texture is 1, 2, 4, ... 256 texels a side")
+        self._set(RAST_TEX_BASE, base)
+        self.link.write(RAST_TEX_LOAD, size.bit_length() - 1)
+        self._worked(4 * size * size)
+        if filter is not None:
+            self.filter(filter)
+
+    def filter(self, on=True):
+        """Whether a pixel takes a mix of the four texels around it (smooth)
+        or the one it lies in (blocky when the texture is enlarged)."""
+        self._set_mode((MODE_FILTER,), (on,))
+
     def dither(self, on=True):
         """Whether colours between two of the memory's 16-bit colours are
         drawn as a fine pattern of both. For triangles with a colour per
@@ -261,20 +304,25 @@ class Raster:
         self.link.write(RAST_CTRL, CTRL_CLEAR_DEPTH)
         self._worked(1100)
 
-    def triangle(self, a, b, c, color=0xFFFF, colors=None):
+    def triangle(self, a, b, c, color=0xFFFF, colors=None, uvs=None):
         """A triangle. Vertices are (x, y, z), see the top of this file.
         `color` is one 16-bit colour for all of it; `colors` instead gives
         (red, green, blue), 0..255 each, for each corner, and the colour
-        changes evenly in between."""
+        changes evenly in between. `uvs` gives each corner's place in the
+        texture, (u, v) in texels: the triangle then shows the texture, as
+        if lit by light of its colour (white, the default, leaves the
+        texture as it is)."""
         corners = [(round(x * SUB), round(y * SUB), round(z)) for x, y, z in (a, b, c)]
         if colors is not None:
             colors = [tuple(round(part) for part in colour) for colour in colors]
-        words = triangle_words(*corners, colors, self.height)
+        if uvs is not None:
+            uvs = [tuple(Fraction(round(part * 256), 256) for part in uv) for uv in uvs]
+        words = triangle_words(*corners, colors, uvs, self.height)
         if words is None:
             return
         if colors is None:
             self._set(RAST_COLOR, color & M16)
-        self._set_mode((MODE_SHADE,), (colors is not None,))
+        self._set_mode((MODE_SHADE, MODE_TEXTURE), (colors is not None, uvs is not None))
         self.send(words)
         self._worked(time_estimate(words, corners))
 
@@ -300,20 +348,25 @@ class Raster:
 
 
 # ---- the demo and the on-board check -----------------------------------------
-def solid(vertices, faces):
-    """A convex solid around the origin: its corners, and its triangles with
-    the corners of each in the order that makes the normal point outwards."""
+def solid(vertices, faces, uvs=None):
+    """A convex solid around the origin: its corners; its triangles, with the
+    corners of each in the order that makes the normal point outwards; and
+    for each triangle its corners' places in a texture, as fractions of the
+    texture's size (by default the texture's lower corners and the middle of
+    its top)."""
     def normal(a, b, c):
         u = [b[i] - a[i] for i in range(3)]
         v = [c[i] - a[i] for i in range(3)]
         return (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
 
-    out = []
-    for i, j, k in faces:
+    out, out_uvs = [], []
+    for n, (i, j, k) in enumerate(faces):
         a, b, c = vertices[i], vertices[j], vertices[k]
-        outwards = sum(n * (a[m] + b[m] + c[m]) for m, n in enumerate(normal(a, b, c))) > 0
+        uv = uvs[n] if uvs else ((0, 1), (1, 1), (0.5, 0))
+        outwards = sum(m * (a[at] + b[at] + c[at]) for at, m in enumerate(normal(a, b, c))) > 0
         out.append((i, j, k) if outwards else (i, k, j))
-    return vertices, out
+        out_uvs.append(tuple(uv) if outwards else (uv[0], uv[2], uv[1]))
+    return vertices, out, out_uvs
 
 
 def neighbours(vertices):
@@ -331,7 +384,10 @@ def neighbours(vertices):
 def cube():
     v = [(-1, -1, -1), (1, -1, -1), (1, 1, -1), (-1, 1, -1), (-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1)]
     quads = [(0, 1, 2, 3), (4, 5, 6, 7), (0, 1, 5, 4), (2, 3, 7, 6), (1, 2, 6, 5), (0, 3, 7, 4)]
-    return solid(v, [t for a, b, c, d in quads for t in ((a, b, c), (a, c, d))])
+    square = [(0, 0), (1, 0), (1, 1), (0, 1)]       # each face shows the whole texture
+    faces = [t for a, b, c, d in quads for t in ((a, b, c), (a, c, d))]
+    return solid(v, faces, [t for _ in quads for t in ((square[0], square[1], square[2]),
+                                                       (square[0], square[2], square[3]))])
 
 
 def octahedron():
@@ -343,6 +399,52 @@ def icosahedron():
     g = (1 + 5 ** 0.5) / 2
     v = [p for a in (-1, 1) for b in (-g, g) for p in ((0, a, b), (a, b, 0), (b, 0, a))]
     return solid(v, neighbours(v))
+
+
+def texture_crate(size=64):
+    """Planks in a frame, with a brace across: rows of 16-bit colours."""
+    from gfx import rgb
+    rows = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            edge = min(x, y, size - 1 - x, size - 1 - y)
+            brace = abs(x - y) < size // 12
+            grain = ((x * 7 + (y // (size // 8)) * 13) % 11) - 5          # streaks along each plank
+            gap = y % (size // 8) == 0
+            if edge < size // 10 or brace:
+                level, gap = 150 + 3 * grain, edge in (size // 10 - 1,) or abs(x - y) == size // 12 - 1
+            else:
+                level = 200 + 4 * grain
+            if gap:
+                level = 70
+            row.append(rgb(min(255, level), min(255, int(level * 0.72)), int(level * 0.42)))
+        rows.append(row)
+    return rows
+
+
+def texture_tiles(size=64):
+    """Light and dark tiles with thin joints."""
+    from gfx import rgb
+    rows = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            tile = size // 4
+            joint = x % tile == 0 or y % tile == 0
+            dark = (x // tile + y // tile) % 2
+            speck = ((x * 5 + y * 3) ^ (x * y)) % 7 * 3
+            level = 40 if joint else (120 if dark else 235) - speck
+            row.append(rgb(level, level, min(255, level + 20)))
+        rows.append(row)
+    return rows
+
+
+def texture_stripes(size=64):
+    """Slanted bands of two colours, which go on across the texture's sides."""
+    from gfx import rgb
+    return [[rgb(255, 235, 120) if ((x + y) * 4 // size) % 2 else rgb(230, 60, 40) for x in range(size)]
+            for y in range(size)]
 
 
 def rotate(p, ax, ay, az):
@@ -368,7 +470,7 @@ def project(p, width=320, height=240):
 LAMP = (-3.0, 4.0, 1.5)   # a lamp up and to the left, a little in front of the solids
 
 
-def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False):
+def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False, texture=None):
     """Draw a solid lit by a lamp. Returns the number of triangles drawn.
 
     The light is worked out at each corner: how much the surface there is
@@ -376,10 +478,13 @@ def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False
     colours and the FPGA fills in between; without, one colour for the whole
     triangle, from its middle. For `round_` the surface at a corner is taken
     to point away from the solid's centre, as on a ball, and not as the flat
-    face does: the faces' edges then all but disappear."""
+    face does: the faces' edges then all but disappear.
+
+    `texture`: the size of the texture that has been loaded, if the solid is
+    to show it; the light's colour then multiplies the texture's."""
     from gfx import rgb
 
-    vertices, faces = shape
+    vertices, faces, face_uvs = shape
     turned = [rotate(v, *angles) for v in vertices]
     points = [tuple(size * c + centre[i] for i, c in enumerate(v)) for v in turned]
 
@@ -390,7 +495,7 @@ def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False
         return tuple(min(255, int(part * level)) for part in colour)
 
     drawn = 0
-    for i, j, k in faces:
+    for (i, j, k), uv in zip(faces, face_uvs):
         a, b, c = points[i], points[j], points[k]
         u = [b[m] - a[m] for m in range(3)]
         v = [c[m] - a[m] for m in range(3)]
@@ -398,21 +503,24 @@ def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False
         if sum(n[m] * a[m] for m in range(3)) >= 0:
             continue                      # faces away from the camera: never seen on a closed solid
         corners = [project(q, r.width, r.height) for q in (a, b, c)]
+        more = {"uvs": [(s * texture, t * texture) for s, t in uv]} if texture else {}
         if smooth:
-            r.triangle(*corners, colors=[lit(q, turned[m] if round_ else n) for q, m in ((a, i), (b, j), (c, k))])
+            more["colors"] = [lit(q, turned[m] if round_ else n) for q, m in ((a, i), (b, j), (c, k))]
         else:
             middle = [(a[m] + b[m] + c[m]) / 3 for m in range(3)]
-            r.triangle(*corners, color=rgb(*lit(middle, n)))
+            more["color"] = rgb(*lit(middle, n))
+        r.triangle(*corners, **more)
         drawn += 1
     return drawn
 
 
-def demo(link, frames, solids=2, smooth=True):
+def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True):
     """Solids turning through each other, 60 frames a second. The PC turns
     the corners, works out the light at each and sends triangles; the FPGA
     fills them, and which pixel of which triangle is in front it decides
     pixel by pixel, by the depth buffer. Two pages are drawn in turn and
-    shown when complete."""
+    shown when complete. The textures are put into the memory behind the two
+    pages once, and the FPGA takes the one each solid needs from there."""
     import time
 
     from gfx import FRAMES, Gfx, rgb
@@ -420,14 +528,22 @@ def demo(link, frames, solids=2, smooth=True):
     W, H = 320, 240
     pages = [0, W * H]
     g, r = Gfx(link, pages[0], W, H), Raster(link, pages[0], W, H)
-    r.dither(smooth)
+    r.dither(smooth or textured)
+    r.filter(filtered)
     sky = rgb(16, 24, 56)
+    TEX = 64
     shapes = [
-        # shape, colour, size, where, turns per frame about x, y, z, round
-        (cube(), (240, 130, 45), 1.25, (0.0, 0.0, 6.5), (0.011, 0.017, 0.005), False),
-        (octahedron(), (70, 180, 240), 2.2, (0.0, 0.0, 6.5), (-0.013, 0.008, 0.019), False),
-        (icosahedron(), (130, 230, 100), 0.55, None, (0.03, 0.02, 0.01), True),
+        # shape, colour of its light, size, where, turns per frame about x, y, z, round, texture
+        (cube(), (255, 250, 240) if textured else (240, 130, 45), 1.25, (0.0, 0.0, 6.5), (0.011, 0.017, 0.005),
+         False, texture_crate(TEX)),
+        (octahedron(), (255, 255, 255) if textured else (70, 180, 240), 2.2, (0.0, 0.0, 6.5), (-0.013, 0.008, 0.019),
+         False, texture_tiles(TEX)),
+        (icosahedron(), (255, 255, 255) if textured else (130, 230, 100), 0.55, None, (0.03, 0.02, 0.01),
+         True, texture_stripes(TEX)),
     ][:solids]
+    if textured:
+        for n, shape in enumerate(shapes):
+            link.mem_write(2 * W * H + n * TEX * TEX, [word for row in shape[-1] for word in row])
 
     first_frame = link.read(FRAMES)
     started = time.perf_counter()
@@ -438,12 +554,14 @@ def demo(link, frames, solids=2, smooth=True):
             r.target(pages[back])
             g.clear(sky)
             r.clear_depth()
-            for shape, colour, size, centre, turn, round_ in shapes:
+            for n, (shape, colour, size, centre, turn, round_, _texels) in enumerate(shapes):
                 if centre is None:    # the small one goes round and through the others
                     centre = (2.6 * math.cos(drawn * 0.02), 0.8 * math.sin(drawn * 0.031),
                               6.5 + 2.6 * math.sin(drawn * 0.02))
+                if textured:
+                    r.texture(2 * W * H + n * TEX * TEX, TEX)
                 triangles += draw_solid(r, shape, colour, size, centre, tuple(drawn * t for t in turn),
-                                        smooth, round_)
+                                        smooth, round_, TEX if textured else None)
             g.show(pages[back])
             g.next_frame()
             r._work = 0
@@ -498,13 +616,20 @@ def check(link, rounds, seed=1):
         base = rng.randrange(0x100000, 0xF00000)
         mem = dict(enumerate([rng.getrandbits(16) for _ in range(width * height)], base))
         link.mem_write(base, [mem[base + i] for i in range(width * height)])
+        # A texture of 64 x 64 random words below the surface; smaller ones are its upper left part.
+        texture_at = base - 0x2000
+        mem.update(enumerate([rng.getrandbits(16) for _ in range(64 * 64)], texture_at))
+        link.mem_write(texture_at, [mem[texture_at + i] for i in range(64 * 64)])
 
         both = Both((gfx.BLT, blit_model.BlitModel(mem)), (RAST, raster_model.RasterModel(mem)))
         g, r = gfx.Gfx(both, base, width, height), Raster(both, base, width, height)
         r.clear_depth()
+        r.texture(texture_at, 64)
         for _ in range(120):
             kind = rng.random()
-            if kind < 0.08:
+            if kind < 0.04:
+                r.texture(texture_at, rng.choice([1, 2, 4, 8, 16, 32, 64]), filter=rng.random() < 0.5)
+            elif kind < 0.08:
                 r.depth(test=rng.random() < 0.7, write=rng.random() < 0.7)
             elif kind < 0.16:   # a rectangle between the triangles: the two units take turns
                 g.fill(rng.randint(-9, width), rng.randint(-9, height), rng.randint(1, width), rng.randint(1, height),
@@ -518,11 +643,14 @@ def check(link, rounds, seed=1):
                 tri = [(rng.uniform(-spread * width / 2, (1 + spread / 2) * width),
                         rng.uniform(-spread * height / 2, (1 + spread / 2) * height),
                         rng.choice([0, 65535, rng.randrange(65536)])) for _ in range(3)]
+                more = {}
                 if rng.random() < 0.5:
-                    r.triangle(*tri, color=rng.getrandbits(16))
+                    more["uvs"] = [(rng.uniform(-100, 100), rng.uniform(-100, 100)) for _ in range(3)]
+                if rng.random() < 0.5:
+                    more["color"] = rng.getrandbits(16)
                 else:
-                    r.triangle(*tri, colors=[[rng.choice([0, 255, rng.randrange(256)]) for _ in range(3)]
-                                             for _ in range(3)])
+                    more["colors"] = [[rng.choice([0, 255, rng.randrange(256)]) for _ in range(3)] for _ in range(3)]
+                r.triangle(*tri, **more)
         got = link.mem_read(base, width * height)   # waits for the drawing by itself
         wrong = [i for i in range(width * height) if got[i] != mem[base + i]]
         failures += bool(wrong)
@@ -549,7 +677,9 @@ def main():
     p.add_argument("--frames", type=int, default=None, help="stop after this many (default: run on)")
     p.add_argument("--solids", type=int, default=2, choices=[1, 2, 3],
                    help="3 is more than the serial line carries in a frame")
-    p.add_argument("--flat", action="store_true", help="one colour per triangle, no dithering")
+    p.add_argument("--flat", action="store_true", help="one colour per triangle")
+    p.add_argument("--plain", action="store_true", help="no textures")
+    p.add_argument("--blocky", action="store_true", help="textures without filtering")
     p = sub.add_parser("check", help="random triangles off screen, compared with the reference model")
     p.add_argument("--rounds", type=int, default=5)
     p.add_argument("--seed", type=int, default=1)
@@ -557,7 +687,7 @@ def main():
 
     with HostLink(args.port) as link:
         if args.command == "demo":
-            return demo(link, args.frames, args.solids, not args.flat)
+            return demo(link, args.frames, args.solids, not args.flat, not args.plain, not args.blocky)
         return check(link, args.rounds, args.seed)
 
 

@@ -12,6 +12,7 @@ the PC-side library, and compares memory and screen with the reference model.
 Every test ends by checking that the SDRAM model saw no rule broken.
 """
 
+import random
 from pathlib import Path
 
 import cocotb
@@ -498,8 +499,27 @@ async def triangles_and_rectangles(dut):
     r.dither(False)
     r.sync()
 
+    # A texture: 16 x 16 words put into the memory beyond the framebuffer,
+    # loaded, and drawn enlarged and filtered, lit by a colour per corner.
+    # (Each triangle is 115 bytes, more than this test bench's input buffer
+    # holds: each must find the rasteriser idle, so that its words are taken
+    # as they come.)
     await link.send(pc)
-    assert r.triangles == 5
+    rng = random.Random(11)
+    texture_at, texels = 0x030000, [rng.getrandbits(16) for _ in range(256)]
+    await mem_write(pc, texture_at, texels)
+    for i, word in enumerate(texels):
+        mem[texture_at + i] = word
+    r.texture(texture_at, 16, filter=True)
+    r.sync()
+    lights = [(255, 255, 255), (255, 128, 0), (0, 128, 255), (255, 255, 255)]
+    r.triangle((262, 182, 5), (318, 182, 5), (262, 234, 5), uvs=[(0, 0), (16, 0), (0, 16)], colors=lights[:3])
+    r.sync()
+    r.triangle((318, 182, 5), (318, 234, 5), (262, 234, 5), uvs=[(16, 0), (16, 16), (0, 16)], colors=lights[1:])
+    r.sync()
+
+    await link.send(pc)
+    assert r.triangles == 7
 
     # A large triangle whose last row has pixel (100, 237), and a read of
     # that pixel sent right behind it: the read waits for the drawing.
@@ -510,7 +530,7 @@ async def triangles_and_rectangles(dut):
 
     # The memory, read back at once.
     for x, y, count in [(0, 0, 64), (0, 30, 320), (0, 45, 320), (0, 120, 320), (0, 125, 320), (0, 126, 320), (0, 150, 320),
-                        (140, 180, 120), (0, 236, 320)]:
+                        (140, 180, 120), (250, 200, 70), (0, 236, 320)]:
         at = y * FB_W + x
         await pc.write(MEM_ADDR, at)
         got, want = await pc.read_block(MEM_DATA, count), [mem[at + i] for i in range(count)]
@@ -533,8 +553,9 @@ async def triangles_and_rectangles(dut):
     assert await pc.read(raster.RAST_PARAM) == 3
     await pc.write(raster.RAST_CTRL, 0)
     assert await pc.read(raster.RAST_PARAM) == 0
-    assert await pc.read(raster.RAST_MODE) == 0
+    assert await pc.read(raster.RAST_MODE) == raster.MODE_FILTER
     assert await pc.read(raster.RAST_COLOR) == 0x2104
+    assert await pc.read(raster.RAST_TEX_BASE) == texture_at and await pc.read(raster.RAST_TEX_LOAD) == 4
     assert await pc.read(raster.RAST_CTRL) == 0
     assert await pc.read(STATUS) == 0, "bytes were lost: the PC sent faster than the drawing went"
     assert await pc.read(FB_STATUS) == 0, "a line arrived too late"
@@ -579,6 +600,9 @@ def test_core():
             rtl / "rast" / "rast_engine.sv",
             rtl / "rast" / "rast_edge.sv",
             rtl / "rast" / "rast_attr.sv",
+            rtl / "rast" / "rast_tex.sv",
+            rtl / "rast" / "rast_texram.sv",
+            rtl / "rast" / "rast_texload.sv",
             rtl / "rast" / "rast_depth.sv",
         ],
         hdl_toplevel="tb_core",

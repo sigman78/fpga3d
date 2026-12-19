@@ -26,12 +26,19 @@ SUB, HALF = raster.SUB, raster.HALF
 
 
 class CountingMemory(dict):
-    """Word-addressed memory that keeps count of the writes to each word."""
+    """Word-addressed memory that keeps count of the writes to each word, and
+    lists of the writes and of the reads (mem[address]; a word that was never
+    written is not there)."""
 
     def __init__(self):
         super().__init__()
         self.count = {}
         self.log = []
+        self.reads = []
+
+    def __getitem__(self, addr):
+        self.reads.append(addr)
+        return super().__getitem__(addr)
 
     def __setitem__(self, addr, value):
         self.count[addr] = self.count.get(addr, 0) + 1
@@ -59,9 +66,9 @@ class ModelLink:
         return self.model.read(addr - raster.RAST) if raster.RAST <= addr < raster.RAST + 0x100 else 0
 
 
-def setup(width=64, height=48, base=0, depth_words=rm.DEPTH_WORDS):
+def setup(width=64, height=48, base=0, depth_words=rm.DEPTH_WORDS, tex_bits=rm.TEX_BITS):
     mem = CountingMemory()
-    model = rm.RasterModel(mem, depth_words)
+    model = rm.RasterModel(mem, depth_words, tex_bits)
     link = ModelLink(model)
     r = raster.Raster(link, base, width, height)
     return mem, model, link, r
@@ -407,7 +414,7 @@ def test_parameter_list():
     mem, model, link, r = setup(16, 12)
     r.depth(test=False, write=False)
     words = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0))
-    assert len(words) == rm.PARAMS_FLAT
+    assert len(words) == 25 == rm.list_length(0)
     link.write(raster.RAST_COLOR, 9)
     for word in words[:7]:
         link.write(raster.RAST_PARAM, word)
@@ -421,15 +428,40 @@ def test_parameter_list():
 
     # With shading on the list is longer: three more values of six words each.
     shaded = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0), colors=[(255, 255, 255)] * 3)
-    assert len(shaded) == rm.PARAMS_SHADE and shaded[:rm.PARAMS_FLAT] == words
+    assert len(shaded) == 43 == rm.list_length(rm.MODE_SHADE) and shaded[:25] == words
     mem.clear()
     link.write(raster.RAST_MODE, rm.MODE_SHADE)
-    for word in shaded[:rm.PARAMS_FLAT]:
+    for word in shaded[:25]:
         link.write(raster.RAST_PARAM, word)
-    assert link.read(raster.RAST_PARAM) == rm.PARAMS_FLAT and not mem
-    for word in shaded[rm.PARAMS_FLAT:]:
+    assert link.read(raster.RAST_PARAM) == 25 and not mem
+    for word in shaded[25:]:
         link.write(raster.RAST_PARAM, word)
     assert link.read(raster.RAST_PARAM) == 0 and set(mem.values()) == {0xFFFF} and len(mem) == 28
+
+    # With texture on and shading off, the colours' 18 words are left out:
+    # after word 24 comes word 43.
+    uvs = [(0, 0), (8, 0), (0, 8)]
+    textured = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0), uvs=uvs)
+    assert len(textured) == 37 == rm.list_length(rm.MODE_TEXTURE) and textured[:25] == words
+    mem.clear()
+    link.write(raster.RAST_MODE, rm.MODE_TEXTURE)
+    for word in textured[:25]:
+        link.write(raster.RAST_PARAM, word)
+    assert link.read(raster.RAST_PARAM) == 43 and not mem
+    for n, word in enumerate(textured[25:]):
+        assert link.read(raster.RAST_PARAM) == 43 + n
+        link.write(raster.RAST_PARAM, word)
+    assert link.read(raster.RAST_PARAM) == 0 and len(mem) == 28
+    # With both, all 55.
+    both = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0), colors=[(255, 255, 255)] * 3, uvs=uvs)
+    assert len(both) == 55 == rm.list_length(rm.MODE_TEXTURE | rm.MODE_SHADE)
+    assert both[:43] == shaded and both[43:] == textured[25:]
+    mem.clear()
+    link.write(raster.RAST_MODE, rm.MODE_TEXTURE | rm.MODE_SHADE)
+    for n, word in enumerate(both):
+        assert link.read(raster.RAST_PARAM) == n and not mem
+        link.write(raster.RAST_PARAM, word)
+    assert link.read(raster.RAST_PARAM) == 0 and len(mem) == 28
 
 
 def test_words_fit_for_the_largest_triangles():
@@ -445,6 +477,245 @@ def test_words_fit_for_the_largest_triangles():
         for edge, rows in ((rm.P_MAJOR, 1), (rm.P_MINOR1, words[rm.P_ROWS1]), (rm.P_MINOR2, words[rm.P_ROWS2])):
             _x, _step, e, num, d = words[edge:edge + 5]
             assert rows == 0 or (e < d and num < d), f"triangle {tri}: remainder {e}, fraction {num}/{d}"
+
+
+# ---- textures ------------------------------------------------------------------
+TEX_AT = 0x200000     # where the tests keep a texture in the memory
+
+
+def put_texture(mem, texels, base=TEX_AT):
+    """Put a texture's words into the memory without the memory counting
+    them as drawing. `texels` is a list of rows."""
+    for at, word in enumerate(word for row in texels for word in row):
+        dict.__setitem__(mem, base + at, word)
+
+
+def random_texture(rng, size):
+    return [[rng.getrandbits(16) for _ in range(size)] for _ in range(size)]
+
+
+def parts(word):
+    """A 16-bit colour's red, green, blue as 8 bits each, as the model says:
+    the upper bits repeated below."""
+    r, g, b = word >> 11, (word >> 5) & 0x3F, word & 0x1F
+    return r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2
+
+
+def stored(red, green, blue):
+    return (red >> 3) << 11 | (green >> 2) << 5 | (blue >> 3)
+
+
+def quad(r, x0, y0, x1, y1, u0, v0, u1, v1, **more):
+    """A rectangle of two triangles, with the texture's u0, v0 at its upper
+    left corner and u1, v1 at its lower right."""
+    r.triangle((x0, y0, 0), (x1, y0, 0), (x0, y1, 0), uvs=[(u0, v0), (u1, v0), (u0, v1)], **more)
+    r.triangle((x1, y0, 0), (x1, y1, 0), (x0, y1, 0), uvs=[(u1, v0), (u1, v1), (u0, v1)], **more)
+
+
+def test_texture_pixel_for_texel():
+    """A texture drawn at its own size: every pixel is its texel, filtered or
+    not (a pixel's centre is then a texel's centre, and the mix is all that
+    one texel)."""
+    rng = random.Random(1)
+    for size in (1, 2, 4, 16, 64):
+        texels = random_texture(rng, size)
+        for filtered in (False, True):
+            mem, model, link, r = setup(size, size)
+            put_texture(mem, texels)
+            r.depth(test=False, write=False)
+            r.texture(TEX_AT, size, filter=filtered)
+            assert link.read(raster.RAST_TEX_LOAD) == size.bit_length() - 1
+            assert link.read(raster.RAST_TEX_BASE) == TEX_AT
+            quad(r, 0, 0, size, size, 0, 0, size, size)
+            assert sorted(mem.log) == [(y * size + x, texels[y][x]) for y in range(size) for x in range(size)]
+
+
+def test_texture_repeats():
+    """Beyond its sides the texture starts again, in all four directions; and
+    with filtering the texels at its sides mix with those of the other side."""
+    rng = random.Random(2)
+    for size in (1, 2, 8):
+        texels = random_texture(rng, size)
+        width = 5 * size
+        mem, model, link, r = setup(width, width)
+        put_texture(mem, texels)
+        r.depth(test=False, write=False)
+        r.texture(TEX_AT, size)
+        quad(r, 0, 0, width, width, -2 * size, -3 * size, 3 * size, 2 * size)
+        assert len(mem.log) == width * width
+        for at, value in mem.log:
+            assert value == texels[(at // width) % size][(at % width) % size]
+
+    # At twice the size, a pixel's centre is a quarter of a texel from its
+    # texel's centre, to one side: it is 3/4 that texel and 1/4 the neighbour
+    # on that side, and the same up or down. For the first column the
+    # neighbour is the texture's last column.
+    size, texels = 4, random_texture(rng, 4)
+    mem, model, link, r = setup(2 * size, 2 * size)
+    put_texture(mem, texels)
+    r.depth(test=False, write=False)
+    r.texture(TEX_AT, size, filter=True)
+    quad(r, 0, 0, 2 * size, 2 * size, 0, 0, size, size)
+    for at, value in mem.log:
+        x, y = at % (2 * size), at // (2 * size)
+        near_x, near_y = x // 2, y // 2
+        far_x, far_y = (near_x + (1 if x % 2 else -1)) % size, (near_y + (1 if y % 2 else -1)) % size
+        mix = [(9 * a + 3 * b + 3 * c + d + 8) // 16 for a, b, c, d in zip(
+            parts(texels[near_y][near_x]), parts(texels[near_y][far_x]),
+            parts(texels[far_y][near_x]), parts(texels[far_y][far_x]))]
+        assert value == stored(*mix), f"pixel {x}, {y}"
+
+
+def test_texture_enlarged():
+    """Four, then eight pixels to a texel. Without filtering: blocks of
+    pixels. With it: the mix of the four texels around, by the distances of
+    the pixel's centre from theirs. At eight to a texel those distances are
+    odd sixteenths of a texel, which is as fine as the mix goes."""
+    rng = random.Random(3)
+    size = 8
+    texels = random_texture(rng, size)
+    for scale in (4, 8):
+        width = size * scale
+        mem, model, link, r = setup(width, width)
+        put_texture(mem, texels)
+        r.depth(test=False, write=False)
+        r.texture(TEX_AT, size)
+        for filtered in (True, False, True):       # on, off again, on again
+            r.filter(filtered)
+            mem.log.clear()
+            quad(r, 0, 0, width, width, 0, 0, size, size)
+            assert len(mem.log) == width * width
+            for at, value in mem.log:
+                x, y = at % width, at // width
+                if not filtered:
+                    assert value == texels[y // scale][x // scale]
+                    continue
+                # The pixel's centre, in parts of a texel from the centre of
+                # texel (0, 0); there are `whole` parts to a texel.
+                whole = 2 * scale
+                cx, cy = (2 * x + 1) - scale, (2 * y + 1) - scale
+                x0, y0, fx, fy = cx // whole, cy // whole, cx % whole, cy % whole
+                corners = [parts(texels[(y0 + dy) % size][(x0 + dx) % size]) for dy in (0, 1) for dx in (0, 1)]
+                weights = [(whole - fx) * (whole - fy), fx * (whole - fy), (whole - fx) * fy, fx * fy]
+                mix = [(sum(w * corner[part] for w, corner in zip(weights, corners)) + whole * whole // 2)
+                       // (whole * whole) for part in range(3)]
+                assert value == stored(*mix), f"scale {scale}, pixel {x}, {y}"
+
+
+def smooth_texture(size):
+    """A texture without sharp steps, also across its sides."""
+    wave = lambda at, phase: 0.5 + 0.45 * math.sin(2 * math.pi * (at / size + phase))  # noqa: E731
+    return [[stored(int(255 * wave(x, 0)), int(255 * wave(y, 0.25)), int(255 * wave(x + y, 0.5)))
+             for x in range(size)] for y in range(size)]
+
+
+def test_texture_follows_the_plane():
+    """Any triangle, any u and v at its corners. Without filtering, a pixel
+    whose exact u, v are not close to a texel's border has that texel. With
+    filtering on a smooth texture, it is close to the exact mix."""
+    rng = random.Random(4)
+    width, height, size = 40, 30, 32
+    texels = smooth_texture(size)
+    checked = 0
+    for n in range(200):
+        filtered = bool(n % 2)
+        mem, model, link, r = setup(width, height)
+        put_texture(mem, texels)
+        r.depth(test=False, write=False)
+        r.texture(TEX_AT, size, filter=filtered)
+        tri = random_triangle(rng, width, height)
+        uvs = [(rng.randint(-80, 80), rng.randint(-80, 80)) for _ in range(3)]
+        r.triangle(*tri, uvs=uvs)
+        a, b, c = (sub(v) for v in tri)
+        for at, value in mem.log:
+            u, v = (plane_at(a, b, c, [uv[k] for uv in uvs], at % width, at // width) for k in (0, 1))
+            if not filtered:
+                if min(u % 1, -u % 1, v % 1, -v % 1) > Fraction(1, 8):
+                    assert value == texels[math.floor(v) % size][math.floor(u) % size], f"triangle {n} {tri} {uvs}"
+                    checked += 1
+                continue
+            u, v = u - Fraction(1, 2), v - Fraction(1, 2)
+            x0, y0, fx, fy = math.floor(u), math.floor(v), u % 1, v % 1
+            corners = [parts(texels[(y0 + dy) % size][(x0 + dx) % size]) for dy in (0, 1) for dx in (0, 1)]
+            weights = [(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy]
+            for part, shift in enumerate((3, 2, 3)):
+                exact = sum(w * corner[part] for w, corner in zip(weights, corners))
+                spread = max(corner[part] for corner in corners) - min(corner[part] for corner in corners)
+                got = [value >> 11, (value >> 5) & 0x3F, value & 0x1F][part]
+                # A fraction cut to sixteenths, and u, v a little off: a fifth of the way at most.
+                low, high = exact - spread / 5 - 1, exact + spread / 5 + 1
+                assert math.floor(low) >> shift <= got <= math.floor(high) >> shift, f"triangle {n} {tri} {uvs}"
+            checked += 1
+    assert checked > 20000
+
+
+def test_texture_times_colour():
+    """The texture is multiplied by the triangle's colour, part by part:
+    255 leaves it as it is, 0 makes it black, 127 halves it."""
+    rng = random.Random(5)
+    size = 8
+    texels = random_texture(rng, size)
+    for level in (255, 0, 127, 128, 1, 200):
+        for shaded in (False, True):
+            mem, model, link, r = setup(size, size)
+            put_texture(mem, texels)
+            r.depth(test=False, write=False)
+            r.texture(TEX_AT, size)
+            colour = (level, 255 - level, level)
+            if shaded:
+                quad(r, 0, 0, size, size, 0, 0, size, size, colors=[colour] * 3)
+            elif level in (255, 0):     # the colours that 16 bits can say exactly
+                quad(r, 0, 0, size, size, 0, 0, size, size, color=stored(*colour))
+            else:
+                continue
+            for at, value in mem.log:
+                texel = parts(texels[at // size][at % size])
+                assert value == stored(*((t * (c + 1)) >> 8 for t, c in zip(texel, colour)))
+    # Light that changes across the triangle: darker towards the black corner.
+    mem, model, link, r = setup(size, size)
+    put_texture(mem, [[0xFFFF] * size] * size)
+    r.depth(test=False, write=False)
+    r.texture(TEX_AT, size)
+    r.triangle((0, 0, 0), (size, 0, 0), (0, size, 0), uvs=[(0, 0), (size, 0), (0, size)],
+               colors=[(0, 0, 0), (255, 255, 255), (255, 255, 255)])
+    assert mem[0] < mem[size - 2] and len({value for _at, value in mem.log}) >= 6
+
+
+def test_texture_loading():
+    """A texture stays as it was loaded when the memory it came from changes;
+    loading another replaces it; one drawn by the rasteriser itself works
+    like any other; and a size above the largest is taken as the largest."""
+    rng = random.Random(6)
+    mem, model, link, r = setup(8, 8, tex_bits=5)
+    r.depth(test=False, write=False)
+    first, second = random_texture(rng, 8), random_texture(rng, 4)
+    put_texture(mem, first)
+    r.texture(TEX_AT, 8)
+    put_texture(mem, [[0] * 8] * 8)                       # the memory changes, the texture does not
+    quad(r, 0, 0, 8, 8, 0, 0, 8, 8)
+    assert [mem[at] for at in range(64)] == sum(first, [])
+
+    put_texture(mem, second, TEX_AT + 500)
+    r.texture(TEX_AT + 500, 4)
+    quad(r, 0, 0, 8, 8, 0, 0, 8, 8)
+    assert [mem[at] for at in range(64)] == [second[y % 4][x % 4] for y in range(8) for x in range(8)]
+
+    # A picture drawn at address 1000, used as a texture.
+    r.target(1000, 4, 4)
+    r.triangle((0, 0, 0), (4, 0, 0), (0, 4, 0), color=0x1234)
+    r.triangle((4, 0, 0), (4, 4, 0), (0, 4, 0), color=0x4321)
+    r.target(0, 8, 8)
+    r.texture(1000, 4)
+    quad(r, 0, 0, 8, 8, 0, 0, 4, 4)
+    assert [mem[at] for at in range(64)] == [0x1234 if x // 2 + y // 2 < 3 else 0x4321 for y in range(8) for x in range(8)]
+
+    # This model's largest texture is 32 x 32: a load of 64 x 64 takes 32 x 32 words.
+    put_texture(mem, random_texture(rng, 64))
+    r.texture(TEX_AT, 64)
+    assert link.read(raster.RAST_TEX_LOAD) == 5
+    assert [model.tex[v << 5 | u] for v in range(32) for u in range(32)] == [mem[TEX_AT + at] for at in range(1024)]
+    link.write(raster.RAST_TEX_LOAD, 15)
+    assert link.read(raster.RAST_TEX_LOAD) == 5
 
 
 def test_large_triangles_on_a_large_surface():

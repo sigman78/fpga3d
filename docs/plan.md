@@ -188,3 +188,24 @@ Phase 6:
    memory's 5, 6 and 5. A triangle is 55 bytes in one colour and 91 shaded (two trapezoids with
    depth only were 86). Same speed, 1.1 clocks per pixel; all eight seeds meet 83.3 MHz (88 to
    105 MHz). On the board the demo's solids are lit by a lamp, the light worked out per corner.
+2. Done: textures. u and v are two more values stepped across the triangle. Textures are
+   pictures anywhere in the SDRAM; the one in use is copied on command into a texture store of
+   64 block RAMs (`rtl/rast/rast_texload.sv`, `rast_tex.sv`), up to 256x256, repeating. Nearest
+   texel or bilinear filter (the store is four memories by even/odd u and v, so the four
+   texels of a mix come out in one clock), and the result times the triangle's colour. The
+   pixel pipeline is 12 stages now, still one pixel a clock. A parameter word now waits in a
+   register before it goes into the list (the write's enable was the slowest path). 7 of 8
+   seeds meet 83.3 MHz (88 to 92 MHz; the eighth misses by 0.3 MHz on a path in the 2D
+   accelerator, with 68% of the block RAM in use). On the board: textured, lit, filtered solids
+   at 60 frames a second; a shaded textured triangle is 115 bytes.
+
+Not built, and where the line is for now:
+- **Perspective-correct textures.** u and v are stepped evenly on the screen, which bends a
+  texture on a surface seen at an angle. Correct is to step u/w, v/w and 1/w and divide per
+  pixel. Sketch: a pipelined divider of about 16 stages in front of the texture stages (a few
+  thousand flip-flops, which the chip has); without perspective the divisor is 1, so there is
+  one path. A good module for a proof (quotient x divisor + remainder = dividend).
+- **A texture cache that loads on demand.** The store holds one texture and is filled whole;
+  switching texture costs up to a millisecond. Phase 7's cache would hold tiles of several
+  textures and fetch what a triangle touches.
+- **A faster serial line.** The USB chip does 3 Mbaud; the FPGA is idle most of the frame.

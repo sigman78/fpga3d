@@ -7,8 +7,8 @@ register table is at the top of rtl/rast/rast_regs.sv.
 What the hardware draws
 -----------------------
 One thing: a triangle, described by a list of 16-bit parameter words written
-one after the other to the PARAM register; the last one starts the drawing:
-the one that makes the list 25 words long, or 43 with shading on.
+one after the other to the PARAM register; the last one starts the drawing.
+Which words there are depends on the mode: see "The parameter list" below.
 (The PC works the numbers out: sw/host/raster.py.)
 
 A triangle has one long edge, from its top corner to its bottom corner (the
@@ -34,8 +34,9 @@ with the major edge on the left the pixels are x_major .. x_minor - 1, and
 with the major edge on the right they are x_major - 1 down to x_minor.
 
 Besides its place, a pixel has values that change evenly across the
-triangle: its depth and, with shading on, red, green and blue. Each such
-value has three parameters, all 16.16 fixed point:
+triangle: its depth; with shading on, red, green and blue; with texture on,
+the texture coordinates u and v. Each such value has three parameters, all
+16.16 fixed point:
 
     start   the value at the first row's first pixel
     row     what is added from a row's first pixel to the next row's, when
@@ -54,11 +55,47 @@ the depth test and are never written to it. The upper half of the 16.16 depth
 is what is compared and stored.
 
 Its colour is the COLOR register's, or with shading on the red, green and
-blue worked out for it (8 bits each: bits 23..16 of the 16.16 values). That
-has 8 bits per part where the memory has 5, 6 and 5. Without dithering the
-lowest bits are cut off. With dithering a number that depends on where the
-pixel is (0 to 7, from a 4x4 pattern) is added first, so that an area of a
-colour between two of the memory's colours comes out as a mix of both.
+blue worked out for it (8 bits each: bits 23..16 of the 16.16 values). With
+texture on, each part is then multiplied by the texture's there (see below),
+where a colour's 255 stands for 1: white leaves the texture as it is.
+
+That has 8 bits per part where the memory has 5, 6 and 5. Without dithering
+the lowest bits are cut off. With dithering a number that depends on where
+the pixel is (0 to 7, from a 4x4 pattern) is added first, so that an area of
+a colour between two of the memory's colours comes out as a mix of both.
+
+The texture
+-----------
+A square picture of 1, 2, 4, ... up to 256 pixels ("texels") a side, kept in
+a store of its own. A write to TEX_LOAD with the size's logarithm (0 to 8)
+copies it from the memory, row after row from address TEX_BASE; in the memory
+a texel is a word like a pixel of the framebuffer.
+
+u and v are counted in texels, u to the right and v down, with texel (0, 0)
+covering 0..1 in both. They wrap around at the texture's size, so that the
+texture repeats in all directions.
+
+Without filtering a pixel gets the texel that its u, v lie in. With
+filtering it gets a mix of the four texels whose centres are around it, by
+how near it is to each: u and v less a half are split into a whole part (the
+upper left one of the four) and a fraction, of which 4 bits are used. The
+mix is exact for those 4 bits, rounded once at the end.
+
+The parameter list
+------------------
+    0        [0] direction
+    1        first row
+    2, 3     rows along the first short edge; rows along the second
+    4..8     the long edge: x in the first row, step, remainder e, n, d
+    9..13    the first short edge, the same
+    14..18   the second short edge, the same, in its own first row
+    19..24   depth: start, per row, per pixel (two words each, low half first)
+    25..42   red, green, blue, six words each: only with shading on
+    43..54   u, v, six words each: only with texture on
+The words that the mode leaves out are not sent: after word 24 comes word 43
+if shading is off and texture on. The list ends with the last word that the
+mode has (24, 42 or 54), or any word after that one. The PARAM register
+reads as the number of the word that comes next.
 """
 
 AW = 24
@@ -70,22 +107,25 @@ DEPTH_WORDS = 320 * 240
 FAR = 0xFFFF             # what a cleared depth buffer holds
 
 # Register offsets within the rasteriser's block. Keep in step with rtl/rast/rast_regs.sv.
-CTRL, DST_BASE, DST_SIZE, MODE, PARAM, COLOR = 0x00, 0x04, 0x08, 0x0C, 0x10, 0x14
+CTRL, DST_BASE, DST_SIZE, MODE, PARAM, COLOR, TEX_BASE, TEX_LOAD = 0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C
 
 CTRL_CLEAR_DEPTH = 1
 MODE_DEPTH_TEST = 1
 MODE_DEPTH_WRITE = 2
 MODE_SHADE = 4
 MODE_DITHER = 8
-MODE_MASK = 0xF
+MODE_TEXTURE = 16
+MODE_FILTER = 32
+MODE_MASK = 0x3F
+TEX_BITS = 8             # the largest texture is 256 x 256
 
 # The parameter words of a triangle, in the order they are written.
 P_FLAGS, P_Y, P_ROWS1, P_ROWS2 = 0, 1, 2, 3
 P_MAJOR, P_MINOR1, P_MINOR2 = 4, 9, 14      # five words each: x, step, e, n, d
 P_Z = 19                                    # six words each: start, row, px; low half first
 P_R, P_G, P_B = 25, 31, 37                  # only with shading on
-PARAMS_FLAT = 25
-PARAMS_SHADE = 43
+P_U, P_V = 43, 49                           # only with texture on
+PARAMS = 55                                 # places in the list
 FLAG_DIR = 1                                # the major edge is the right one: walk to the left
 
 BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
@@ -120,16 +160,26 @@ def to565(r, g, b, x, y, dither):
     return (r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)
 
 
+def list_length(mode):
+    """How many parameter words a triangle has in this mode."""
+    return 25 + (18 if mode & MODE_SHADE else 0) + (12 if mode & MODE_TEXTURE else 0)
+
+
 class RasterModel:
-    def __init__(self, mem, depth_words=DEPTH_WORDS):
-        """`mem` is indexed by word address for writing."""
+    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS):
+        """`mem` is indexed by word address, for writing pixels and for
+        reading textures (a word that is not there reads as 0)."""
         self.mem = mem
         self.depth = [0] * depth_words   # as a block RAM is after configuration
+        self.tex_bits = tex_bits
+        self.tex = [0] * (1 << 2 * tex_bits)   # texel u, v is at v << tex_bits | u
+        self.tex_base = 0
+        self.tex_n = 0                   # the texture is 1 << tex_n texels a side
         self.dst_base = 0
         self.dst_w, self.dst_h = 320, 240
         self.mode = MODE_DEPTH_TEST | MODE_DEPTH_WRITE
         self.color = 0
-        self.params = [0] * PARAMS_SHADE
+        self.params = [0] * PARAMS
         self.count = 0                   # parameter words received
 
     # ---- registers ---------------------------------------------------------
@@ -148,13 +198,30 @@ class RasterModel:
             self.mode = value & MODE_MASK
         elif addr == COLOR:
             self.color = value & M16
+        elif addr == TEX_BASE:
+            self.tex_base = value & MASK
+        elif addr == TEX_LOAD:
+            self.tex_n = min(value & 0xF, self.tex_bits)
+            for at in range(1 << 2 * self.tex_n):
+                u, v = at & ((1 << self.tex_n) - 1), at >> self.tex_n
+                self.tex[v << self.tex_bits | u] = self._mem_read((self.tex_base + at) & MASK)
         elif addr == PARAM:
             self.params[self.count] = value & M16
-            self.count += 1
-            # (>= and not ==: shading may have been turned off within a list.)
-            if self.count >= (PARAMS_SHADE if self.mode & MODE_SHADE else PARAMS_FLAT):
+            shade, texture = self.mode & MODE_SHADE, self.mode & MODE_TEXTURE
+            # (>= and not ==: the mode may have been changed within a list.)
+            if self.count >= (P_V + 5 if texture else P_B + 5 if shade else P_Z + 5):
                 self.count = 0
                 self._triangle()
+            elif self.count == P_Z + 5 and not shade:
+                self.count = P_U
+            else:
+                self.count += 1
+
+    def _mem_read(self, addr):
+        try:
+            return self.mem[addr]
+        except (KeyError, IndexError):
+            return 0
 
     def read(self, addr):
         return {
@@ -164,6 +231,8 @@ class RasterModel:
             MODE: self.mode,
             PARAM: self.count,
             COLOR: self.color,
+            TEX_BASE: self.tex_base,
+            TEX_LOAD: self.tex_n,
         }.get(addr, 0)
 
     # ---- drawing -----------------------------------------------------------
@@ -176,9 +245,11 @@ class RasterModel:
         x_minor, e_minor = p[P_MINOR1], p[P_MINOR1 + 2]
         minor = P_MINOR1
 
-        # The values that change across the triangle: depth, and with shading
-        # red, green, blue. (Without it those three are not looked at.)
-        places = [P_Z] + ([P_R, P_G, P_B] if shade else [])
+        # The values that change across the triangle: depth; with shading
+        # red, green, blue; with texture u, v. (Those that the mode leaves
+        # out are not looked at.)
+        texture = bool(self.mode & MODE_TEXTURE)
+        places = [P_Z] + ([P_R, P_G, P_B] if shade else []) + ([P_U, P_V] if texture else [])
         value = [p[at] | p[at + 1] << 16 for at in places]          # at the row's first pixel
         per_row = [p[at + 2] | p[at + 3] << 16 for at in places]
         per_px = [p[at + 4] | p[at + 5] << 16 for at in places]
@@ -197,14 +268,14 @@ class RasterModel:
                 for k in range(count):
                     x = first - k if left else first + k
                     if 0 <= x < self.dst_w:        # the others only move the values along
-                        self._pixel(x, row, here, shade)
+                        self._pixel(x, row, here, shade, texture)
                     here = [(v - s if left else v + s) & M32 for v, s in zip(here, per_px)]
             y = (y + 1) & M16
             x_major, e_major, extra = edge_step(x_major, e_major, p[P_MAJOR + 1], p[P_MAJOR + 3], p[P_MAJOR + 4])
             x_minor, e_minor, _ = edge_step(x_minor, e_minor, p[minor + 1], p[minor + 3], p[minor + 4])
             value = [(v + r + (s if extra else 0)) & M32 for v, r, s in zip(value, per_row, per_px)]
 
-    def _pixel(self, x, row, here, shade):
+    def _pixel(self, x, row, here, shade, texture):
         at = row * self.dst_w + x
         depth = here[0] >> 16
         known = at < len(self.depth)
@@ -212,5 +283,27 @@ class RasterModel:
             return
         if self.mode & MODE_DEPTH_WRITE and known:
             self.depth[at] = depth
-        r, g, b = [(v >> 16) & 0xFF for v in here[1:4]] if shade else expand565(self.color)
-        self.mem[(self.dst_base + at) & MASK] = to565(r, g, b, x, row, bool(self.mode & MODE_DITHER))
+        parts = [(v >> 16) & 0xFF for v in here[1:4]] if shade else expand565(self.color)
+        if texture:
+            texel = self.texel(here[-2], here[-1])
+            parts = [(t * (c + 1)) >> 8 for t, c in zip(texel, parts)]
+        self.mem[(self.dst_base + at) & MASK] = to565(*parts, x, row, bool(self.mode & MODE_DITHER))
+
+    def texel(self, u, v):
+        """The texture's red, green and blue (8 bits each) at u, v, which are
+        16.16 fixed point and count in texels."""
+        mask = (1 << self.tex_n) - 1
+        fu = fv = 0
+        if self.mode & MODE_FILTER:
+            u, v = u - 0x8000, v - 0x8000          # from the texels' corners to their centres
+            fu, fv = (u >> 12) & 15, (v >> 12) & 15
+        u0, v0 = (u >> 16) & mask, (v >> 16) & mask
+        u1, v1 = (u0 + 1) & mask, (v0 + 1) & mask
+        t00, t01, t10, t11 = (expand565(self.tex[y << self.tex_bits | x])
+                              for y, x in ((v0, u0), (v0, u1), (v1, u0), (v1, u1)))
+        out = []
+        for part in range(3):
+            upper = t00[part] * 16 + (t01[part] - t00[part]) * fu     # sixteenths
+            lower = t10[part] * 16 + (t11[part] - t10[part]) * fu
+            out.append((upper * 16 + (lower - upper) * fv + 128) >> 8)
+        return out

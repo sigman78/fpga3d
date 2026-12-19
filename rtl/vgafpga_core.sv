@@ -214,7 +214,7 @@ module vgafpga_core #(
     logic [23:0] blit_req_addr;
     logic [15:0] blit_req_wdata;
 
-    logic        rast_req_valid, rast_req_ready;
+    logic        rast_req_valid, rast_req_ready, rast_req_write;
     logic [23:0] rast_req_addr;
     logic [15:0] rast_req_wdata;
 
@@ -232,7 +232,7 @@ module vgafpga_core #(
     logic [15:0] req_wdata, rsp_rdata, user_rdata;
 
     /* verilator lint_off UNUSEDSIGNAL */
-    logic [4:0]  arb_ready, arb_rsp_valid;   // the rasteriser only writes: no answers for it
+    logic [4:0]  arb_ready, arb_rsp_valid;
     /* verilator lint_on UNUSEDSIGNAL */
     assign fb_req_ready   = arb_ready[0];
     assign bist_req_ready = arb_ready[1];
@@ -263,7 +263,7 @@ module vgafpga_core #(
         .rst         (rst),
         .req_valid   ({rast_req_valid, blit_req_valid, pc_req_valid && !bist_busy, bist_req_valid, fb_req_valid}),
         .req_ready   (arb_ready),
-        .req_write   ({1'b1, blit_req_write, pc_req_write, bist_req_write, 1'b0}),
+        .req_write   ({rast_req_write, blit_req_write, pc_req_write, bist_req_write, 1'b0}),
         .req_addr    ({rast_req_addr, blit_req_addr, pc_req_addr, bist_req_addr, fb_req_addr}),
         .req_wdata   ({rast_req_wdata, blit_req_wdata, pc_req_wdata, bist_req_wdata, 16'h0000}),
         .rsp_valid   (arb_rsp_valid),
@@ -363,8 +363,11 @@ module vgafpga_core #(
         .busy     (rast_busy),
         .req_valid(rast_req_valid),
         .req_ready(rast_req_ready),
+        .req_write(rast_req_write),
         .req_addr (rast_req_addr),
-        .req_wdata(rast_req_wdata)
+        .req_wdata(rast_req_wdata),
+        .rsp_valid(arb_rsp_valid[4]),
+        .rsp_rdata(user_rdata)
     );
 
     sdram_ctrl #(

@@ -130,12 +130,14 @@ A 320x240 clear takes about 0.9 ms, a copy of that size about 1.9 ms.
 
 `rtl/rast/rasteriser.sv` draws triangles with a depth buffer: of all the triangles that cover a
 pixel, the nearest one shows, whatever order they were drawn in. A triangle has one colour, or a
-colour at each corner with the colours in between filled in (smooth, or Gouraud, shading).
+colour at each corner with the colours in between filled in (smooth, or Gouraud, shading), and
+it can show a texture, a picture stretched over it, lit by that colour.
 
 The work is split between the PC and the FPGA where the arithmetic changes character:
 
 - **The PC** (`sw/host/raster.py`) does what needs division, once per triangle, and sends the
-  result as a list of 16-bit numbers: 25 for a triangle of one colour, 43 with shading.
+  result as a list of 16-bit numbers: 25 for a triangle of one colour, 18 more with shading,
+  12 more with a texture.
 - **The FPGA** does what happens per row and per pixel, with additions only.
 
 **What a triangle is to the hardware.** One long edge, from the top corner to the bottom one,
@@ -143,8 +145,9 @@ and on its other side two short edges, one after the other. Row by row, the pixe
 long edge and the short edge of the moment are drawn, walking away from the long edge: to the
 right if it is the left edge, to the left if it is the right one. The parameter list has the
 first row, the number of rows along each short edge, the three edges, and then the values that
-change across the triangle (depth; with shading also red, green, blue), each as: the value at
-the first pixel, what is added per row, what is added per pixel.
+change across the triangle (depth; with shading also red, green, blue; with a texture also the
+place in it, u and v), each as: the value at the first pixel, what is added per row, what is
+added per pixel.
 
 Starting every row at the same edge is what makes one set of numbers do for the whole triangle:
 along one straight edge the value changes by the same amount every row. (An earlier version cut
@@ -174,19 +177,44 @@ what changes evenly across the screen, so the constant step is exact for perspec
 from a 4x4 pattern. An area whose colour lies between two of the memory's colours then comes
 out as a fine mix of the two, in the right proportion.
 
+**Texture.** A square picture of up to 256×256 texels, 16 bits each like the framebuffer's
+pixels. Textures live in the SDRAM, anywhere: the PC puts them there, or they are drawn there.
+The one in use is copied into a **texture store** in block RAM on command
+(`rtl/rast/rast_texload.sv`; a millisecond for the largest), because a pixel needs its texels
+within a few clocks, every clock, and the SDRAM has other customers. u and v count in texels
+and wrap around at the texture's size, so a texture repeats.
+
+Without **filtering** a pixel gets the texel it lies in, which shows as blocks when the texture
+is enlarged. With it, the pixel gets a mix of the four texels whose centres surround it,
+weighted by how near each is (bilinear filtering; 4 bits of u's and v's fraction are used). All
+four are needed in the same clock, so the store is four memories, one for each combination of
+even and odd u and v: of any four neighbouring texels, each memory holds exactly one
+(`rtl/rast/rast_tex.sv`). The texture's colour is then multiplied by the triangle's, part by
+part, so a texture can be lit; white leaves it as it is.
+
+u and v are stepped evenly across the screen, like the colours. That is exact for a triangle
+facing the viewer and wrong for one seen at an angle, where equal steps on the screen are not
+equal steps on the surface (the texture seems to bend along the line where two triangles
+meet). Correcting it takes a division per pixel; that is not built yet.
+
 **Inside** (`rtl/rast/rast_engine.sv`). Per row, four clocks of preparation, in which the edges
-step on. Then one pixel per clock goes into a pipeline that never stops: ask the depth buffer
-(three clocks, in which the colour is brought to 16 bits), compare, and if the pixel is nearer,
-write the new depth and put the pixel's memory address and colour into a small FIFO, from which
-the memory writes go out as fast as the SDRAM takes them. Because the pipeline cannot wait, the
-engine counts the pixels between the start of the pipeline and the exit of the FIFO, and stops
-walking while that count equals the FIFO's size. A pixel that fails the depth test costs one
-clock and no memory access.
+step on. Then one pixel per clock goes into a pipeline of twelve stages that never stops: split
+u and v into texel numbers and fractions, ask the texture store (four clocks), mix the four
+texels, multiply by the pixel's colour, add the dithering pattern, cut to 16 bits; meanwhile
+ask the depth buffer (three clocks), compare, and if the pixel is nearer, write the new depth
+and put the pixel's memory address and colour into a small FIFO, from which the memory writes
+go out as fast as the SDRAM takes them. Because the pipeline cannot wait, the engine counts the
+pixels between the start of the pipeline and the exit of the FIFO, and stops walking while that
+count equals the FIFO's size. A pixel that fails the depth test costs one clock and no memory
+access. A pixel without a texture goes the same way with the texture left out.
 
 As for the 2D accelerator, a Python model defines what is drawn (`sim/models/raster_model.py`),
 the tests compare every memory write of the hardware with it (`sim/cocotb/test_rasteriser.py`),
 and `python sw/host/raster.py check` does the same on the board with random triangles.
 
-Speed: about 1.1 clocks per pixel, shaded or not, so the FPGA could fill some 70 million pixels
-a second. What limits the demo is the serial line: a shaded triangle is 91 bytes, which at
-1 Mbaud allows about a thousand triangles a second, or 18 per frame at 60 frames a second.
+Speed: about 1.1 clocks per pixel, whatever the pixel has (shading, texture, filtering), so the
+FPGA could fill some 70 million pixels a second. What limits the demo is the serial line: a
+shaded, textured triangle is 115 bytes, which at 1 Mbaud allows about 870 triangles a second,
+or 14 per frame at 60 frames a second.
+
+Block RAM: 75 for the depth buffer and 64 for the texture store, of the chip's 208.

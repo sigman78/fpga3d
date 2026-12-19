@@ -14,7 +14,7 @@ flowchart TB
     dec <-->|0x02| bist["mem_bist<br/>fills and checks<br/>all 16M words"]
     dec <-->|0x03| fbregs["fb_regs<br/>on/off, address<br/>of the picture"]
     dec <-->|0x04| blit["blitter<br/>fill, outline, copy;<br/>reads a row, then writes it"]
-    dec <-->|0x05| rast["rasteriser<br/>trapezoids; writes the pixels<br/>that pass the depth test"]
+    dec <-->|0x05| rast["rasteriser<br/>triangles; writes the pixels<br/>that pass the depth test,<br/>reads textures"]
 
     fbregs --> fetch["fb_fetch<br/>320 reads per line<br/>for the display"]
     memregs ==> p2["pipe_reg<br/>registered in both directions"]
