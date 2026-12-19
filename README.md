@@ -1,0 +1,32 @@
+# vgafpga
+
+A Voodoo-class 3D rasteriser for the Radiona ULX3S (Lattice ECP5-85F), written in SystemVerilog
+with an open-source toolchain. Plan and status: [docs/plan.md](docs/plan.md),
+[docs/worklog.md](docs/worklog.md).
+
+## Quick start
+
+Host needs `curl`, `g++` and `make`. Everything else is downloaded into the repo.
+
+```bash
+make bootstrap   # pinned OSS CAD Suite + uv + Python env into .tools/ and .venv/ (~2.5 GB)
+make docs        # vendor PDFs into docs/vendor/
+make check       # lint, Verilator sim, cocotb tests, formal proofs
+make bit         # build/top_ulx3s.bit
+make prog        # load it into the board (volatile); `make flash` writes the SPI flash
+```
+
+`make help` lists all targets. To call the tools directly, `source scripts/env.sh`.
+Removing `.tools/`, `.venv/` and `build/` returns the checkout to a clean state.
+
+## Layout
+
+```text
+rtl/              board-independent SystemVerilog
+boards/ulx3s/     top-level wrapper and pin constraints for the ULX3S
+sim/verilator/    C++ testbenches
+sim/cocotb/       Python testbenches, run by pytest
+formal/           SymbiYosys jobs
+scripts/          bootstrap, docs fetch, worklog helper
+docs/             plan, worklog, board and vendor reference
+```

@@ -1,0 +1,21 @@
+# repo-local toolchain and Python env (recreate with `make bootstrap`)
+.tools/
+.venv/
+
+# build and simulation outputs
+build/
+sim_build/
+*.vcd
+*.fst
+*.fst.hier
+results.xml
+__pycache__/
+.pytest_cache/
+
+# vendor PDFs are fetched by scripts/fetch_docs.sh, not redistributed
+docs/vendor/*.pdf
+
+# editor / local
+.envrc.local
+.vscode/
+*.swp

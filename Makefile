@@ -1,0 +1,87 @@
+# Top-level build. Every tool comes from .tools/ and .venv/ (`make bootstrap`).
+SHELL := bash
+.DEFAULT_GOAL := help
+
+ROOT  := $(CURDIR)
+TOOLS := $(ROOT)/.tools
+
+# .venv/bin goes first: oss-cad-suite ships its own python3, which would
+# otherwise shadow the venv and break cocotb. Keep in sync with scripts/env.sh.
+export PATH := $(ROOT)/.venv/bin:$(TOOLS)/bin:$(TOOLS)/oss-cad-suite/bin:$(PATH)
+export UV_CACHE_DIR := $(TOOLS)/cache/uv
+export UV_PYTHON_INSTALL_DIR := $(TOOLS)/python
+export UV_PYTHON_PREFERENCE := only-managed
+
+BUILD     := build
+TOP       := top_ulx3s
+LPF       := boards/ulx3s/ulx3s_v20.lpf
+BOARD_RTL := boards/ulx3s/$(TOP).sv
+RTL       := $(shell find rtl -name '*.sv' | sort)
+
+# ULX3S 85F: LFE5U-85F-6BG381C
+NEXTPNR_DEVICE := --85k --package CABGA381 --speed 6
+
+.PHONY: help bootstrap docs lint synth pnr bit prog flash sim test formal check clean
+
+help:
+	@echo "setup:   bootstrap  docs"
+	@echo "checks:  lint  sim  test  formal  check (= all four)"
+	@echo "build:   synth  pnr  bit"
+	@echo "board:   prog (load into SRAM, lost at power-off)  flash (write SPI flash)"
+	@echo "other:   clean"
+
+bootstrap:
+	./scripts/bootstrap.sh
+
+docs:
+	./scripts/fetch_docs.sh
+
+# --- host-side checks ---------------------------------------------------------
+
+lint:
+	verilator --lint-only -Wall --top-module $(TOP) $(BOARD_RTL) $(RTL)
+
+sim:
+	@mkdir -p $(BUILD)/sim/blinky
+	verilator --cc --exe --build -j 0 -Wall --trace-fst -GWIDTH=12 \
+	    --top-module blinky -Mdir $(BUILD)/sim/blinky -o tb_blinky \
+	    rtl/blinky.sv sim/verilator/tb_blinky.cpp
+	$(BUILD)/sim/blinky/tb_blinky
+
+test:
+	pytest
+
+formal:
+	@mkdir -p $(BUILD)/formal
+	sby -f --prefix $(BUILD)/formal/blinky formal/blinky.sby
+
+check: lint sim test formal
+
+# --- bitstream ----------------------------------------------------------------
+
+synth: $(BUILD)/$(TOP).json
+pnr:   $(BUILD)/$(TOP).config
+bit:   $(BUILD)/$(TOP).bit
+
+$(BUILD)/$(TOP).json: $(BOARD_RTL) $(RTL)
+	@mkdir -p $(BUILD)
+	yosys -m slang -q -l $(BUILD)/yosys.log \
+	    -p "read_slang --top $(TOP) $^; synth_ecp5 -top $(TOP) -json $@"
+
+$(BUILD)/$(TOP).config: $(BUILD)/$(TOP).json $(LPF)
+	nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) \
+	    --textcfg $@ --report $(BUILD)/$(TOP).report.json -q -l $(BUILD)/nextpnr.log
+	@grep -E "TRELLIS_(FF|COMB|IO):|DP16KD:|MULT18X18D:|EHXPLLL:" $(BUILD)/nextpnr.log | tail -n 6
+	@grep -E "Max frequency" $(BUILD)/nextpnr.log | tail -n 4
+
+$(BUILD)/$(TOP).bit: $(BUILD)/$(TOP).config
+	ecppack --compress $< $@
+
+prog: $(BUILD)/$(TOP).bit
+	openFPGALoader -b ulx3s $<
+
+flash: $(BUILD)/$(TOP).bit
+	openFPGALoader -b ulx3s -f $<
+
+clean:
+	rm -rf $(BUILD)

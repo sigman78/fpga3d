@@ -1,0 +1,10 @@
+# Worklog
+
+Append-only, one line per completed step, newest last. Add entries with `scripts/log.sh "message"`.
+
+- 2026-12-18 21:50 — Initialised git repo (branch main), added docs/worklog.md and scripts/log.sh
+- 2026-12-18 21:51 — Wrote scripts/bootstrap.sh; installed pinned toolchain into .tools/ (OSS CAD Suite 2026-12-18: yosys 0.72, nextpnr-ecp5 0.11.1, verilator 5.055, sby 0.71; uv 0.14.0) and .venv (CPython 3.12.16, cocotb 2.1.0)
+- 2026-12-18 21:53 — Added scripts/fetch_docs.sh; pulled ULX3S board docs (manual, schematics v3.0.8/v3.1.7, BOM, pinout, LPF) and vendor PDFs (ECP5 datasheet + 7 tech notes, DVI 1.0, SDRAM, flash)
+- 2026-12-18 21:56 — Added blinky boilerplate (rtl/blinky.sv, boards/ulx3s/top_ulx3s.sv), Makefile, Verilator + cocotb + SymbiYosys smoke tests; lint/sim/test/formal pass and detect injected bugs
+- 2026-12-18 21:58 — Built first bitstream build/top_ulx3s.bit (30 FF, Fmax 284 MHz vs 25 MHz target); not yet loaded on the board (no ULX3S attached, udev rule pending)
+- 2026-12-18 21:58 — Wrote docs/plan.md (scope, roadmap, changes from handoff.md, immediate steps), docs/README.md (doc index, board quick facts), README.md; initial commit

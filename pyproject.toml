@@ -1,0 +1,23 @@
+[project]
+name = "vgafpga"
+version = "0.1.0"
+description = "Voodoo-class 3D rasterizer gateware for the ULX3S (ECP5-85F): tests, golden model, host tools"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.0",
+    "pillow>=10.0",
+    "pyserial>=3.5",
+]
+
+[dependency-groups]
+dev = [
+    "cocotb>=2.0",
+    "pytest>=8.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["sim/cocotb"]
+addopts = "-ra"

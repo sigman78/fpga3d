@@ -1,0 +1,25 @@
+# SymbiYosys job for rtl/blinky.sv. Run from the repo root: `make formal`.
+#   bmc   - no assertion fails within `depth` cycles of reset
+#   prove - k-induction: assertions hold for all time
+#   cover - every cover() statement is reachable (trace written as .vcd)
+
+[tasks]
+bmc
+prove
+cover
+
+[options]
+bmc:   mode bmc
+prove: mode prove
+cover: mode cover
+depth 20
+
+[engines]
+smtbmc yices
+
+[script]
+read_slang --top blinky -D FORMAL -G WIDTH=10 blinky.sv
+prep -top blinky
+
+[files]
+rtl/blinky.sv
