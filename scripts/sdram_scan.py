@@ -11,8 +11,12 @@ widest run of passes, so that changes in temperature, voltage or between
 boards have room on both sides.
 
     source scripts/env.sh
-    python scripts/sdram_scan.py                       # 45 degree steps, delays 5 and 6
-    python scripts/sdram_scan.py --phases 90:270:18 --delays 6
+    python scripts/sdram_scan.py                       # 30 degree steps, delays 5 and 6
+    python scripts/sdram_scan.py --phases 90:270:15 --delays 6
+    python scripts/sdram_scan.py --sys-div 5 --phases 0:324:36   # at 100 MHz
+
+The phase moves in steps of 0.25 ns, so in degrees it must be a multiple of
+7.5 at 83.3 MHz (--sys-div 6, the default) and of 9 at 100 MHz.
 
 Each bitstream is kept in build/scan/, so a repeated scan only reloads and
 tests. The board ends up holding the last combination tried: run `make prog`
@@ -40,8 +44,11 @@ def phase_list(text):
     return [int(x) for x in text.split(",")]
 
 
+SYS_DIV = 6  # set from --sys-div
+
+
 def build_dir(phase, delay):
-    return f"build/scan/p{phase:03d}_d{delay}"
+    return f"build/scan/div{SYS_DIV}_p{phase:03d}_d{delay}"
 
 
 def build(combination):
@@ -49,7 +56,7 @@ def build(combination):
     phase, delay = combination
     result = subprocess.run(
         ["make", "-s", "bit", f"BUILD={build_dir(phase, delay)}",
-         f"SDRAM_PHASE_DEG={phase}", f"SDRAM_READ_DELAY={delay}"],
+         f"SYS_DIV={SYS_DIV}", f"SDRAM_PHASE_DEG={phase}", f"SDRAM_READ_DELAY={delay}"],
         cwd=ROOT, capture_output=True, text=True)
     if result.returncode == 0:
         return None
@@ -85,8 +92,9 @@ def measure(args, phase, delay):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--phases", type=phase_list, default=phase_list("0:315:45"),
-                        help="first:last:step or a comma list, in degrees (multiples of 9)")
+    parser.add_argument("--phases", type=phase_list, default=phase_list("0:330:30"),
+                        help="first:last:step or a comma list, in degrees")
+    parser.add_argument("--sys-div", type=int, default=6, help="system clock = 500 MHz / this")
     parser.add_argument("--delays", type=phase_list, default=[5, 6])
     parser.add_argument("--words", type=int, default=MEM_WORDS)
     parser.add_argument("--passes", type=int, default=1)
@@ -94,6 +102,9 @@ def main():
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2),
                         help="bitstreams to build at a time")
     args = parser.parse_args()
+    global SYS_DIV
+    SYS_DIV = args.sys_div
+    period_ns = 2 * SYS_DIV
 
     combinations = [(phase, delay) for delay in args.delays for phase in args.phases]
     print(f"building {len(combinations)} bitstreams, {args.jobs} at a time ...", flush=True)
@@ -103,7 +114,7 @@ def main():
     results = {}
     for phase, delay in combinations:
         results[phase, delay] = not_built[phase, delay] or measure(args, phase, delay)
-        print(f"phase {phase:3d} deg ({phase / 36:5.2f} ns)  read delay {delay}:  {results[phase, delay]}",
+        print(f"phase {phase:3d} deg ({phase * period_ns / 360:5.2f} ns)  read delay {delay}:  {results[phase, delay]}",
               flush=True)
 
     print("\nwords read back wrong, by clock phase (degrees) and read delay (clocks):")

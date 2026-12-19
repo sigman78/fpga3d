@@ -2,8 +2,9 @@
 // system itself is rtl/vgafpga_core.sv.
 // Port names must match boards/ulx3s/ulx3s_v20.lpf.
 module top_ulx3s #(
-    parameter int unsigned UART_BAUD        = 1_000_000,  // 100 clocks per bit
-    parameter int unsigned SDRAM_PHASE_DEG  = 234,        // delay of the SDRAM clock pin, see sdram_pads.sv
+    parameter int unsigned SYS_DIV          = 6,          // system clock = 500 MHz / SYS_DIV, see pll_sys.sv
+    parameter int unsigned UART_BAUD        = 1_000_000,  // 83 clocks per bit
+    parameter int unsigned SDRAM_PHASE_DEG  = 255,        // delay of the SDRAM clock pin, see sdram_pads.sv
     parameter int unsigned SDRAM_READ_DELAY = 6           // see sdram_pads.sv
 ) (
     input  logic       clk_25mhz,
@@ -28,13 +29,13 @@ module top_ulx3s #(
     assign wifi_gpio0 = 1'b1;
 
     // ---- clocks and reset ------------------------------------------------------
-    logic clk_sys;     // 100 MHz: host port, memory
+    logic clk_sys;     // 83.3 MHz: host port, memory
     logic clk_pix;     // 25 MHz pixel clock
     logic clk_shift;   // 125 MHz serialiser clock, 5x clk_pix
-    logic clk_sdram;   // 100 MHz, delayed: the SDRAM's clock pin
+    logic clk_sdram;   // the same, delayed: the SDRAM's clock pin
     logic pll_locked;
 
-    pll_sys #(.SDRAM_PHASE_DEG(SDRAM_PHASE_DEG)) u_pll (
+    pll_sys #(.SYS_DIV(SYS_DIV), .SDRAM_PHASE_DEG(SDRAM_PHASE_DEG)) u_pll (
         .clk_25mhz(clk_25mhz),
         .clk_sys  (clk_sys),
         .clk_shift(clk_shift),
@@ -83,7 +84,7 @@ module top_ulx3s #(
     logic [15:0] ctl_dq_out, ctl_dq_in;
 
     vgafpga_core #(
-        .CLK_HZ           (100_000_000),
+        .CLK_HZ           (500_000_000 / SYS_DIV),
         .UART_BAUD        (UART_BAUD),
         .SDRAM_CAS_LATENCY(2),
         .SDRAM_READ_DELAY (SDRAM_READ_DELAY)

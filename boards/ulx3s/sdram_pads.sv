@@ -1,34 +1,43 @@
 // ULX3S SDRAM pins: registers in the I/O cells, the clock output and the
 // bidirectional data pins.
 //
-// At 100 MHz a clock period is 10 ns and the wiring inside the FPGA between a
-// register and a pin can take several of them, differently for every pin. So
-// the last register before each output pin, and the first after each input
-// pin, sits in the I/O cell next to the pin itself, where that delay is small
-// and the same for all pins. (* syn_useioff *) asks the place-and-route tool
-// to put a register there. One more ordinary register stage in front gives the
-// tool freedom to bring the signals across the chip.
+// A clock period is 12 ns (83.3 MHz) and the wiring inside the FPGA between a
+// register and a pin can take a good part of it, differently for every pin.
+// So the last register before each output pin, and the first after each
+// input pin, sits in the I/O cell next to the pin itself, where that delay is
+// small and the same for all pins. (* syn_useioff *) asks the place-and-route
+// tool to put a register there. One more ordinary register stage in front
+// gives the tool freedom to bring the signals across the chip.
 //
 // Timing, with T = 0 the clock edge at which the I/O registers put a command
 // on the pins, and d the delay through an I/O buffer (about 2 ns):
 //   - The chip's clock is clk_sdram, later than ours by SDRAM_PHASE_DEG: at
-//     234 degrees it rises near T = 6.5 ns + d. Command and data pins changed
-//     at T = 0 + d: about 6.5 ns of setup against the 1.5 ns the chip needs,
+//     255 degrees it rises near T = 8.5 ns + d. Command and data pins changed
+//     at T = 0 + d: about 8.5 ns of setup against the 1.5 ns the chip needs,
 //     and they stay for 3.5 ns after, against 0.8 ns of hold.
 //   - With CAS latency 2 the chip puts read data out 5.4 ns after its clock
-//     edge at T = 16.5 ns + d and holds it until 2.7 ns after the edge at
-//     T = 26.5 ns + d. Seen at our input register, after the input buffer as
-//     well, that is roughly T = 26 .. 33 ns: the edge at T = 30 ns is the one
+//     edge at T = 20.5 ns + d and holds it until 2.7 ns after the edge at
+//     T = 32.5 ns + d. Seen at our input register, after the input buffer as
+//     well, that is roughly T = 30 .. 39 ns: the edge at T = 36 ns is the one
 //     that falls inside, three clocks after the command went out.
 //   So from a READ on the controller's outputs to valid data on dq_in:
-//   2 (output registers) + 3 + 1 (input register) = 6 clocks at 100 MHz.
+//   2 (output registers) + 3 + 1 (input register) = 6 clocks.
 //
-// Measured on the board with scripts/sdram_scan.py (IS42S16160G, 100 MHz, the
-// self-test over all 32 MB, which reads a word in every clock): with a read
-// delay of 6 the memory is error-free for clock phases from 126 to 342
-// degrees and fails at 108 and below and at 0 (360). The default phase, 234
-// degrees, is the middle of that range, with 3 ns to spare on either side. A
-// read delay of 5 works from 36 to 90 degrees only; a read delay of 7 never.
+// Measured on the board with scripts/sdram_scan.py (IS42S16160G, the
+// self-test over all 32 MB, which reads a word in every clock), in steps of
+// 30 degrees (1 ns):
+//
+//   83.3 MHz   read delay 6: error-free from 180 to 330 degrees (6 to 11 ns);
+//              fails at 150 and below, where the read data is not there yet
+//              at our edge, and at 0 (360), where the chip's clock edge meets
+//              the pins changing. Default 255 degrees, the middle, with at
+//              least 2.5 ns to spare on either side.
+//              Read delay 5: 30 to 120 degrees only.
+//   100 MHz    (SYS_DIV 5, as the design ran before) read delay 6: 126 to 342
+//              degrees, middle 234. Read delay 5: 36 to 90 degrees; 7: never.
+//
+// The right phase depends on the clock period, so it has to be measured again
+// whenever SYS_DIV changes.
 //
 // An earlier scan, made when the controller read one word at a time, showed a
 // much wider range (from 54 degrees, and any phase at a read delay of 7).

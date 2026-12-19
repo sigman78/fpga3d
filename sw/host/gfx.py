@@ -51,7 +51,7 @@ FRAMES = 0x0010
 
 # Commands are sent without waiting for the one before. The FPGA holds what
 # arrives meanwhile in a 1024-byte FIFO, which takes the serial line 10 ms to
-# fill: a million clocks. After about this many clocks' worth of drawing with
+# fill: over 800,000 clocks. After about this many clocks' worth of drawing with
 # no reply in between, the library waits for the FPGA to catch up.
 SYNC_CLOCKS = 300_000
 

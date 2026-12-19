@@ -154,6 +154,11 @@ Phase 4:
    Timing is the thing to watch: 100 MHz is met on four of eight place-and-route seeds
    (95 to 106 MHz; `make bit SEED=n`). Getting there took a register stage on the register bus,
    three clocks for the clipping, and a register after the line buffer; the path that is left is
-   in the SDRAM controller, from the row comparison to its outputs. Either that comparison moves
-   a stage earlier, or the system clock comes down to 83 MHz (which needs the SDRAM clock phase
-   measured again).
+   in the SDRAM controller, from the row comparison to its outputs.
+2. Done: the system clock lowered from 100 to 83.3 MHz (`SYS_DIV` in the Makefile and
+   `boards/ulx3s/pll_sys.sv`; 5 gives 100 MHz back). The goal is relaxed on purpose, to be
+   tightened when something needs the speed. All eight seeds now meet timing, at 93 to 104 MHz.
+   The SDRAM clock phase was measured again: read delay 6 works from 180 to 330 degrees, the
+   default is 255. On the board: self-test 0.42 s a pass (80 M words/s), drawing check and demo
+   as before. To return to 100 MHz the controller's row comparison should move a stage earlier
+   first (`docs/hist/2026-12-19-2d-accelerator.md`, "An idea not built").

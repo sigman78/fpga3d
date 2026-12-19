@@ -13,7 +13,7 @@ flowchart TB
     subgraph fpga["ECP5-85F - boards/ulx3s/top_ulx3s.sv"]
         pll["pll_sys<br/>PLL"]
 
-        subgraph sys["clk_sys 100 MHz"]
+        subgraph sys["clk_sys 83.3 MHz"]
             host["host_uart<br/>serial bytes<br/>to register bus"]
             sysregs["sys_regs<br/>ID, LEDs, buttons,<br/>frame counter"]
             memregs["mem_regs<br/>word access<br/>for the PC"]
@@ -63,7 +63,7 @@ flowchart TB
     pads <-->|"command, address,<br/>16 data lines"| sdram
 
     osc --> pll
-    pll -.->|"clk_sdram<br/>100 MHz, delayed"| pads
+    pll -.->|"clk_sdram<br/>83.3 MHz, delayed"| pads
 
     timing --> pattern --> display --> enc --> ser --> gpdi
     gpdi -->|"GPDI: 3 data lanes<br/>+ clock, 250 Mbit/s"| monitor

@@ -4,7 +4,7 @@ How the gateware is put together today. The diagrams are Mermaid sources in `dia
 rendered to SVG with `make diagrams` (the renderer is optional: `scripts/bootstrap_diagrams.sh`).
 Update them in the same commit as a change to the structure they show.
 
-Colours mean the same in every diagram: blue is the 100 MHz system clock, green the 25 MHz pixel
+Colours mean the same in every diagram: blue is the 83 MHz system clock, green the 25 MHz pixel
 clock, amber the 125 MHz serialiser clock, teal is on both the system and the pixel clock, grey
 is board-specific code, white is outside the FPGA.
 
@@ -22,14 +22,17 @@ The picture is either the built-in test pattern or the framebuffer: 320x240 pixe
 (`rtl/video/fb_display.sv`) says which framebuffer line it will need next, two display lines
 ahead; the system side (`rtl/video/fb_fetch.sv`) reads that line from the SDRAM into one half of
 a two-line buffer while the display shows the other half. 320 reads take about 350 system
-clocks of the 6400 there are in two display lines, so a line is never late unless the memory is
+clocks of the 5300 there are in two display lines, so a line is never late unless the memory is
 kept from the display; if one ever is, `FB_STATUS` says so.
 
 ## Clocks, resets and crossings
 
 ![Clocks and resets](diagrams/clocks.svg)
 
-One PLL makes every clock from the board's 25 MHz oscillator. `clk_sdram` goes to the SDRAM's
+One PLL makes every clock from the board's 25 MHz oscillator. The system clock is 83.3 MHz
+(500 MHz / 6). It was 100 MHz until the 2D accelerator made that a tight fit for place and
+route; `SYS_DIV=5` in the Makefile brings 100 MHz back, together with a new measurement of the
+SDRAM clock phase (`docs/hist/` has the story). `clk_sdram` goes to the SDRAM's
 clock pin and nowhere else; its delay against `clk_sys` sets when the chip samples its inputs and
 when its read data comes back (`boards/ulx3s/sdram_pads.sv`, measured by `scripts/sdram_scan.py`).
 
@@ -64,12 +67,13 @@ reads back what a command drew without asking whether it has finished.
 The controller (`rtl/mem/sdram_ctrl.sv`) takes one request per word and leaves the row it used
 open. A request for the same row (512 words) goes straight onto the pins, so a run of nearby
 addresses moves a word per clock, reads and writes mixed; a request for another row costs
-8 clocks while one row is closed and the other opened. The arbiter suits this: a user that
+several clocks while one row is closed and the other opened. The arbiter suits this: a user that
 keeps asking keeps the controller until a lower port asks. The in-FPGA self-test now passes
-over all 32 MB in 0.36 s, 94 million words a second.
+over all 32 MB in 0.42 s, 80 million words a second.
 
 The three `pipe_reg` stages add nothing to what the design does. They are there so that the
-logic between two flip-flops fits in a 10 ns clock: the first after the FIFO's block RAM, whose
+logic between two flip-flops fits in a 10 ns clock (the design's own target; the board now
+gives it 12): the first after the FIFO's block RAM, whose
 output arrives late; the second after the PC's memory requests, which come out of the bus
 address decode late; the third in front of the controller, whose "ready" depends on which row
 the request is for. Each has two words of storage, so it still passes a word per clock although
@@ -118,4 +122,4 @@ Inside (`rtl/blit/blit_engine.sv`):
   for the same reason. Reads are not waited for one by one: all of a row's requests may be out
   before the first answer is back.
 
-A 320x240 clear takes 0.8 ms, a copy of that size 1.6 ms.
+A 320x240 clear takes about 0.9 ms, a copy of that size about 1.9 ms.

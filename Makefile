@@ -26,12 +26,15 @@ NEXTPNR_DEVICE := --85k --package CABGA381 --speed 6
 
 # Baud rate of the USB serial link. To try another: make -B bit UART_BAUD=115200
 UART_BAUD ?= 1000000
+# System clock: 500 MHz / SYS_DIV. 6 is 83.3 MHz, 5 is 100 MHz (boards/ulx3s/pll_sys.sv).
+# The SDRAM pin timing below belongs to this choice and has to be measured again for another.
+SYS_DIV ?= 6
 # SDRAM pin timing, see boards/ulx3s/sdram_pads.sv and scripts/sdram_scan.py.
-SDRAM_PHASE_DEG  ?= 234
+SDRAM_PHASE_DEG  ?= 255
 SDRAM_READ_DELAY ?= 6
 # Place and route starts from a random arrangement, and the clock frequency it
 # reaches varies by several percent with the seed of that randomness. If a
-# build misses 100 MHz by a little, another seed may well meet it:
+# build misses the clock frequency by a little, another seed may well meet it:
 #   make bit SEED=7
 SEED ?= 5
 
@@ -132,7 +135,7 @@ bit:   $(BUILD)/$(TOP).bit
 $(BUILD)/$(TOP).json: $(BOARD_RTL) $(RTL)
 	@mkdir -p $(BUILD)
 	yosys -m slang -q -l $(BUILD)/yosys.log \
-	    -p "read_slang --top $(TOP) -G UART_BAUD=$(UART_BAUD) -G SDRAM_PHASE_DEG=$(SDRAM_PHASE_DEG) -G SDRAM_READ_DELAY=$(SDRAM_READ_DELAY) $^ $(ECP5_CELLS); \
+	    -p "read_slang --top $(TOP) -G SYS_DIV=$(SYS_DIV) -G UART_BAUD=$(UART_BAUD) -G SDRAM_PHASE_DEG=$(SDRAM_PHASE_DEG) -G SDRAM_READ_DELAY=$(SDRAM_READ_DELAY) $^ $(ECP5_CELLS); \
 	        synth_ecp5 -top $(TOP) -json $@"
 
 $(BUILD)/$(TOP).config: $(BUILD)/$(TOP).json $(LPF)

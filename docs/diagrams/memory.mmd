@@ -1,5 +1,5 @@
 ---
-title: Who uses the SDRAM, and how (all on clk_sys, 100 MHz)
+title: Who uses the SDRAM, and how (all on clk_sys, 83.3 MHz)
 ---
 flowchart TB
     rxd(["rxd from the PC"]) --> rx["uart_rx"]
@@ -22,7 +22,7 @@ flowchart TB
     p2 ==>|"port 2, held back during<br/>a self-test and while<br/>the blitter draws"| arb
     blit ==>|"port 3"| arb
     arb ==> p3["pipe_reg<br/>registered in both directions"]
-    p3 ==> ctrl["sdram_ctrl<br/>start-up, refresh;<br/>a word per clock within a row,<br/>8 clocks to change row"]
+    p3 ==> ctrl["sdram_ctrl<br/>start-up, refresh;<br/>a word per clock within a row,<br/>several clocks to change row"]
     ctrl -.->|"read data,<br/>to whoever asked"| arb
 
     subgraph pads["boards/ulx3s/sdram_pads.sv"]
