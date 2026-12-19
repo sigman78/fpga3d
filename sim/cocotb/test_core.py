@@ -7,7 +7,8 @@ board's pins, and that the memory self-test passes on a good memory, reports a
 broken data line correctly, and keeps the PC's own accesses waiting meanwhile.
 It also plays the monitor: with a picture in the SDRAM it compares whole lines
 of the video output with the memory contents, while the PC and the self-test
-use the memory at the same time.
+use the memory at the same time. And it draws with the 2D accelerator through
+the PC-side library, and compares memory and screen with the reference model.
 Every test ends by checking that the SDRAM model saw no rule broken.
 """
 
@@ -20,6 +21,9 @@ from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer
 from cocotb_tools.runner import get_runner
 
 from serial_pc import SerialPc
+from test_blit_model import Memory  # also puts the model and gfx on the path
+import blit_model
+import gfx
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -115,7 +119,7 @@ async def registers_answer(dut):
     assert await pc.read(ID) == ID_VALUE
     await pc.write(SCRATCH, 0x1234ABCD)
     assert await pc.read(SCRATCH) == 0x1234ABCD
-    assert await pc.read(0x0300) == 0  # nothing there
+    assert await pc.read(0x0500) == 0  # nothing there
 
     dut.buttons.value = 0b0100101
     assert await pc.read(BUTTONS) == 0b0100101
@@ -335,6 +339,78 @@ async def framebuffer_on_screen(dut):
     no_model_errors(dut)
 
 
+class DrawLink:
+    """What sw/host/gfx.py draws through in this test: register writes go to
+    the reference model at once, and are kept to be sent down the serial line."""
+
+    def __init__(self, model):
+        self.model = model
+        self.unsent = []
+
+    def write(self, addr, value):
+        self.unsent.append((addr, value))
+        if gfx.BLT <= addr < gfx.BLT + 0x100:
+            self.model.write(addr - gfx.BLT, value)
+
+    async def send(self, pc):
+        for addr, value in self.unsent:
+            await pc.write(addr, value)
+        self.unsent.clear()
+
+
+@cocotb.test()
+async def accelerator_draws(dut):
+    pc = await start(dut)
+    mem = Memory()
+    link = DrawLink(blit_model.BlitModel(mem))
+    g = gfx.Gfx(link)                      # the 320x240 framebuffer at address 0
+    await pc.write(FB_CTRL, 1)
+
+    # A clear takes about 0.8 ms, a dozen times longer than it takes the PC to
+    # ask for the last pixel. The answer waits for the clear.
+    g.clear(0x1234)
+    await link.send(pc)
+    await pc.write(MEM_ADDR, FB_W * FB_H - 1)
+    assert await pc.read(MEM_DATA, timeout_bits=2000) == 0x1234
+    assert await pc.read(gfx.BLT_CTRL) == 0
+
+    # A 3x2 sprite written by the PC and copied right away, once with its key
+    # colour left out and once hanging over the corner of the screen.
+    KEY, sprite_at = 0xF81F, 0x020000
+    sprite = [0x1111, KEY, 0x3333, KEY, 0x5555, 0x6666]
+    for i, word in enumerate(sprite):
+        mem[sprite_at + i] = word
+    await mem_write(pc, sprite_at, sprite)
+    g.source(sprite_at, 3)
+    g.copy(0, 0, 3, 2, 10, 5, key=KEY)
+    g.copy(0, 0, 3, 2, -1, -1)
+    # An outline around the screen, a filled rectangle, and a copy of it that
+    # overlaps it.
+    g.box(0, 0, FB_W, FB_H, 0xFFE0)
+    g.fill(100, 50, 60, 40, 0x07FF)
+    g.fill(110, 55, 5, 5, 0xF800)
+    g.source(0, FB_W)
+    g.copy(100, 50, 60, 40, 130, 60)
+    g.wait()
+    await link.send(pc)
+
+    # The memory, read back at once.
+    for x, y, count in [(0, 0, 16), (8, 5, 8), (8, 6, 8), (96, 60, 100), (300, 239, 20), (316, 120, 8)]:
+        at = y * FB_W + x
+        await pc.write(MEM_ADDR, at)
+        assert await pc.read_block(MEM_DATA, count) == [mem[at + i] for i in range(count)], f"row {y} from {x}"
+
+    # The screen.
+    lines = [0, 1, 11, 12, 120, 121, 199, 479]
+    got = await capture_lines(dut, lines)
+    for line in lines:
+        row = (line // 2) * FB_W
+        assert got[line] == [rgb565_to_888(mem[row + x // 2]) for x in range(H_ACTIVE)], f"display line {line}"
+
+    assert await pc.read(FB_STATUS) == 0, "a line arrived too late"
+    no_model_errors(dut)
+
+
 def test_core():
     build_dir = ROOT / "build" / "cocotb" / "core"
     rtl = ROOT / "rtl"
@@ -364,6 +440,10 @@ def test_core():
             rtl / "video" / "fb_scanout.sv",
             rtl / "video" / "fb_display.sv",
             rtl / "video" / "fb_fetch.sv",
+            rtl / "blit" / "blitter.sv",
+            rtl / "blit" / "blit_regs.sv",
+            rtl / "blit" / "blit_engine.sv",
+            rtl / "blit" / "blit_clip.sv",
         ],
         hdl_toplevel="tb_core",
         build_args=["-Wall"],

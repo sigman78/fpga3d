@@ -21,6 +21,11 @@ module ram_dual_clock #(
     input  logic [AW-1:0]    rd_addr,
     output logic [WIDTH-1:0] rd_data
 );
+    // no_rw_check tells the synthesis tool that a read of the word being
+    // written in the same clock may return anything (see the header). Without
+    // it, and with one clock on both sides, the tool adds flip-flops and a
+    // comparator around the RAM to make such a read return the old word.
+    (* no_rw_check *)
     logic [WIDTH-1:0] mem [DEPTH];
 
     always_ff @(posedge wr_clk) begin

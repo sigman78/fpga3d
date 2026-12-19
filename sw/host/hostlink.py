@@ -20,6 +20,8 @@ From the shell (after `source scripts/env.sh`):
     python sw/host/hostlink.py fb scroll         # move the picture with FB_BASE
     python sw/host/hostlink.py fb off            # back to the built-in test pattern
 
+Drawing with the 2D accelerator is in sw/host/gfx.py, on top of this.
+
 The wire format is in rtl/host/host_bridge.sv and the register tables in
 rtl/host/sys_regs.sv, rtl/mem/mem_regs.sv, rtl/mem/mem_bist.sv and
 rtl/video/fb_regs.sv; the addresses below must stay in step with those tables.

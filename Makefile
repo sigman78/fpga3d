@@ -29,6 +29,11 @@ UART_BAUD ?= 1000000
 # SDRAM pin timing, see boards/ulx3s/sdram_pads.sv and scripts/sdram_scan.py.
 SDRAM_PHASE_DEG  ?= 234
 SDRAM_READ_DELAY ?= 6
+# Place and route starts from a random arrangement, and the clock frequency it
+# reaches varies by several percent with the seed of that randomness. If a
+# build misses 100 MHz by a little, another seed may well meet it:
+#   make bit SEED=7
+SEED ?= 5
 
 # How many lint runs, test files and formal jobs to run side by side.
 JOBS ?= $(shell nproc)
@@ -131,7 +136,7 @@ $(BUILD)/$(TOP).json: $(BOARD_RTL) $(RTL)
 	        synth_ecp5 -top $(TOP) -json $@"
 
 $(BUILD)/$(TOP).config: $(BUILD)/$(TOP).json $(LPF)
-	nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) \
+	nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --seed $(SEED) \
 	    --textcfg $@ --report $(BUILD)/$(TOP).report.json -q -l $(BUILD)/nextpnr.log
 	@grep -E "TRELLIS_(FF|COMB|IO):|DP16KD:|MULT18X18D:|EHXPLLL:" $(BUILD)/nextpnr.log | tail -n 6
 	@grep -E "Max frequency" $(BUILD)/nextpnr.log | tail -n 4

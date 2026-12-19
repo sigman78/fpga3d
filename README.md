@@ -41,11 +41,34 @@ rtl/              board-independent SystemVerilog
 boards/ulx3s/     top-level wrapper and pin constraints for the ULX3S
 sim/verilator/    C++ testbenches
 sim/cocotb/       Python testbenches, run by pytest
-sim/models/       simulation models of external chips
+sim/models/       simulation models of external chips, reference model of the 2D accelerator
 formal/           SymbiYosys jobs
-sw/host/          PC-side Python tools
+sw/host/          PC-side Python tools: host link, drawing library and demo
 scripts/          bootstrap, docs fetch, worklog helper, SDRAM timing scan
 docs/             plan, design overview with block diagrams, worklog, board and vendor reference
+```
+
+## Drawing
+
+The FPGA fills rectangles, draws outlines and copies rectangles between pictures in its memory
+on its own; the PC only says where (`rtl/blit/`, see `docs/design.md`):
+
+```
+python sw/host/gfx.py demo      # sprites bouncing over a background, Ctrl-C stops it
+python sw/host/gfx.py check     # random drawing, compared with the reference model
+```
+
+```python
+from hostlink import HostLink
+from gfx import Gfx, rgb
+
+with HostLink() as link:
+    g = Gfx(link)                                  # the 320x240 framebuffer
+    g.clear(rgb(0, 0, 64))
+    g.fill(20, 30, 100, 50, rgb(255, 200, 0))
+    g.box(18, 28, 104, 54, rgb(255, 255, 255))
+    g.copy(20, 30, 100, 50, 150, 120)              # that rectangle again, further down
+    g.show()
 ```
 
 ## Licence

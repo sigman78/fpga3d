@@ -38,9 +38,10 @@ Each phase ends with something visible on the board and a set of tests that stay
 | 1 | Video output | 640×480 test pattern in the Verilator SDL window and on a monitor; `video_timing` formally proven |
 | 2 | Host link and formal basics | PC reads and writes FPGA registers over UART; FIFO and UART proven with SymbiYosys |
 | 3 | SDRAM and framebuffer | Image uploaded from the PC is stored in SDRAM and scanned out tear-free; SDRAM timing rules proven |
-| 4 | First triangles | Spinning flat-shaded, Z-buffered cube at 320×240; RTL output matches the golden model bit for bit |
-| 5 | Voodoo-era features | Gouraud, perspective-correct textures, bilinear filter, alpha blend, fog, dithering |
-| 6 | Scale-up | 640×480 native, textures in SDRAM with a block-RAM cache, faster host link, more pixels per clock |
+| 4 | 2D accelerator | The FPGA fills, outlines and copies rectangles on command; sprites move over a background at 60 frames a second; RTL makes the same memory accesses as the reference model |
+| 5 | First triangles | Spinning flat-shaded, Z-buffered cube at 320×240; RTL output matches the golden model bit for bit |
+| 6 | Voodoo-era features | Gouraud, perspective-correct textures, bilinear filter, alpha blend, fog, dithering |
+| 7 | Scale-up | 640×480 native, textures in SDRAM with a block-RAM cache, faster host link, more pixels per clock |
 
 ### Changes from the original outline
 
@@ -49,21 +50,25 @@ Each phase ends with something visible on the board and a set of tests that stay
    first formal targets anyway.
 2. **Formal starts in Phase 1** on `video_timing`, which is a pair of counters and a good first proof,
    instead of waiting for a separate formal phase.
-3. **Golden model before RTL** in Phase 4. Fixed-point formats, fill rule and rounding are written
+3. **Golden model before RTL** from Phase 4 on. Fixed-point formats, fill rule and rounding are written
    down and implemented in Python first; the RTL is then tested against it. Python rather than C++
    because it plugs straight into cocotb and has arbitrary-width integers.
 4. **Layout:** board files live in `boards/ulx3s/` rather than `constraints/` plus `rtl/top_ulx3s.sv`.
 5. **Tooling:** `uv` and its Python interpreter are repo-local too, so the host needs only `curl`,
    `g++`, `make` and (from Phase 1) `libsdl2-dev`.
-6. **Dithering added** to Phase 5. It is cheap and a large part of the 16-bit Voodoo look.
+6. **Dithering added** to Phase 6. It is cheap and a large part of the 16-bit Voodoo look.
+7. **A 2D accelerator before the triangles** (Phase 4; the later phases moved up by one). Filling
+   and copying rectangles needs the same things a rasteriser does, in a simpler setting: commands
+   in registers, clipping, address arithmetic, runs of memory accesses, and a reference model
+   that the hardware is compared with access by access.
 
 ### Things to keep in mind
 
 - **Memory bandwidth is the real limit, not logic.** One 16-bit SDRAM has to serve colour, depth and
   texture traffic, and block RAM totals 208 × 18 kbit, less than one 640×480×16 frame. The
-  roadmap deals with this in stages: Z-buffer in block RAM at 320×240 (Phase 4), textures in block
-  RAM (Phase 5), then SDRAM textures with a cache and band rendering (Phase 6).
-- **UART is enough until Phase 6.** At 3 Mbaud a 320×240 frame upload takes about half a second and
+  roadmap deals with this in stages: Z-buffer in block RAM at 320×240 (Phase 5), textures in block
+  RAM (Phase 6), then SDRAM textures with a cache and band rendering (Phase 7).
+- **UART is enough until Phase 7.** At 3 Mbaud a 320×240 frame upload takes about half a second and
   roughly 3000 triangles per second fit down the link.
 - **Formal in the open-source flow** is built around immediate `assert`/`assume`/`cover` in clocked
   blocks with `$past`. Treat SVA sequence and property syntax as something to try, not rely on.
@@ -136,3 +141,19 @@ Phase 3:
    board the self-test covers 32 MB in 0.36 s (was 2.7 s). The phase scan repeated with a read
    in every clock shows the real window, 126 to 342 degrees at a read delay of 6 (the earlier
    54 to 342 was an effect of single reads); the default moved from 198 to 234 degrees.
+
+Phase 4:
+1. Done: the 2D accelerator, `rtl/blit/` (registers at 0x04xx, fourth user of the memory).
+   FILL, BOX and COPY with an optional key colour, between surfaces anywhere in the SDRAM, with
+   clipping to the destination surface; a copy may overlap its source. `sim/models/blit_model.py`
+   defines the commands; the hardware makes the same memory accesses in the same order
+   (`sim/cocotb/test_blitter.py`), and the clipping is proven pixel by pixel
+   (`formal/blit_clip_check.sv`). `sw/host/gfx.py` is the PC-side library, with a sprite demo and
+   an on-board check against the model. On the board: clear 0.8 ms, 60 frames a second with a
+   full-screen background copy and 12 sprites per frame on two pages.
+   Timing is the thing to watch: 100 MHz is met on four of eight place-and-route seeds
+   (95 to 106 MHz; `make bit SEED=n`). Getting there took a register stage on the register bus,
+   three clocks for the clipping, and a register after the line buffer; the path that is left is
+   in the SDRAM controller, from the row comparison to its outputs. Either that comparison moves
+   a stage earlier, or the system clock comes down to 83 MHz (which needs the SDRAM clock phase
+   measured again).

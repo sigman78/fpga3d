@@ -2,7 +2,7 @@
 title: System overview - blocks grouped by clock
 ---
 flowchart TB
-    pc["PC<br/>sw/host/hostlink.py"]
+    pc["PC<br/>sw/host/hostlink.py<br/>sw/host/gfx.py"]
     ftdi["FT231X<br/>USB serial<br/>1 Mbaud"]
     osc["25 MHz<br/>oscillator"]
     btn["Buttons"]
@@ -20,6 +20,7 @@ flowchart TB
             bist["mem_bist<br/>self-test"]
             fbregs["fb_regs<br/>on/off, address<br/>of the picture"]
             fetch["fb_fetch<br/>reads one line<br/>of 320 pixels"]
+            blit["blitter<br/>2D accelerator: fill,<br/>outline, copy"]
             arb["mem_arbiter<br/>display first"]
             ctrl["sdram_ctrl<br/>a word per clock<br/>within a row"]
             sync["sync_ff<br/>synchronisers"]
@@ -48,6 +49,8 @@ flowchart TB
     host -->|register bus| memregs
     host -->|register bus| bist
     host -->|register bus| fbregs
+    host -->|register bus| blit
+    blit -->|requests| arb
     fbregs --> fetch
     memregs -->|requests| arb
     bist -->|requests| arb
@@ -77,7 +80,7 @@ flowchart TB
     classDef board fill:#f1f5f9,stroke:#475569,color:#0f172a
     classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
     classDef both fill:#e0f2f1,stroke:#0f766e,color:#0f172a
-    class host,sysregs,memregs,bist,fbregs,fetch,arb,ctrl,sync sysd
+    class host,sysregs,memregs,bist,fbregs,fetch,blit,arb,ctrl,sync sysd
     class timing,pattern,display,enc,blinky pixd
     class ser,gpdi shiftd
     class pll,pads board

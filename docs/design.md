@@ -54,11 +54,12 @@ Thick arrows are valid/ready streams: a word moves in a clock in which the sende
 the receiver says ready. The register bus is one access at a time, and a target may make the
 bridge wait; that is how a memory access from the PC takes as long as the SDRAM needs.
 
-Three users share the controller through `rtl/mem/mem_arbiter.sv`. When more than one asks, the
-lowest port wins: the display, which has a deadline, then the self-test, then the PC. The
-arbiter remembers which port each read came from, so every answer goes back to whoever asked.
-While a self-test runs, the PC's accesses wait, so that nothing changes the memory between the
-test's two passes.
+Four users share the controller through `rtl/mem/mem_arbiter.sv`. When more than one asks, the
+lowest port wins: the display, which has a deadline, then the self-test, then the PC, then the
+2D accelerator. The arbiter remembers which port each read came from, so every answer goes back
+to whoever asked. While a self-test runs, the PC's accesses wait, so that nothing changes the
+memory between the test's two passes; they also wait while the accelerator draws, so the PC
+reads back what a command drew without asking whether it has finished.
 
 The controller (`rtl/mem/sdram_ctrl.sv`) takes one request per word and leaves the row it used
 open. A request for the same row (512 words) goes straight onto the pins, so a run of nearby
@@ -74,6 +75,47 @@ address decode late; the third in front of the controller, whose "ready" depends
 the request is for. Each has two words of storage, so it still passes a word per clock although
 neither side sees the other's signals within a clock.
 
+The register bus has a register stage of its own in `rtl/vgafpga_core.sv`: a target takes an
+access in one clock, and the bridge gets the answer from flip-flops in the next, so the address
+decode and the choice among every register's read value do not have to fit in one clock.
+
 Register addresses are listed at the top of `rtl/host/sys_regs.sv`, `rtl/mem/mem_regs.sv`,
-`rtl/mem/mem_bist.sv` and `rtl/video/fb_regs.sv`, and the wire format of the host link in
-`rtl/host/host_bridge.sv`.
+`rtl/mem/mem_bist.sv`, `rtl/video/fb_regs.sv` and `rtl/blit/blit_regs.sv`, and the wire format
+of the host link in `rtl/host/host_bridge.sv`.
+
+## The 2D accelerator
+
+`rtl/blit/blitter.sv` draws into surfaces: rectangles of 16-bit pixels anywhere in the SDRAM,
+one word per pixel, line after line. The framebuffer is one such surface; others hold pictures
+to copy from, or a second page to draw while the first is shown. Three commands:
+
+| Command | What it does |
+| --- | --- |
+| FILL | a rectangle of the destination surface gets one colour (a clear is a fill of all of it) |
+| BOX | its outline, one pixel thick |
+| COPY | it gets the pixels of a rectangle of the same size in the source surface; optionally, source pixels of a key colour are left out |
+
+The PC sets the registers (surfaces, rectangle, colour) and writes the command; a register write
+during a command waits for it, so commands are simply sent one after another.
+`sw/host/gfx.py` wraps this as `fill`, `box`, `clear` and `copy`.
+
+What a command means, down to the order of the memory accesses, is defined by a Python model,
+`sim/models/blit_model.py`. The tests give the same register writes to the model and to the
+hardware and compare every memory access (`sim/cocotb/test_blitter.py`); on the board,
+`python sw/host/gfx.py check` does the same with the real SDRAM, comparing its contents.
+
+Inside (`rtl/blit/blit_engine.sv`):
+
+- **Clipping.** The rectangle may hang over any edge of the surface, or lie outside altogether;
+  only the part inside is drawn. `rtl/blit/blit_clip.sv` does this for one axis and is proven
+  pixel by pixel (`formal/blit_clip_check.sv`): a pixel is drawn exactly if it was asked for and
+  is on the surface.
+- **Addresses.** Two multiplications per rectangle give the address of its first row in each
+  surface (row times width); after that, each row is one addition away from the last.
+- **Rows.** A fill writes a row as one run of requests, a word per clock. A copy reads the whole
+  row into a line buffer (a block RAM of 1024 pixels) and then writes it, so that source and
+  destination may overlap; it goes through the rows from the bottom up when it copies downwards,
+  for the same reason. Reads are not waited for one by one: all of a row's requests may be out
+  before the first answer is back.
+
+A 320x240 clear takes 0.8 ms, a copy of that size 1.6 ms.

@@ -1,0 +1,22 @@
+# Proof of rtl/blit/blit_clip.sv; the properties are in formal/blit_clip_check.sv.
+# The module's outputs depend on its inputs of the last three clocks and on
+# nothing older, so induction over a few more clocks than that is enough.
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+cover: mode cover
+depth 6
+
+[engines]
+smtbmc yices
+
+[script]
+read_slang --top blit_clip_check -D FORMAL blit_clip_check.sv blit_clip.sv
+prep -top blit_clip_check
+
+[files]
+formal/blit_clip_check.sv
+rtl/blit/blit_clip.sv
