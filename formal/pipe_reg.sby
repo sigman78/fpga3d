@@ -1,0 +1,30 @@
+# SymbiYosys job for rtl/common/pipe_reg.sv, in both of its forms.
+#   prove - a word taken in is offered next, unchanged, and held until taken
+#   cover - words pass at the full rate when neither side pauses: one per
+#           clock, or one every two clocks with REGISTER_READY
+
+[tasks]
+prove     fwd
+cover     fwd
+reg_prove reg
+reg_cover reg
+
+[options]
+prove:     mode prove
+reg_prove: mode prove
+cover:     mode cover
+reg_cover: mode cover
+depth 10
+prove:     depth 3
+reg_prove: depth 3
+
+[engines]
+smtbmc yices
+
+[script]
+fwd: read_slang --top pipe_reg -D FORMAL -G WIDTH=4 pipe_reg.sv
+reg: read_slang --top pipe_reg -D FORMAL -G WIDTH=4 -G REGISTER_READY=1 pipe_reg.sv
+prep -top pipe_reg
+
+[files]
+rtl/common/pipe_reg.sv

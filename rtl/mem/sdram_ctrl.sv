@@ -21,11 +21,15 @@
 // the pins in the next; all waits are counted the same way, so the offset
 // cancels out. The data pins are split into out / output-enable / in; the
 // board wrapper joins them into bidirectional pads. Read data is sampled
-// CAS_LATENCY clocks after the READ command appears on the pins, which is
-// right when the SDRAM's clock is the inverse of clk (see the board wrapper).
+// READ_DELAY clocks after the READ command appears on this module's outputs.
+// Wired straight to a chip whose clock is the inverse of clk, that is the CAS
+// latency; a board wrapper that puts registers between this module and the
+// pins, or whose pin delays are a large part of the clock period, needs more
+// (see boards/ulx3s/sdram_pads.sv).
 module sdram_ctrl #(
     parameter int unsigned CLK_HZ         = 25_000_000,
-    parameter int unsigned CAS_LATENCY    = 2,        // 2 or 3 clocks from READ to data
+    parameter int unsigned CAS_LATENCY    = 2,        // 2 or 3: programmed into the chip
+    parameter int unsigned READ_DELAY     = CAS_LATENCY,  // clocks from READ on the outputs to sampling the data
     // Datasheet minimums in nanoseconds: the worst case over the ISSI
     // IS42S16160-7 and Alliance AS4C16M16-7 / AS4C32M16-7 parts on ULX3S boards.
     parameter int unsigned T_INIT_NS      = 200_000,  // power-on to first command
@@ -94,6 +98,9 @@ module sdram_ctrl #(
     if (CAS_LATENCY != 2 && CAS_LATENCY != 3) begin : g_check_cl
         $error("sdram_ctrl: CAS_LATENCY must be 2 or 3");
     end
+    if (READ_DELAY < 2) begin : g_check_rd
+        $error("sdram_ctrl: READ_DELAY must be at least 2");
+    end
     if (INIT_REFRESHES < 2) begin : g_check_init
         $error("sdram_ctrl: INIT_REFRESHES must be at least 2");
     end
@@ -146,8 +153,8 @@ module sdram_ctrl #(
     logic [8:0]    col;
     logic [15:0]   wdata;
 
-    // One bit per clock between a READ on the pins and its data.
-    logic [CAS_LATENCY-1:0] rd_pipe;
+    // One bit per clock between a READ on the outputs and its data.
+    logic [READ_DELAY-1:0] rd_pipe;
 
     wire refresh_due = (ref_cnt == FW'(C_REF_PERIOD));
     wire may_start   = (rc_cnt == '0) && (gap_cnt == '0);
@@ -165,8 +172,8 @@ module sdram_ctrl #(
         if (gap_cnt  != '0) gap_cnt  <= gap_cnt - 1'b1;
         if (!refresh_due)   ref_cnt  <= ref_cnt + 1'b1;
 
-        rd_pipe <= {rd_pipe[CAS_LATENCY-2:0], 1'b0};
-        if (rd_pipe[CAS_LATENCY-1]) begin
+        rd_pipe <= {rd_pipe[READ_DELAY-2:0], 1'b0};
+        if (rd_pipe[READ_DELAY-1]) begin
             rsp_valid <= 1'b1;
             rsp_rdata <= sdram_dq_in;
         end
@@ -278,7 +285,7 @@ module sdram_ctrl #(
     logic [1:0]  f_init_refs;   // REFRESH commands so far, counting up to 2
     logic        f_mode_set;    // mode register loaded: start-up complete
     logic [40:0] f_req;         // the last request taken: {write, addr, wdata}
-    logic [CAS_LATENCY-1:0] f_rd_hist;  // READ was on the pins n+1 clocks ago
+    logic [READ_DELAY-1:0] f_rd_hist;  // READ was on the pins n+1 clocks ago
 
     wire        f_req_write = f_req[40];
     wire [23:0] f_req_addr  = f_req[39:16];
@@ -291,7 +298,7 @@ module sdram_ctrl #(
         f_ref <= f_next(f_ref);
         f_lmr <= f_next(f_lmr);
         f_wr  <= f_next(f_wr);
-        f_rd_hist <= {f_rd_hist[CAS_LATENCY-2:0], cmd == CMD_READ};
+        f_rd_hist <= {f_rd_hist[READ_DELAY-2:0], cmd == CMD_READ};
 
         unique case (cmd)
             CMD_ACT: begin
@@ -409,9 +416,9 @@ module sdram_ctrl #(
             // Every request taken starts exactly one access, and nothing else does.
             assert ((cmd == CMD_ACT) == $past(req_valid && req_ready && !rst));
 
-            // A read is answered CAS_LATENCY clocks after READ was on the pins,
+            // A read is answered READ_DELAY clocks after READ was on the pins,
             // with what the data pins carried in the clock before the answer.
-            assert (rsp_valid == f_rd_hist[CAS_LATENCY-1]);
+            assert (rsp_valid == f_rd_hist[READ_DELAY-1]);
             if (rsp_valid) assert (rsp_rdata == $past(sdram_dq_in));
 
             // ---- invariants: tie the controller's own timers to the record ------

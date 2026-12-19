@@ -16,7 +16,6 @@ BUILD     := build
 TOP       := top_ulx3s
 LPF       := boards/ulx3s/ulx3s_v20.lpf
 BOARD_RTL := $(sort $(wildcard boards/ulx3s/*.sv))
-BOARD_GEN := boards/ulx3s/pll_video.v
 RTL       := $(shell find rtl -name '*.sv' | sort)
 
 # Port declarations of the ECP5 primitives (PLL, DDR cells), for lint only.
@@ -27,6 +26,9 @@ NEXTPNR_DEVICE := --85k --package CABGA381 --speed 6
 
 # Baud rate of the USB serial link. To try another: make -B bit UART_BAUD=115200
 UART_BAUD ?= 1000000
+# SDRAM pin timing, see boards/ulx3s/sdram_pads.sv and scripts/sdram_scan.py.
+SDRAM_PHASE_DEG  ?= 198
+SDRAM_READ_DELAY ?= 6
 
 .PHONY: help bootstrap docs lint synth pnr bit prog flash sim view test formal check clean
 
@@ -48,10 +50,10 @@ docs:
 
 # Lints the board top, then every rtl/ module on its own, with and without the
 # formal properties. Relies on one module per file, named after the file.
-# Generated and vendor files are waived in boards/ulx3s/lint.vlt.
+# Vendor files are waived in boards/ulx3s/lint.vlt.
 lint:
 	verilator --lint-only -Wall --top-module $(TOP) boards/ulx3s/lint.vlt \
-	    $(BOARD_RTL) $(BOARD_GEN) $(RTL) -v $(ECP5_CELLS)
+	    $(BOARD_RTL) $(RTL) -v $(ECP5_CELLS)
 	@set -e; for f in $(RTL); do for d in "" "-DFORMAL"; do \
 	    echo "lint $$f $$d"; \
 	    verilator --lint-only -Wall $$d --top-module $$(basename $$f .sv) $(RTL); \
@@ -100,10 +102,10 @@ synth: $(BUILD)/$(TOP).json
 pnr:   $(BUILD)/$(TOP).config
 bit:   $(BUILD)/$(TOP).bit
 
-$(BUILD)/$(TOP).json: $(BOARD_RTL) $(BOARD_GEN) $(RTL)
+$(BUILD)/$(TOP).json: $(BOARD_RTL) $(RTL)
 	@mkdir -p $(BUILD)
 	yosys -m slang -q -l $(BUILD)/yosys.log \
-	    -p "read_slang --top $(TOP) -G UART_BAUD=$(UART_BAUD) $^ $(ECP5_CELLS); \
+	    -p "read_slang --top $(TOP) -G UART_BAUD=$(UART_BAUD) -G SDRAM_PHASE_DEG=$(SDRAM_PHASE_DEG) -G SDRAM_READ_DELAY=$(SDRAM_READ_DELAY) $^ $(ECP5_CELLS); \
 	        synth_ecp5 -top $(TOP) -json $@"
 
 $(BUILD)/$(TOP).config: $(BUILD)/$(TOP).json $(LPF)

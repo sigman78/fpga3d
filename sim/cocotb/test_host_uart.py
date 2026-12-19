@@ -15,6 +15,8 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, Timer
 from cocotb_tools.runner import get_runner
 
+from serial_pc import SerialPc
+
 ROOT = Path(__file__).resolve().parents[2]
 
 CLK_HZ = 25_000_000
@@ -27,12 +29,12 @@ ID, SCRATCH, LED, BUTTONS, FRAMES, STATUS = 0x0000, 0x0004, 0x0008, 0x000C, 0x00
 ID_VALUE = 0x5647_0001
 
 
-class Pc:
-    """The PC end of the serial link."""
+class Pc(SerialPc):
+    """The PC end of the serial link, plus the test's clock and reset."""
 
     def __init__(self, dut):
+        super().__init__(dut.rxd, dut.txd, BIT_NS)
         self.dut = dut
-        self.received = []
 
     async def start(self):
         dut = self.dut
@@ -44,55 +46,13 @@ class Pc:
         await ClockCycles(dut.clk, 3)
         await FallingEdge(dut.clk)
         dut.rst.value = 0
-        cocotb.start_soon(self._receive())
+        self.start_receiver()
         await Timer(7, unit="ns")  # serial bits at an odd phase to the clock
 
-    async def _receive(self):
-        txd = self.dut.txd
-        while True:
-            await FallingEdge(txd)
-            await Timer(BIT_NS // 2, unit="ns")
-            assert int(txd.value) == 0, "start bit"
-            byte = 0
-            for i in range(8):
-                await Timer(BIT_NS, unit="ns")
-                byte |= int(txd.value) << i
-            await Timer(BIT_NS, unit="ns")
-            assert int(txd.value) == 1, "stop bit"
-            self.received.append(byte)
-
-    async def send(self, data):
-        rxd = self.dut.rxd
-        for byte in data:
-            for level in [0] + [(byte >> i) & 1 for i in range(8)] + [1]:
-                rxd.value = level
-                await Timer(BIT_NS, unit="ns")
-
-    async def write(self, addr, value):
-        await self.send(bytes([0x57]) + addr.to_bytes(2, "little") + value.to_bytes(4, "little"))
-
-    async def read(self, addr):
-        self.received.clear()
-        await self.send(bytes([0x52]) + addr.to_bytes(2, "little"))
-        for _ in range(100):
-            if len(self.received) >= 4:
-                break
-            await Timer(BIT_NS, unit="ns")
-        assert len(self.received) == 4, f"reply was {len(self.received)} bytes"
-        return int.from_bytes(bytes(self.received), "little")
-
     async def resync(self):
-        """What the PC does after an error: wait until nothing has come back for
-        longer than the bridge's timeout, and discard what did come back.
-        Returns the number of bytes discarded."""
-        quiet_ns = (TIMEOUT_CLOCKS + 300) * 40
-        while True:
-            before = len(self.received)
-            await Timer(quiet_ns, unit="ns")
-            if len(self.received) == before:
-                break
-        self.received.clear()
-        return before
+        """Wait until nothing has come back for longer than the bridge's
+        timeout. Returns the number of bytes discarded."""
+        return await self.wait_quiet((TIMEOUT_CLOCKS + 300) * 40)
 
 
 @cocotb.test()
@@ -192,6 +152,7 @@ def test_host_uart():
             rtl / "uart" / "uart_rx.sv",
             rtl / "uart" / "uart_tx.sv",
             rtl / "common" / "fifo_sync.sv",
+            rtl / "common" / "pipe_reg.sv",
         ],
         hdl_toplevel="tb_host",
         parameters={

@@ -1,6 +1,7 @@
 # SymbiYosys job for rtl/mem/sdram_ctrl.sv, with the power-on wait and the
 # refresh interval shortened so that traces stay short. Two clock speeds:
-#   fast - 100 MHz, CAS latency 3: the datasheet times are several clocks each
+#   fast - 100 MHz, CAS latency 3, read data sampled 6 clocks after READ: the
+#          datasheet times are several clocks each, several reads in flight
 #   slow -  25 MHz, CAS latency 2: nearly every wait is a single clock
 # For each:
 #   prove - every datasheet rule, the refresh interval, and "the access on the
@@ -29,7 +30,7 @@ cover: depth 100
 smtbmc yices
 
 [script]
-fast: read_slang --top sdram_ctrl -D FORMAL -G CLK_HZ=100000000 -G CAS_LATENCY=3 -G T_INIT_NS=100 -G T_REFI_NS=400 -G INIT_REFRESHES=2 sdram_ctrl.sv
+fast: read_slang --top sdram_ctrl -D FORMAL -G CLK_HZ=100000000 -G CAS_LATENCY=3 -G READ_DELAY=6 -G T_INIT_NS=100 -G T_REFI_NS=400 -G INIT_REFRESHES=2 sdram_ctrl.sv
 slow: read_slang --top sdram_ctrl -D FORMAL -G CLK_HZ=25000000 -G CAS_LATENCY=2 -G T_INIT_NS=200 -G T_REFI_NS=1000 -G INIT_REFRESHES=2 sdram_ctrl.sv
 prep -top sdram_ctrl
 

@@ -81,8 +81,8 @@ Phase 1:
    of sync width and blanking and a cocotb test that measures one frame.
 2. Done: `rtl/video/test_pattern.sv` and the monitor-like simulator `sim/verilator/main_sdl.cpp`
    (`make view` for the SDL2 window, headless frame dump in `make sim`).
-3. Done: `boards/ulx3s/pll_video.v` from `ecppll` (25 MHz in, 125 MHz serialiser and 25 MHz pixel
-   clocks out), reset synchronisers per clock domain.
+3. Done: PLL from `ecppll` (25 MHz in, 125 MHz serialiser and 25 MHz pixel clocks out; since
+   replaced by the hand-written `boards/ulx3s/pll_sys.sv`), reset synchronisers per clock domain.
 4. Done: `rtl/video/tmds_encoder.sv` with a formal round-trip and DC-balance proof and a cocotb
    test against a Python reference; `tmds_serializer.sv` and `dvi_out.sv` tested against a Python
    DVI receiver at several clock phases.
@@ -110,7 +110,17 @@ Phase 3:
    by induction at two clock speeds; `sim/models/sdram_model.sv` checks the same rules in
    simulated time. `rtl/mem/mem_regs.sv` gives the PC word access; `hostlink.py memtest` passes on
    the board's IS42S16160G at 25 MHz (data and address lines, 32 k-word block, 60 s retention).
-2. Next: block write and read commands on the host link (a single-register write spends 7 bytes
+2. Done: system side at 100 MHz. `boards/ulx3s/pll_sys.sv` makes 100 MHz (system), 125 and
+   25 MHz (video) and a delayed 100 MHz for the SDRAM clock pin; the host port, registers and
+   SDRAM controller moved into `rtl/vgafpga_core.sv` on the 100 MHz clock, with synchronisers for
+   what comes from the pixel clock. `boards/ulx3s/sdram_pads.sv` registers every SDRAM pin in its
+   I/O cell; the controller got a `READ_DELAY` parameter for the extra clocks. `rtl/mem/mem_bist.sv`
+   tests all 32 MB in 2.7 s a pass (`hostlink.py bist`). `scripts/sdram_scan.py` measured the
+   working range of the SDRAM clock phase on the board: 54 to 342 degrees, default 198. Timing
+   closes at 105 to 115 MHz over eight place-and-route seeds.
+3. Next: block write and read commands on the host link (a single-register write spends 7 bytes
    per 16-bit word), then a 320x240 framebuffer in SDRAM, scanned out pixel-doubled and filled
    from the PC. Scan-out needs several words per access (bursts) and an arbiter between the
-   display and the host; a faster memory clock and a full-memory self-test come with that.
+   display and the host. Repeat the phase scan once reads follow each other without a gap: with
+   single-word reads the old value lingers on the data pins, which hides the late edge of the
+   read window.

@@ -14,10 +14,11 @@ From the shell (after `source scripts/env.sh`):
     python sw/host/hostlink.py write 0x0008 0x1ff
     python sw/host/hostlink.py test
     python sw/host/hostlink.py memtest
+    python sw/host/hostlink.py bist
 
 The wire format is in rtl/host/host_bridge.sv and the register tables in
-rtl/host/sys_regs.sv and rtl/mem/mem_regs.sv; the addresses below must stay in
-step with those tables.
+rtl/host/sys_regs.sv, rtl/mem/mem_regs.sv and rtl/mem/mem_bist.sv; the
+addresses below must stay in step with those tables.
 """
 
 import argparse
@@ -38,6 +39,14 @@ MEM_ADDR = 0x0100
 MEM_DATA = 0x0104
 MEM_STATUS = 0x0108
 MEM_WORDS = 1 << 24  # 16-bit words in the SDRAM
+
+BIST_CTRL = 0x0200
+BIST_END = 0x0204
+BIST_SEED = 0x0208
+BIST_ERRORS = 0x020C
+BIST_ADDR = 0x0210
+BIST_DATA = 0x0214
+BIST_RUNNING, BIST_FINISHED, BIST_FAILED = 1, 2, 4
 
 ID_VALUE = 0x5647_0001
 LED_OVERRIDE = 0x100
@@ -113,6 +122,29 @@ class HostLink:
         """Read count 16-bit words from the SDRAM, starting at word address addr."""
         self.write(MEM_ADDR, addr)
         return self.read_many([MEM_DATA] * count)
+
+
+    def bist(self, words=MEM_WORDS, seed=0xACE1, timeout=30.0):
+        """Run the in-FPGA memory self-test over the first `words` words.
+        Returns (errors, seconds, first) where `first` is None or the first
+        wrong word as (address, expected, read)."""
+        self.write(BIST_END, words)
+        self.write(BIST_SEED, seed)
+        started = time.monotonic()
+        self.write(BIST_CTRL, 1)
+        while True:
+            ctrl = self.read(BIST_CTRL)
+            if not ctrl & BIST_RUNNING:
+                break
+            if time.monotonic() - started > timeout:
+                raise HostLinkError(f"self-test still running after {timeout:.0f} s")
+            time.sleep(0.02)
+        seconds = time.monotonic() - started
+        if not ctrl & BIST_FINISHED:
+            raise HostLinkError("self-test did not start")
+        errors, addr, data = self.read_many([BIST_ERRORS, BIST_ADDR, BIST_DATA])
+        first = (addr, data >> 16, data & 0xFFFF) if errors else None
+        return errors, seconds, first
 
 
 def _write_cmd(addr, value):
@@ -299,6 +331,29 @@ def cmd_memtest(link, args):
     return 1 if failures else 0
 
 
+def cmd_bist(link, args):
+    if link.read(MEM_STATUS) != 1:
+        print("SDRAM start-up has not finished")
+        return 1
+    rng = random.Random(args.seed)
+    total = 0
+    for n in range(args.passes):
+        seed = rng.randrange(1, 1 << 16)
+        errors, seconds, first = link.bist(args.words, seed)
+        total += errors
+        rate = 2 * args.words / seconds / 1e6
+        line = f"pass {n + 1}: {args.words} words, seed 0x{seed:04x}, {seconds:.2f} s ({rate:.1f} M accesses/s): "
+        if errors:
+            addr, expected, got = first
+            line += (f"{errors} wrong ({100 * errors / args.words:.3g}%), first at 0x{addr:06x}: "
+                     f"expected 0x{expected:04x}, read 0x{got:04x} (bits 0x{expected ^ got:04x})")
+        else:
+            line += "ok"
+        print(line)
+    print("all ok" if total == 0 else "FAILED")
+    return 1 if total else 0
+
+
 def main():
     number = lambda text: int(text, 0)  # accepts 0x.. as well as decimal
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -328,6 +383,12 @@ def main():
     p.add_argument("--wait", type=float, default=10.0)
     p.add_argument("--seed", type=int, default=1)
     p.set_defaults(func=cmd_memtest)
+
+    p = sub.add_parser("bist", help="run the in-FPGA self-test over the SDRAM")
+    p.add_argument("--words", type=number, default=MEM_WORDS)
+    p.add_argument("--passes", type=int, default=2)
+    p.add_argument("--seed", type=int, default=1)
+    p.set_defaults(func=cmd_bist)
 
     args = parser.parse_args()
     try:

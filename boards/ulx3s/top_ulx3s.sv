@@ -1,7 +1,10 @@
-// ULX3S board wrapper: pads, clocks and reset only. Portable logic lives in rtl/.
+// ULX3S board wrapper: pads, clocks, reset and (for now) the test-pattern video
+// path. The rest of the system is rtl/vgafpga_core.sv.
 // Port names must match boards/ulx3s/ulx3s_v20.lpf.
 module top_ulx3s #(
-    parameter int unsigned UART_BAUD = 1_000_000  // 25 clocks per bit, exact
+    parameter int unsigned UART_BAUD        = 1_000_000,  // 100 clocks per bit
+    parameter int unsigned SDRAM_PHASE_DEG  = 198,        // delay of the SDRAM clock pin, see sdram_pads.sv
+    parameter int unsigned SDRAM_READ_DELAY = 6           // see sdram_pads.sv
 ) (
     input  logic       clk_25mhz,
     input  logic [6:0] btn,        // btn[0] = PWR (active low), btn[6:1] active high
@@ -25,21 +28,26 @@ module top_ulx3s #(
     assign wifi_gpio0 = 1'b1;
 
     // ---- clocks and reset ------------------------------------------------------
+    logic clk_sys;     // 100 MHz: host port, memory
     logic clk_pix;     // 25 MHz pixel clock
     logic clk_shift;   // 125 MHz serialiser clock, 5x clk_pix
+    logic clk_sdram;   // 100 MHz, delayed: the SDRAM's clock pin
     logic pll_locked;
 
-    pll_video u_pll (
-        .clkin  (clk_25mhz),
-        .clkout0(clk_shift),
-        .clkout1(clk_pix),
-        .locked (pll_locked)
+    pll_sys #(.SDRAM_PHASE_DEG(SDRAM_PHASE_DEG)) u_pll (
+        .clk_25mhz(clk_25mhz),
+        .clk_sys  (clk_sys),
+        .clk_shift(clk_shift),
+        .clk_pix  (clk_pix),
+        .clk_sdram(clk_sdram),
+        .locked   (pll_locked)
     );
 
     // Everything stays in reset until the PLL has locked, and while FIRE1
     // (btn[1]) is held. Each clock domain gets its own synchronised copy.
     wire  arst = !pll_locked || btn[1];
-    logic rst_pix, rst_shift;
+    logic rst_sys, rst_pix, rst_shift;
+    reset_sync u_rst_sys   (.clk(clk_sys),   .arst(arst), .rst(rst_sys));
     reset_sync u_rst_pix   (.clk(clk_pix),   .arst(arst), .rst(rst_pix));
     reset_sync u_rst_shift (.clk(clk_shift), .arst(arst), .rst(rst_shift));
 
@@ -71,126 +79,76 @@ module top_ulx3s #(
 
     gpdi_out u_gpdi (.clk_shift(clk_shift), .ddr(ddr), .gpdi_dp(gpdi_dp));
 
-    // ---- host port: the PC reads and writes registers over the USB serial link --
-    // Runs on the 25 MHz clock for now. See rtl/host/host_bridge.sv for the
-    // command format and sw/host/hostlink.py for the PC side.
-    logic        bus_valid, bus_write, bus_ready;
-    logic [15:0] bus_addr;
-    logic [31:0] bus_wdata, bus_rdata;
-    logic        rx_overflow;
+    // ---- the system: host port, registers, SDRAM controller ---------------------
+    // On clk_sys. What it gets from the pixel clock (vsync) and from the outside
+    // (buttons, serial input) it synchronises itself.
+    logic [7:0]  led_value;
+    logic        led_override;
 
-    host_uart #(.CLK_HZ(25_000_000), .BAUD(UART_BAUD)) u_host (
-        .clk        (clk_pix),
-        .rst        (rst_pix),
-        .rxd        (ftdi_txd),
-        .txd        (ftdi_rxd),
-        .bus_valid  (bus_valid),
-        .bus_write  (bus_write),
-        .bus_addr   (bus_addr),
-        .bus_wdata  (bus_wdata),
-        .bus_ready  (bus_ready),
-        .bus_rdata  (bus_rdata),
-        .rx_overflow(rx_overflow)
-    );
+    // vsync is the output of comparators and can flicker for a moment while
+    // the line counter changes. A signal sent to another clock must come
+    // straight from a register, or the far side may catch the flicker.
+    logic vsync_reg;
+    always_ff @(posedge clk_pix) vsync_reg <= vsync;
 
-    // Buttons are pressed at any moment, so they pass through two flops before
-    // anything on clk_pix looks at them.
-    logic [6:0] btn_meta, btn_sync;
-    always_ff @(posedge clk_pix) begin
-        btn_meta <= btn;
-        btn_sync <= btn_meta;
-    end
+    logic        ctl_csn, ctl_rasn, ctl_casn, ctl_wen, ctl_dq_oe;
+    logic [1:0]  ctl_ba, ctl_dqm;
+    logic [12:0] ctl_a;
+    logic [15:0] ctl_dq_out, ctl_dq_in;
 
-    logic [7:0] led_value, led_count;
-    logic       led_override;
-
-    // The top byte of the bus address picks the target: 0x00.. system
-    // registers, 0x01.. memory access. Anything else reads as zero.
-    wire         sel_sys = (bus_addr[15:8] == 8'h00);
-    wire         sel_mem = (bus_addr[15:8] == 8'h01);
-    logic        sys_ready, mem_ready;
-    logic [31:0] sys_rdata, mem_rdata;
-
-    assign bus_ready = sel_sys ? sys_ready : sel_mem ? mem_ready : 1'b1;
-    assign bus_rdata = sel_sys ? sys_rdata : sel_mem ? mem_rdata : '0;
-
-    sys_regs u_sys_regs (
-        .clk         (clk_pix),
-        .rst         (rst_pix),
-        .bus_valid   (bus_valid && sel_sys),
-        .bus_write   (bus_write),
-        .bus_addr    (bus_addr),
-        .bus_wdata   (bus_wdata),
-        .bus_ready   (sys_ready),
-        .bus_rdata   (sys_rdata),
-        .buttons     (btn_sync),
-        .frame_tick  (x == '0 && y == '0),
-        .rx_overflow (rx_overflow),
+    vgafpga_core #(
+        .CLK_HZ           (100_000_000),
+        .UART_BAUD        (UART_BAUD),
+        .SDRAM_CAS_LATENCY(2),
+        .SDRAM_READ_DELAY (SDRAM_READ_DELAY)
+    ) u_core (
+        .clk         (clk_sys),
+        .rst         (rst_sys),
+        .uart_rxd    (ftdi_txd),
+        .uart_txd    (ftdi_rxd),
+        .buttons     (btn),
+        .video_vsync (vsync_reg),
         .led_value   (led_value),
-        .led_override(led_override)
+        .led_override(led_override),
+        .sdram_csn   (ctl_csn),
+        .sdram_rasn  (ctl_rasn),
+        .sdram_casn  (ctl_casn),
+        .sdram_wen   (ctl_wen),
+        .sdram_ba    (ctl_ba),
+        .sdram_a     (ctl_a),
+        .sdram_dqm   (ctl_dqm),
+        .sdram_dq_out(ctl_dq_out),
+        .sdram_dq_oe (ctl_dq_oe),
+        .sdram_dq_in (ctl_dq_in)
     );
-
-    // ---- SDRAM: controller, pads, and word-at-a-time access for the PC ---------
-    logic        mem_req_valid, mem_req_ready, mem_req_write, mem_rsp_valid, mem_init_done;
-    logic [23:0] mem_req_addr;
-    logic [15:0] mem_req_wdata, mem_rsp_rdata;
-    logic [15:0] sdram_dq_out, sdram_dq_in;
-    logic        sdram_dq_oe;
-
-    mem_regs u_mem_regs (
-        .clk      (clk_pix),
-        .rst      (rst_pix),
-        .bus_valid(bus_valid && sel_mem),
-        .bus_write(bus_write),
-        .bus_addr (bus_addr[7:0]),
-        .bus_wdata(bus_wdata),
-        .bus_ready(mem_ready),
-        .bus_rdata(mem_rdata),
-        .req_valid(mem_req_valid),
-        .req_ready(mem_req_ready),
-        .req_write(mem_req_write),
-        .req_addr (mem_req_addr),
-        .req_wdata(mem_req_wdata),
-        .rsp_valid(mem_rsp_valid),
-        .rsp_rdata(mem_rsp_rdata),
-        .init_done(mem_init_done)
-    );
-
-    sdram_ctrl #(.CLK_HZ(25_000_000), .CAS_LATENCY(2)) u_sdram (
-        .clk         (clk_pix),
-        .rst         (rst_pix),
-        .req_valid   (mem_req_valid),
-        .req_ready   (mem_req_ready),
-        .req_write   (mem_req_write),
-        .req_addr    (mem_req_addr),
-        .req_wdata   (mem_req_wdata),
-        .rsp_valid   (mem_rsp_valid),
-        .rsp_rdata   (mem_rsp_rdata),
-        .init_done   (mem_init_done),
-        .sdram_csn   (sdram_csn),
-        .sdram_rasn  (sdram_rasn),
-        .sdram_casn  (sdram_casn),
-        .sdram_wen   (sdram_wen),
-        .sdram_ba    (sdram_ba),
-        .sdram_a     (sdram_a),
-        .sdram_dqm   (sdram_dqm),
-        .sdram_dq_out(sdram_dq_out),
-        .sdram_dq_oe (sdram_dq_oe),
-        .sdram_dq_in (sdram_dq_in)
-    );
-
-    assign sdram_cke = 1'b1;  // clock always enabled
 
     sdram_pads u_sdram_pads (
-        .clk      (clk_pix),
-        .sdram_clk(sdram_clk),
-        .sdram_d  (sdram_d),
-        .dq_out   (sdram_dq_out),
-        .dq_oe    (sdram_dq_oe),
-        .dq_in    (sdram_dq_in)
+        .clk       (clk_sys),
+        .clk_sdram (clk_sdram),
+        .csn       (ctl_csn),
+        .rasn      (ctl_rasn),
+        .casn      (ctl_casn),
+        .wen       (ctl_wen),
+        .ba        (ctl_ba),
+        .a         (ctl_a),
+        .dqm       (ctl_dqm),
+        .dq_out    (ctl_dq_out),
+        .dq_oe     (ctl_dq_oe),
+        .dq_in     (ctl_dq_in),
+        .sdram_clk (sdram_clk),
+        .sdram_cke (sdram_cke),
+        .sdram_csn (sdram_csn),
+        .sdram_rasn(sdram_rasn),
+        .sdram_casn(sdram_casn),
+        .sdram_wen (sdram_wen),
+        .sdram_ba  (sdram_ba),
+        .sdram_a   (sdram_a),
+        .sdram_dqm (sdram_dqm),
+        .sdram_d   (sdram_d)
     );
 
     // ---- life sign: LEDs count on the pixel clock, unless the PC takes them over --
+    logic [7:0] led_count;
     blinky u_blinky (.clk(clk_pix), .rst(rst_pix), .led(led_count));
     assign led = led_override ? led_value : led_count;
 endmodule

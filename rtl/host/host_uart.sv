@@ -1,13 +1,17 @@
 // Host port over a UART: serial line in, register bus out.
 //
-//   rxd -> uart_rx -> fifo_sync -> host_bridge -> register bus
-//   txd <- uart_tx <--------------'
+//   rxd -> uart_rx -> fifo_sync -> pipe_reg -> host_bridge -> register bus
+//   txd <- uart_tx <--------------------------'
 //
 // The FIFO is there because a UART receiver cannot be paused, while the bridge
 // stops taking bytes whenever it is busy with the bus or with a reply. A read
 // takes 3 bytes in and 4 bytes out, so a PC that sends reads without waiting
 // for the replies builds up a backlog of about one byte per read. If the FIFO
 // ever fills, the byte is dropped and rx_overflow pulses for one clock.
+//
+// The FIFO's storage is a block RAM, whose output arrives late in the clock.
+// The pipeline register after it lets the bridge decode each byte from a
+// flip-flop instead, which is what makes this path fit in 10 ns.
 module host_uart #(
     parameter int unsigned CLK_HZ         = 25_000_000,
     parameter int unsigned BAUD           = 1_000_000,
@@ -29,8 +33,9 @@ module host_uart #(
 
     output logic        rx_overflow   // one clock: a received byte was dropped
 );
-    logic [7:0] rx_data, cmd_data, reply_data;
-    logic       rx_valid, fifo_ready, cmd_valid, cmd_ready, reply_valid, reply_ready;
+    logic [7:0] rx_data, fifo_data, cmd_data, reply_data;
+    logic       rx_valid, fifo_ready, fifo_valid, fifo_pop;
+    logic       cmd_valid, cmd_ready, reply_valid, reply_ready;
 
     uart_rx #(.CLK_HZ(CLK_HZ), .BAUD(BAUD)) u_rx (
         .clk(clk), .rst(rst), .rxd(rxd), .data(rx_data), .valid(rx_valid)
@@ -42,6 +47,17 @@ module host_uart #(
         .in_data  (rx_data),
         .in_valid (rx_valid),
         .in_ready (fifo_ready),
+        .out_data (fifo_data),
+        .out_valid(fifo_valid),
+        .out_ready(fifo_pop)
+    );
+
+    pipe_reg #(.WIDTH(8)) u_pipe (
+        .clk      (clk),
+        .rst      (rst),
+        .in_data  (fifo_data),
+        .in_valid (fifo_valid),
+        .in_ready (fifo_pop),
         .out_data (cmd_data),
         .out_valid(cmd_valid),
         .out_ready(cmd_ready)
