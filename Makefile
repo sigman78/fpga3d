@@ -60,6 +60,10 @@ docs/diagrams/%.svg: docs/diagrams/%.mmd docs/diagrams/mermaid.json
 	@test -x $(MMDC) || { echo "Mermaid renderer not installed: run scripts/bootstrap_diagrams.sh"; exit 1; }
 	PATH="$(TOOLS)/node/bin:$$PATH" PUPPETEER_CACHE_DIR=$(TOOLS)/cache/puppeteer \
 	    $(MMDC) -q -c docs/diagrams/mermaid.json -b white -i $< -o $@
+	@# Labels are plain SVG text (htmlLabels off in mermaid.json), one element
+	@# per word with the space in front. Viewers other than browsers drop that
+	@# space unless the file asks for white space to be kept.
+	sed -i '0,/<svg /s//<svg xml:space="preserve" /' $@
 
 # --- host-side checks ---------------------------------------------------------
 
