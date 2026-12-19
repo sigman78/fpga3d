@@ -57,12 +57,14 @@ Thick arrows are valid/ready streams: a word moves in a clock in which the sende
 the receiver says ready. The register bus is one access at a time, and a target may make the
 bridge wait; that is how a memory access from the PC takes as long as the SDRAM needs.
 
-Four users share the controller through `rtl/mem/mem_arbiter.sv`. When more than one asks, the
+Five users share the controller through `rtl/mem/mem_arbiter.sv`. When more than one asks, the
 lowest port wins: the display, which has a deadline, then the self-test, then the PC, then the
-2D accelerator. The arbiter remembers which port each read came from, so every answer goes back
-to whoever asked. While a self-test runs, the PC's accesses wait, so that nothing changes the
-memory between the test's two passes; they also wait while the accelerator draws, so the PC
-reads back what a command drew without asking whether it has finished.
+2D accelerator, then the rasteriser. The arbiter remembers which port each read came from, so
+every answer goes back to whoever asked. While a self-test runs, the PC's accesses wait, so that
+nothing changes the memory between the test's two passes; they also wait while either drawing
+unit draws, so the PC reads back what a command drew without asking whether it has finished.
+The two drawing units take turns: a register write to one waits while the other is busy, so
+what the PC sends is drawn in the order it was sent.
 
 The controller (`rtl/mem/sdram_ctrl.sv`) takes one request per word and leaves the row it used
 open. A request for the same row (512 words) goes straight onto the pins, so a run of nearby
@@ -84,8 +86,8 @@ access in one clock, and the bridge gets the answer from flip-flops in the next,
 decode and the choice among every register's read value do not have to fit in one clock.
 
 Register addresses are listed at the top of `rtl/host/sys_regs.sv`, `rtl/mem/mem_regs.sv`,
-`rtl/mem/mem_bist.sv`, `rtl/video/fb_regs.sv` and `rtl/blit/blit_regs.sv`, and the wire format
-of the host link in `rtl/host/host_bridge.sv`.
+`rtl/mem/mem_bist.sv`, `rtl/video/fb_regs.sv`, `rtl/blit/blit_regs.sv` and
+`rtl/rast/rast_regs.sv`, and the wire format of the host link in `rtl/host/host_bridge.sv`.
 
 ## The 2D accelerator
 
@@ -123,3 +125,49 @@ Inside (`rtl/blit/blit_engine.sv`):
   before the first answer is back.
 
 A 320x240 clear takes about 0.9 ms, a copy of that size about 1.9 ms.
+
+## The rasteriser
+
+`rtl/rast/rasteriser.sv` draws triangles in one colour each, with a depth buffer: of all the
+triangles that cover a pixel, the nearest one shows, whatever order they were drawn in.
+
+The work is split between the PC and the FPGA where the arithmetic changes character:
+
+- **The PC** (`sw/host/raster.py`) does what needs division, once per triangle. It cuts the
+  triangle at its middle corner into at most two **trapezoids** (flat top and bottom, a straight
+  edge on the left and one on the right), and for each works out 19 numbers: the colour, the
+  first row and the number of rows, each edge's starting x and its step per row, and the depth
+  of the first pixel with its step per row and per pixel.
+- **The FPGA** does what happens per row and per pixel, with additions only.
+
+**Which pixels.** Those whose centre is inside the triangle. A centre exactly on an edge counts
+for a left edge or a horizontal top edge and not otherwise, so two triangles that share an edge
+never draw a pixel twice and never leave one out. To make that exact, corners are rounded to
+sixteenths of a pixel once, and from there on nothing is rounded: an edge's position is a whole
+pixel plus a remainder in units of 1/d pixel, and a step adds a whole number and n/d
+(`rtl/rast/rast_edge.sv`, proven in `formal/rast_edge_check.sv`: after a step the position has
+grown by exactly step + n/d). The tests check the result against the plain statement, edge
+equations in exact arithmetic for every pixel, and draw sheets of triangles in which every pixel
+of the surface must be written exactly once (`sim/cocotb/test_raster_model.py`).
+
+**Depth.** 16 bits per pixel in block RAM, one word for each framebuffer pixel
+(`rtl/rast/rast_depth.sv`): 75 block RAMs of 1024 words. Clearing writes the same address of all
+75 at once, so it takes 1024 clocks, not 76,800. Across a triangle the depth is a plane, so it
+is stepped by a constant per pixel (16.16 fixed point). The PC derives depth from 1/z: that is
+what changes evenly across the screen, so the constant step is exact for perspective too.
+
+**Inside** (`rtl/rast/rast_engine.sv`). Per row, four clocks of preparation, in which the edges
+step on. Then one pixel per clock goes into a pipeline that never stops: ask the depth buffer
+(three clocks), compare, and if the pixel is nearer, write the new depth and put the pixel's
+memory address into a small FIFO, from which the memory writes go out as fast as the SDRAM
+takes them. Because the pipeline cannot wait, the engine counts the pixels between the start of
+the pipeline and the exit of the FIFO, and stops walking while that count equals the FIFO's
+size. A pixel that fails the depth test costs one clock and no memory access.
+
+As for the 2D accelerator, a Python model defines what is drawn (`sim/models/raster_model.py`),
+the tests compare every memory write of the hardware with it (`sim/cocotb/test_rasteriser.py`),
+and `python sw/host/raster.py check` does the same on the board with random triangles.
+
+Speed: about 1.1 clocks per pixel, so the FPGA could fill some 70 million pixels a second. What
+limits the demo is the serial line: a trapezoid is 43 bytes, which at 1 Mbaud allows about a
+thousand triangles a second, or 19 per frame at 60 frames a second.

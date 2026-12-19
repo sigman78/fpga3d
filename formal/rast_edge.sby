@@ -1,0 +1,21 @@
+# Proof of rtl/rast/rast_edge.sv; the properties are in formal/rast_edge_check.sv.
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+cover: mode cover
+prove: depth 8
+cover: depth 12
+
+[engines]
+smtbmc yices
+
+[script]
+read_slang --top rast_edge_check -D FORMAL rast_edge_check.sv rast_edge.sv
+prep -top rast_edge_check
+
+[files]
+formal/rast_edge_check.sv
+rtl/rast/rast_edge.sv

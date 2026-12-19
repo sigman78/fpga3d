@@ -21,6 +21,7 @@ flowchart TB
             fbregs["fb_regs<br/>on/off, address<br/>of the picture"]
             fetch["fb_fetch<br/>reads one line<br/>of 320 pixels"]
             blit["blitter<br/>2D accelerator: fill,<br/>outline, copy"]
+            rast["rasteriser<br/>triangles, with a<br/>depth buffer in block RAM"]
             arb["mem_arbiter<br/>display first"]
             ctrl["sdram_ctrl<br/>a word per clock<br/>within a row"]
             sync["sync_ff<br/>synchronisers"]
@@ -51,6 +52,8 @@ flowchart TB
     host -->|register bus| fbregs
     host -->|register bus| blit
     blit -->|requests| arb
+    host -->|register bus| rast
+    rast -->|requests| arb
     fbregs --> fetch
     memregs -->|requests| arb
     bist -->|requests| arb
@@ -80,7 +83,7 @@ flowchart TB
     classDef board fill:#f1f5f9,stroke:#475569,color:#0f172a
     classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
     classDef both fill:#e0f2f1,stroke:#0f766e,color:#0f172a
-    class host,sysregs,memregs,bist,fbregs,fetch,blit,arb,ctrl,sync sysd
+    class host,sysregs,memregs,bist,fbregs,fetch,blit,rast,arb,ctrl,sync sysd
     class timing,pattern,display,enc,blinky pixd
     class ser,gpdi shiftd
     class pll,pads board

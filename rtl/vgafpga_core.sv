@@ -13,6 +13,7 @@
 //   0x02..  rtl/mem/mem_bist.sv    memory self-test
 //   0x03..  rtl/video/fb_regs.sv   framebuffer
 //   0x04..  rtl/blit/blit_regs.sv  2D accelerator
+//   0x05..  rtl/rast/rast_regs.sv  rasteriser (triangles)
 // Any other address reads as zero and ignores writes.
 module vgafpga_core #(
     parameter int unsigned CLK_HZ            = 100_000_000,
@@ -112,8 +113,16 @@ module vgafpga_core #(
     wire         sel_bist = (bus_addr[15:8] == 8'h02);
     wire         sel_fb   = (bus_addr[15:8] == 8'h03);
     wire         sel_blit = (bus_addr[15:8] == 8'h04);
-    logic        sys_ready, mem_ready, bist_ready, fb_ready, blit_ready;
-    logic [31:0] sys_rdata, mem_rdata, bist_rdata, fb_rdata, blit_rdata;
+    wire         sel_rast = (bus_addr[15:8] == 8'h05);
+    logic        sys_ready, mem_ready, bist_ready, fb_ready, blit_ready, rast_ready;
+    logic [31:0] sys_rdata, mem_rdata, bist_rdata, fb_rdata, blit_rdata, rast_rdata;
+
+    // The two drawing units take turns: a write to one waits while the other
+    // is busy, as it waits while its own unit is. So what the PC sends is
+    // drawn in the order it was sent, whichever unit each command is for.
+    logic        blit_busy, rast_busy;
+    wire         blit_wait = bus_write && rast_busy;
+    wire         rast_wait = bus_write && blit_busy;
 
     logic        bus_done;
     wire         tgt_valid = bus_valid && !bus_done;
@@ -121,20 +130,22 @@ module vgafpga_core #(
                            : sel_mem  ? mem_ready
                            : sel_bist ? bist_ready
                            : sel_fb   ? fb_ready
-                           : sel_blit ? blit_ready
+                           : sel_blit ? blit_ready && !blit_wait
+                           : sel_rast ? rast_ready && !rast_wait
                            :            1'b1;
 
-    logic [4:0]  sel_q;
-    logic [31:0] sys_rdata_q, mem_rdata_q, bist_rdata_q, fb_rdata_q, blit_rdata_q;
+    logic [5:0]  sel_q;
+    logic [31:0] sys_rdata_q, mem_rdata_q, bist_rdata_q, fb_rdata_q, blit_rdata_q, rast_rdata_q;
 
     always_ff @(posedge clk) begin
         bus_done     <= !rst && tgt_valid && tgt_ready;
-        sel_q        <= {sel_blit, sel_fb, sel_bist, sel_mem, sel_sys};
+        sel_q        <= {sel_rast, sel_blit, sel_fb, sel_bist, sel_mem, sel_sys};
         sys_rdata_q  <= sys_rdata;
         mem_rdata_q  <= mem_rdata;
         bist_rdata_q <= bist_rdata;
         fb_rdata_q   <= fb_rdata;
         blit_rdata_q <= blit_rdata;
+        rast_rdata_q <= rast_rdata;
     end
 
     assign bus_ready = bus_done;
@@ -142,7 +153,8 @@ module vgafpga_core #(
                      | ({32{sel_q[1]}} & mem_rdata_q)
                      | ({32{sel_q[2]}} & bist_rdata_q)
                      | ({32{sel_q[3]}} & fb_rdata_q)
-                     | ({32{sel_q[4]}} & blit_rdata_q);
+                     | ({32{sel_q[4]}} & blit_rdata_q)
+                     | ({32{sel_q[5]}} & rast_rdata_q);
 
     sys_regs u_sys_regs (
         .clk         (clk),
@@ -160,12 +172,13 @@ module vgafpga_core #(
         .led_override(led_override)
     );
 
-    // ---- memory: four users, one SDRAM controller ------------------------------
+    // ---- memory: five users, one SDRAM controller ------------------------------
     // rtl/mem/mem_arbiter.sv shares the controller, lowest port first:
     //   0  the display, which must have each line in time
     //   1  the self-test
     //   2  the PC
     //   3  the 2D accelerator
+    //   4  the rasteriser
     // Two pipeline registers, each registered in both directions, keep the
     // logic between flip-flops short enough for a 10 ns clock. One sits
     // between the PC's requests and the arbiter: those come out of the bus
@@ -181,11 +194,11 @@ module vgafpga_core #(
     // a write that the PC finished just before starting the test, if it is
     // still in the register, is written after the test rather than during it.
     //
-    // While the 2D accelerator draws, the PC's accesses wait as well, so the
-    // PC reads back what a command drew without asking whether it is done.
-    // The other order holds too: the PC comes before the accelerator in the
-    // arbiter, so a write the PC made before a command reaches the memory
-    // before anything the command does.
+    // While the 2D accelerator or the rasteriser draws, the PC's accesses
+    // wait as well, so the PC reads back what a command drew without asking
+    // whether it is done. The other order holds too: the PC comes before
+    // both in the arbiter, so a write the PC made before a command reaches
+    // the memory before anything the command does.
     logic        mem_req_valid, mem_req_ready, mem_req_write, mem_rsp_valid;
     logic [23:0] mem_req_addr;
     logic [15:0] mem_req_wdata;
@@ -197,9 +210,13 @@ module vgafpga_core #(
     logic        fb_req_valid, fb_req_ready, fb_rsp_valid;
     logic [23:0] fb_req_addr;
 
-    logic        blit_busy, blit_req_valid, blit_req_ready, blit_req_write, blit_rsp_valid;
+    logic        blit_req_valid, blit_req_ready, blit_req_write, blit_rsp_valid;
     logic [23:0] blit_req_addr;
     logic [15:0] blit_req_wdata;
+
+    logic        rast_req_valid, rast_req_ready;
+    logic [23:0] rast_req_addr;
+    logic [15:0] rast_req_wdata;
 
     logic        pc_req_valid, pc_req_ready, pc_req_write;
     logic [23:0] pc_req_addr;
@@ -214,17 +231,20 @@ module vgafpga_core #(
     logic [23:0] req_addr;
     logic [15:0] req_wdata, rsp_rdata, user_rdata;
 
-    logic [3:0]  arb_ready, arb_rsp_valid;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [4:0]  arb_ready, arb_rsp_valid;   // the rasteriser only writes: no answers for it
+    /* verilator lint_on UNUSEDSIGNAL */
     assign fb_req_ready   = arb_ready[0];
     assign bist_req_ready = arb_ready[1];
     assign pc_req_ready   = arb_ready[2];
     assign blit_req_ready = arb_ready[3];
+    assign rast_req_ready = arb_ready[4];
     assign fb_rsp_valid   = arb_rsp_valid[0];
     assign bist_rsp_valid = arb_rsp_valid[1];
     assign mem_rsp_valid  = arb_rsp_valid[2];
     assign blit_rsp_valid = arb_rsp_valid[3];
 
-    wire pc_hold = bist_busy || blit_busy;
+    wire pc_hold = bist_busy || blit_busy || rast_busy;
     assign mem_req_ready = mem_pipe_ready && !pc_hold;
 
     pipe_reg #(.WIDTH(1 + 24 + 16), .REGISTER_READY(1'b1)) u_pc_pipe (
@@ -238,14 +258,14 @@ module vgafpga_core #(
         .out_ready(pc_req_ready)
     );
 
-    mem_arbiter #(.PORTS(4), .AW(24)) u_arbiter (
+    mem_arbiter #(.PORTS(5), .AW(24)) u_arbiter (
         .clk         (clk),
         .rst         (rst),
-        .req_valid   ({blit_req_valid, pc_req_valid && !bist_busy, bist_req_valid, fb_req_valid}),
+        .req_valid   ({rast_req_valid, blit_req_valid, pc_req_valid && !bist_busy, bist_req_valid, fb_req_valid}),
         .req_ready   (arb_ready),
-        .req_write   ({blit_req_write, pc_req_write, bist_req_write, 1'b0}),
-        .req_addr    ({blit_req_addr, pc_req_addr, bist_req_addr, fb_req_addr}),
-        .req_wdata   ({blit_req_wdata, pc_req_wdata, bist_req_wdata, 16'h0000}),
+        .req_write   ({1'b1, blit_req_write, pc_req_write, bist_req_write, 1'b0}),
+        .req_addr    ({rast_req_addr, blit_req_addr, pc_req_addr, bist_req_addr, fb_req_addr}),
+        .req_wdata   ({rast_req_wdata, blit_req_wdata, pc_req_wdata, bist_req_wdata, 16'h0000}),
         .rsp_valid   (arb_rsp_valid),
         .rsp_rdata   (user_rdata),
         .out_valid   (sel_req_valid),
@@ -309,7 +329,7 @@ module vgafpga_core #(
     blitter #(.WIDTH(H_ACTIVE / 2), .HEIGHT(V_ACTIVE / 2), .AW(24)) u_blitter (
         .clk      (clk),
         .rst      (rst),
-        .bus_valid(tgt_valid && sel_blit),
+        .bus_valid(tgt_valid && sel_blit && !blit_wait),
         .bus_write(bus_write),
         .bus_addr (bus_addr[7:0]),
         .bus_wdata(bus_wdata),
@@ -323,6 +343,28 @@ module vgafpga_core #(
         .req_wdata(blit_req_wdata),
         .rsp_valid(blit_rsp_valid),
         .rsp_rdata(user_rdata)
+    );
+
+    // Its depth buffer has one word for each pixel of the framebuffer.
+    rasteriser #(
+        .WIDTH      (H_ACTIVE / 2),
+        .HEIGHT     (V_ACTIVE / 2),
+        .AW         (24),
+        .DEPTH_WORDS((H_ACTIVE / 2) * (V_ACTIVE / 2))
+    ) u_rasteriser (
+        .clk      (clk),
+        .rst      (rst),
+        .bus_valid(tgt_valid && sel_rast && !rast_wait),
+        .bus_write(bus_write),
+        .bus_addr (bus_addr[7:0]),
+        .bus_wdata(bus_wdata),
+        .bus_ready(rast_ready),
+        .bus_rdata(rast_rdata),
+        .busy     (rast_busy),
+        .req_valid(rast_req_valid),
+        .req_ready(rast_req_ready),
+        .req_addr (rast_req_addr),
+        .req_wdata(rast_req_wdata)
     );
 
     sdram_ctrl #(

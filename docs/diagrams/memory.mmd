@@ -14,13 +14,15 @@ flowchart TB
     dec <-->|0x02| bist["mem_bist<br/>fills and checks<br/>all 16M words"]
     dec <-->|0x03| fbregs["fb_regs<br/>on/off, address<br/>of the picture"]
     dec <-->|0x04| blit["blitter<br/>fill, outline, copy;<br/>reads a row, then writes it"]
+    dec <-->|0x05| rast["rasteriser<br/>trapezoids; writes the pixels<br/>that pass the depth test"]
 
     fbregs --> fetch["fb_fetch<br/>320 reads per line<br/>for the display"]
     memregs ==> p2["pipe_reg<br/>registered in both directions"]
     fetch ==>|"port 0"| arb{{"mem_arbiter<br/>lowest port first,<br/>one request in a register"}}
     bist ==>|"port 1"| arb
-    p2 ==>|"port 2, held back during<br/>a self-test and while<br/>the blitter draws"| arb
+    p2 ==>|"port 2, held back during<br/>a self-test and while<br/>anything draws"| arb
     blit ==>|"port 3"| arb
+    rast ==>|"port 4"| arb
     arb ==> p3["pipe_reg<br/>registered in both directions"]
     p3 ==> ctrl["sdram_ctrl<br/>start-up, refresh;<br/>a word per clock within a row,<br/>several clocks to change row"]
     ctrl -.->|"read data,<br/>to whoever asked"| arb
@@ -37,6 +39,6 @@ flowchart TB
     classDef sysd fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
     classDef board fill:#f1f5f9,stroke:#475569,color:#0f172a
     classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
-    class rx,fifo,p1,bridge,tx,dec,sysregs,memregs,bist,fbregs,blit,fetch,arb,p2,p3,ctrl sysd
+    class rx,fifo,p1,bridge,tx,dec,sysregs,memregs,bist,fbregs,blit,rast,fetch,arb,p2,p3,ctrl sysd
     class out,inreg board
     class rxd,txd,chip ext

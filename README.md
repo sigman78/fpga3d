@@ -41,9 +41,9 @@ rtl/              board-independent SystemVerilog
 boards/ulx3s/     top-level wrapper and pin constraints for the ULX3S
 sim/verilator/    C++ testbenches
 sim/cocotb/       Python testbenches, run by pytest
-sim/models/       simulation models of external chips, reference model of the 2D accelerator
+sim/models/       simulation model of the SDRAM, reference models of the drawing units
 formal/           SymbiYosys jobs
-sw/host/          PC-side Python tools: host link, drawing library and demo
+sw/host/          PC-side Python tools: host link, drawing libraries and demos
 scripts/          bootstrap, docs fetch, worklog helper, SDRAM timing scan
 docs/             plan, design overview with block diagrams, worklog, board and vendor reference
 ```
@@ -51,11 +51,15 @@ docs/             plan, design overview with block diagrams, worklog, board and 
 ## Drawing
 
 The FPGA fills rectangles, draws outlines and copies rectangles between pictures in its memory
-on its own; the PC only says where (`rtl/blit/`, see `docs/design.md`):
+on its own; the PC only says where (`rtl/blit/`). It also fills triangles, with a depth buffer
+that decides pixel by pixel which triangle is in front (`rtl/rast/`). Both are described in
+`docs/design.md`.
 
 ```
 python sw/host/gfx.py demo      # sprites bouncing over a background, Ctrl-C stops it
 python sw/host/gfx.py check     # random drawing, compared with the reference model
+python sw/host/raster.py demo   # solids turning through each other
+python sw/host/raster.py check  # random triangles, compared with the reference model
 ```
 
 ```python
@@ -69,6 +73,15 @@ with HostLink() as link:
     g.box(18, 28, 104, 54, rgb(255, 255, 255))
     g.copy(20, 30, 100, 50, 150, 120)              # that rectangle again, further down
     g.show()
+```
+
+```python
+from raster import Raster
+
+    r = Raster(link)
+    r.clear_depth()
+    # corners are (x, y, depth): x, y in pixels, depth 0 (near) to 65535 (far)
+    r.triangle((160, 20, 100), (300, 200, 100), (20, 220, 100), rgb(255, 160, 0))
 ```
 
 ## Licence

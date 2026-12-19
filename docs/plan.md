@@ -39,7 +39,7 @@ Each phase ends with something visible on the board and a set of tests that stay
 | 2 | Host link and formal basics | PC reads and writes FPGA registers over UART; FIFO and UART proven with SymbiYosys |
 | 3 | SDRAM and framebuffer | Image uploaded from the PC is stored in SDRAM and scanned out tear-free; SDRAM timing rules proven |
 | 4 | 2D accelerator | The FPGA fills, outlines and copies rectangles on command; sprites move over a background at 60 frames a second; RTL makes the same memory accesses as the reference model |
-| 5 | First triangles | Spinning flat-shaded, Z-buffered cube at 320×240; RTL output matches the golden model bit for bit |
+| 5 | First triangles | Turning flat-shaded, depth-buffered solids at 320×240; RTL makes the same memory writes as the reference model |
 | 6 | Voodoo-era features | Gouraud, perspective-correct textures, bilinear filter, alpha blend, fog, dithering |
 | 7 | Scale-up | 640×480 native, textures in SDRAM with a block-RAM cache, faster host link, more pixels per clock |
 
@@ -162,3 +162,19 @@ Phase 4:
    default is 255. On the board: self-test 0.42 s a pass (80 M words/s), drawing check and demo
    as before. To return to 100 MHz the controller's row comparison should move a stage earlier
    first (`docs/hist/2026-12-19-2d-accelerator.md`, "An idea not built").
+
+Phase 5:
+1. Done: the rasteriser, `rtl/rast/` (registers at 0x05xx, fifth user of the memory). The PC
+   cuts a triangle into at most two trapezoids and works out 19 parameter words for each
+   (`sw/host/raster.py`); the FPGA walks the rows and pixels with additions only. Edges step
+   exactly (a whole pixel plus a remainder, `rtl/rast/rast_edge.sv`, proven), so the pixels drawn
+   are exactly those whose centres are inside, and triangles that share an edge share no pixel.
+   The depth buffer is 76,800 x 16 bits in 75 block RAMs and clears in 1024 clocks.
+   `sim/models/raster_model.py` defines what is drawn; `sim/cocotb/test_raster_model.py` checks
+   model and setup against the edge equations in exact arithmetic, `test_rasteriser.py` checks
+   that the hardware makes the same memory writes as the model. The two drawing units take
+   turns, so rectangles and triangles come out in the order sent. About 1.1 clocks per pixel.
+   On the board: `raster.py check` (random triangles and rectangles against the models) passes,
+   and the demo turns a cube and an octahedron through each other at 60 frames a second. All
+   eight place-and-route seeds meet 83.3 MHz (91 to 106 MHz).
+   The serial line is now the limit: 43 bytes per trapezoid, about 19 triangles per frame.
