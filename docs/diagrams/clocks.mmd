@@ -1,0 +1,39 @@
+---
+title: Clocks, resets and clock-domain crossings
+---
+flowchart LR
+    osc["25 MHz<br/>oscillator"] --> pll["pll_sys<br/>internal oscillator<br/>at 500 MHz"]
+    fire["FIRE1 button"] --> arst{{"reset while the PLL<br/>is not locked<br/>or FIRE1 is held"}}
+    pll -.->|locked| arst
+    async["buttons,<br/>serial input"]
+
+    pll -->|"/ 5, delayed 198 deg"| csdram["clk_sdram<br/>100 MHz"]
+    pll -->|"/ 5"| csys["clk_sys<br/>100 MHz"]
+    pll -->|"/ 20"| cpix["clk_pix<br/>25 MHz"]
+    pll -->|"/ 4"| cshift["clk_shift<br/>125 MHz"]
+
+    csdram --> dsdram["SDRAM clock pin only"]
+    csys --> dsys["host port, register bus,<br/>sys_regs, mem_regs, mem_bist,<br/>sdram_ctrl, SDRAM pin registers"]
+    cpix --> dpix["video_timing, test_pattern,<br/>tmds_encoder, blinky"]
+    cshift --> dshift["tmds_serializer,<br/>GPDI output cells"]
+
+    arst ==>|reset_sync| dsys
+    arst ==>|reset_sync| dpix
+    arst ==>|reset_sync| dshift
+
+    dpix -.->|"vsync: registered, then<br/>sync_ff (2 flip-flops)"| dsys
+    dpix -.->|"TMDS symbols: same PLL,<br/>5x clock, loaded mid-pixel"| dshift
+    async -.->|"sync_ff<br/>(2 flip-flops)"| dsys
+
+    classDef sysd fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
+    classDef pixd fill:#dcfce7,stroke:#15803d,color:#0f172a
+    classDef shiftd fill:#fef3c7,stroke:#b45309,color:#0f172a
+    classDef sdramd fill:#fae8ff,stroke:#a21caf,color:#0f172a
+    classDef board fill:#f1f5f9,stroke:#475569,color:#0f172a
+    classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
+    class csys,dsys sysd
+    class cpix,dpix pixd
+    class cshift,dshift shiftd
+    class csdram,dsdram sdramd
+    class pll,arst board
+    class osc,fire,async ext

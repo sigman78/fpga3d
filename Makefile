@@ -33,10 +33,10 @@ SDRAM_READ_DELAY ?= 6
 # How many lint runs, test files and formal jobs to run side by side.
 JOBS ?= $(shell nproc)
 
-.PHONY: help bootstrap docs lint synth pnr bit prog flash sim view test formal check clean
+.PHONY: help bootstrap docs diagrams lint synth pnr bit prog flash sim view test formal check clean
 
 help:
-	@echo "setup:   bootstrap  docs"
+	@echo "setup:   bootstrap  docs  diagrams (render docs/diagrams/*.mmd, see scripts/bootstrap_diagrams.sh)"
 	@echo "checks:  lint  sim  test  formal  check (= all four); run side by side, JOBS=N to limit"
 	@echo "view:    live window showing the simulated video output (needs libsdl2-dev)"
 	@echo "build:   synth  pnr  bit"
@@ -48,6 +48,18 @@ bootstrap:
 
 docs:
 	./scripts/fetch_docs.sh
+
+# Block diagrams: Mermaid sources rendered to SVG. The SVG files are committed;
+# the renderer is only needed to change one (scripts/bootstrap_diagrams.sh).
+MMDC     := $(TOOLS)/mermaid/node_modules/.bin/mmdc
+DIAGRAMS := $(patsubst %.mmd,%.svg,$(sort $(wildcard docs/diagrams/*.mmd)))
+
+diagrams: $(DIAGRAMS)
+
+docs/diagrams/%.svg: docs/diagrams/%.mmd docs/diagrams/mermaid.json
+	@test -x $(MMDC) || { echo "Mermaid renderer not installed: run scripts/bootstrap_diagrams.sh"; exit 1; }
+	PATH="$(TOOLS)/node/bin:$$PATH" PUPPETEER_CACHE_DIR=$(TOOLS)/cache/puppeteer \
+	    $(MMDC) -q -c docs/diagrams/mermaid.json -b white -i $< -o $@
 
 # --- host-side checks ---------------------------------------------------------
 

@@ -3,6 +3,8 @@
 | File | What it is |
 | --- | --- |
 | `plan.md` | Scope, roadmap and current next steps |
+| `design.md` | Block diagrams: blocks, clock domains and crossings, the path from the PC to the SDRAM |
+| `diagrams/` | Mermaid sources of those diagrams and their rendered SVG (`make diagrams`) |
 | `worklog.md` | Append-only log, one line per completed step |
 | `board/` | ULX3S files from [emard/ulx3s](https://github.com/emard/ulx3s), licence in `board/LICENSE-ulx3s.md` |
 | `vendor/` | Vendor PDFs, gitignored. Run `make docs` after a fresh clone |

@@ -1,0 +1,71 @@
+---
+title: System overview - blocks grouped by clock
+---
+flowchart TB
+    pc["PC<br/>sw/host/hostlink.py"]
+    ftdi["FT231X<br/>USB serial<br/>1 Mbaud"]
+    osc["25 MHz<br/>oscillator"]
+    btn["Buttons"]
+    leds["8 LEDs"]
+    sdram[("SDRAM<br/>IS42S16160G<br/>16M x 16 bit")]
+    monitor["Monitor<br/>640x480, 60 Hz"]
+
+    subgraph fpga["ECP5-85F - boards/ulx3s/top_ulx3s.sv"]
+        pll["pll_sys<br/>PLL"]
+
+        subgraph sys["clk_sys 100 MHz - rtl/vgafpga_core.sv"]
+            host["host_uart<br/>serial bytes<br/>to register bus"]
+            sysregs["sys_regs<br/>ID, LEDs, buttons,<br/>frame counter"]
+            memregs["mem_regs<br/>word access<br/>for the PC"]
+            bist["mem_bist<br/>self-test"]
+            ctrl["sdram_ctrl<br/>one word<br/>per request"]
+            sync["sync_ff<br/>synchronisers"]
+        end
+
+        pads["sdram_pads<br/>registers in<br/>the I/O cells"]
+
+        subgraph pix["clk_pix 25 MHz"]
+            timing["video_timing<br/>x, y, sync"]
+            pattern["test_pattern"]
+            enc["tmds_encoder<br/>x3"]
+            blinky["blinky<br/>life sign"]
+        end
+
+        subgraph shift["clk_shift 125 MHz"]
+            ser["tmds_serializer"]
+            gpdi["gpdi_out<br/>DDR output cells"]
+        end
+    end
+
+    pc <-->|USB| ftdi
+    ftdi <-->|rxd / txd| host
+    host -->|register bus| sysregs
+    host -->|register bus| memregs
+    host -->|register bus| bist
+    memregs -->|requests| ctrl
+    bist -->|requests| ctrl
+    ctrl <--> pads
+    pads <-->|"command, address,<br/>16 data lines"| sdram
+
+    osc --> pll
+    pll -.->|"clk_sdram<br/>100 MHz, delayed"| pads
+
+    timing --> pattern --> enc --> ser --> gpdi
+    gpdi -->|"GPDI: 3 data lanes<br/>+ clock, 250 Mbit/s"| monitor
+
+    timing -.->|vsync| sync
+    btn -.-> sync
+    sync --> sysregs
+    sysregs --> leds
+    blinky --> leds
+
+    classDef sysd fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
+    classDef pixd fill:#dcfce7,stroke:#15803d,color:#0f172a
+    classDef shiftd fill:#fef3c7,stroke:#b45309,color:#0f172a
+    classDef board fill:#f1f5f9,stroke:#475569,color:#0f172a
+    classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
+    class host,sysregs,memregs,bist,ctrl,sync sysd
+    class timing,pattern,enc,blinky pixd
+    class ser,gpdi shiftd
+    class pll,pads board
+    class pc,ftdi,osc,btn,leds,sdram,monitor ext

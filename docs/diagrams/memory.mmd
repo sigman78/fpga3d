@@ -1,0 +1,36 @@
+---
+title: From a serial byte to the SDRAM chip (all on clk_sys, 100 MHz)
+---
+flowchart TB
+    rxd(["rxd from the PC"]) --> rx["uart_rx"]
+    rx --> fifo["fifo_sync, 1024 bytes"]
+    fifo ==> p1["pipe_reg"]
+    p1 ==> bridge["host_bridge<br/>command bytes to bus accesses"]
+    bridge ==> tx["uart_tx"] --> txd(["txd to the PC"])
+
+    bridge <-->|"register bus: 16-bit address, 32-bit data"| dec{{"top address byte"}}
+    dec <-->|0x00| sysregs["sys_regs<br/>ID, LEDs, buttons,<br/>frame counter"]
+    dec <-->|0x01| memregs["mem_regs<br/>address, data, status"]
+    dec <-->|0x02| bist["mem_bist<br/>fills and checks<br/>all 16M words"]
+
+    memregs ==>|requests| mux{{"self-test running?"}}
+    bist ==>|requests| mux
+    mux ==> p2["pipe_reg<br/>registered in both directions"]
+    p2 ==> ctrl["sdram_ctrl<br/>start-up, refresh,<br/>8 clocks per access"]
+    ctrl -.->|"read data,<br/>to whoever asked"| mux
+
+    subgraph pads["boards/ulx3s/sdram_pads.sv"]
+        out["2 register stages out"]
+        inreg["1 register stage in"]
+    end
+    ctrl -->|"command, address,<br/>write data"| out
+    out --> chip[("SDRAM<br/>IS42S16160G")]
+    chip --> inreg
+    inreg -->|"read data, 6 clocks<br/>after the READ command"| ctrl
+
+    classDef sysd fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
+    classDef board fill:#f1f5f9,stroke:#475569,color:#0f172a
+    classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
+    class rx,fifo,p1,bridge,tx,dec,sysregs,memregs,bist,mux,p2,ctrl sysd
+    class out,inreg board
+    class rxd,txd,chip ext

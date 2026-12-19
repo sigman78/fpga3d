@@ -43,5 +43,5 @@ sim/models/       simulation models of external chips
 formal/           SymbiYosys jobs
 sw/host/          PC-side Python tools
 scripts/          bootstrap, docs fetch, worklog helper, SDRAM timing scan
-docs/             plan, worklog, board and vendor reference
+docs/             plan, design overview with block diagrams, worklog, board and vendor reference
 ```
