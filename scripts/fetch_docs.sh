@@ -33,6 +33,7 @@ docs/vendor/ecp5-power-FPGA-TN-02210.pdf|$LATTICE=50468
 docs/vendor/ecp5-sysdsp-FPGA-TN-02205.pdf|$LATTICE=50469
 docs/vendor/dvi-1.0-spec.pdf|https://glenwing.github.io/docs/DVI-1.0.pdf
 docs/vendor/sdram-micron-256mb-sdr-MT48LC16M16A2.pdf|https://xdevs.com/doc/_Datasheets/RAM.SDRAM/MT48LC16M16A2P.pdf
+docs/vendor/sdram-issi-IS42S16160J.pdf|https://community.nxp.com/pwmxy87654/attachments/pwmxy87654/imxrt/7518/1/42-45S83200J-16160J.pdf
 docs/vendor/flash-winbond-W25Q128JV.pdf|https://www.winbond.com/resource-files/W25Q128JV%20RevI%2008232021%20Plus.pdf
 "
 

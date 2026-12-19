@@ -68,15 +68,12 @@ Each phase ends with something visible on the board and a set of tests that stay
 - **Formal in the open-source flow** is built around immediate `assert`/`assume`/`cover` in clocked
   blocks with `$past`. Treat SVA sequence and property syntax as something to try, not rely on.
 - **SDRAM part depends on the board batch** (table at the end of `board/ulx3s-manual.md`): most
-  boards carry a 32 MB IS42S16160G-7, some a 64 MB AS4C32M16SB. Check the chip marking before Phase 3.
+  boards carry a 32 MB IS42S16160G-7, some a 64 MB AS4C32M16SB. This board has the IS42S16160G; the
+  controller's timing figures are the worst case over both, so only the address width would differ.
 
 ## Immediate steps
 
 Phase 0 is closed: the blinky bitstream runs on the board (ULX3S 85K v3.0.8).
-
-Still needed from the host side:
-
-1. Read the SDRAM marking off the chip and note it in the worklog (before Phase 3).
 
 Phase 1:
 
@@ -106,6 +103,14 @@ Phase 2:
    On the board: 1 ms per round trip, 14 k writes/s, 23 k reads/s, self-test passes. Phase 2
    closed.
 
-Phase 3, next: SDRAM controller (read the chip marking first), then a framebuffer in SDRAM shown
-on the display and filled from the PC. The single-register write (7 bytes for 4) is too slow for
-whole images, so a block-write command comes with it.
+Phase 3:
+
+1. Done: `rtl/mem/sdram_ctrl.sv`, one word per request, timing worked out from datasheet
+   nanoseconds and the clock frequency. Every datasheet rule and the refresh interval are proven
+   by induction at two clock speeds; `sim/models/sdram_model.sv` checks the same rules in
+   simulated time. `rtl/mem/mem_regs.sv` gives the PC word access; `hostlink.py memtest` passes on
+   the board's IS42S16160G at 25 MHz (data and address lines, 32 k-word block, 60 s retention).
+2. Next: block write and read commands on the host link (a single-register write spends 7 bytes
+   per 16-bit word), then a 320x240 framebuffer in SDRAM, scanned out pixel-doubled and filled
+   from the PC. Scan-out needs several words per access (bursts) and an arbiter between the
+   display and the host; a faster memory clock and a full-memory self-test come with that.

@@ -25,6 +25,7 @@ serial port:
 ```bash
 python sw/host/hostlink.py info   # show the system registers
 python sw/host/hostlink.py test   # exercise the link
+python sw/host/hostlink.py memtest   # test the SDRAM
 ```
 
 Removing `.tools/`, `.venv/` and `build/` returns the checkout to a clean state.
@@ -36,6 +37,7 @@ rtl/              board-independent SystemVerilog
 boards/ulx3s/     top-level wrapper and pin constraints for the ULX3S
 sim/verilator/    C++ testbenches
 sim/cocotb/       Python testbenches, run by pytest
+sim/models/       simulation models of external chips
 formal/           SymbiYosys jobs
 sw/host/          PC-side Python tools
 scripts/          bootstrap, docs fetch, worklog helper

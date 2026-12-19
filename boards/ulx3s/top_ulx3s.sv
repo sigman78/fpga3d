@@ -9,6 +9,16 @@ module top_ulx3s #(
     output logic [3:0] gpdi_dp,    // video: blue, green, red, clock
     input  logic       ftdi_txd,   // USB serial, named from the FTDI side: PC -> FPGA
     output logic       ftdi_rxd,   // FPGA -> PC
+    output logic        sdram_clk,
+    output logic        sdram_cke,
+    output logic        sdram_csn,
+    output logic        sdram_rasn,
+    output logic        sdram_casn,
+    output logic        sdram_wen,
+    output logic [1:0]  sdram_ba,
+    output logic [12:0] sdram_a,
+    output logic [1:0]  sdram_dqm,
+    inout  wire  [15:0] sdram_d,
     output logic       wifi_gpio0
 );
     // Held high so the on-board ESP32 boots normally (see docs/board/ulx3s-manual.md).
@@ -94,20 +104,90 @@ module top_ulx3s #(
     logic [7:0] led_value, led_count;
     logic       led_override;
 
+    // The top byte of the bus address picks the target: 0x00.. system
+    // registers, 0x01.. memory access. Anything else reads as zero.
+    wire         sel_sys = (bus_addr[15:8] == 8'h00);
+    wire         sel_mem = (bus_addr[15:8] == 8'h01);
+    logic        sys_ready, mem_ready;
+    logic [31:0] sys_rdata, mem_rdata;
+
+    assign bus_ready = sel_sys ? sys_ready : sel_mem ? mem_ready : 1'b1;
+    assign bus_rdata = sel_sys ? sys_rdata : sel_mem ? mem_rdata : '0;
+
     sys_regs u_sys_regs (
         .clk         (clk_pix),
         .rst         (rst_pix),
-        .bus_valid   (bus_valid),
+        .bus_valid   (bus_valid && sel_sys),
         .bus_write   (bus_write),
         .bus_addr    (bus_addr),
         .bus_wdata   (bus_wdata),
-        .bus_ready   (bus_ready),
-        .bus_rdata   (bus_rdata),
+        .bus_ready   (sys_ready),
+        .bus_rdata   (sys_rdata),
         .buttons     (btn_sync),
         .frame_tick  (x == '0 && y == '0),
         .rx_overflow (rx_overflow),
         .led_value   (led_value),
         .led_override(led_override)
+    );
+
+    // ---- SDRAM: controller, pads, and word-at-a-time access for the PC ---------
+    logic        mem_req_valid, mem_req_ready, mem_req_write, mem_rsp_valid, mem_init_done;
+    logic [23:0] mem_req_addr;
+    logic [15:0] mem_req_wdata, mem_rsp_rdata;
+    logic [15:0] sdram_dq_out, sdram_dq_in;
+    logic        sdram_dq_oe;
+
+    mem_regs u_mem_regs (
+        .clk      (clk_pix),
+        .rst      (rst_pix),
+        .bus_valid(bus_valid && sel_mem),
+        .bus_write(bus_write),
+        .bus_addr (bus_addr[7:0]),
+        .bus_wdata(bus_wdata),
+        .bus_ready(mem_ready),
+        .bus_rdata(mem_rdata),
+        .req_valid(mem_req_valid),
+        .req_ready(mem_req_ready),
+        .req_write(mem_req_write),
+        .req_addr (mem_req_addr),
+        .req_wdata(mem_req_wdata),
+        .rsp_valid(mem_rsp_valid),
+        .rsp_rdata(mem_rsp_rdata),
+        .init_done(mem_init_done)
+    );
+
+    sdram_ctrl #(.CLK_HZ(25_000_000), .CAS_LATENCY(2)) u_sdram (
+        .clk         (clk_pix),
+        .rst         (rst_pix),
+        .req_valid   (mem_req_valid),
+        .req_ready   (mem_req_ready),
+        .req_write   (mem_req_write),
+        .req_addr    (mem_req_addr),
+        .req_wdata   (mem_req_wdata),
+        .rsp_valid   (mem_rsp_valid),
+        .rsp_rdata   (mem_rsp_rdata),
+        .init_done   (mem_init_done),
+        .sdram_csn   (sdram_csn),
+        .sdram_rasn  (sdram_rasn),
+        .sdram_casn  (sdram_casn),
+        .sdram_wen   (sdram_wen),
+        .sdram_ba    (sdram_ba),
+        .sdram_a     (sdram_a),
+        .sdram_dqm   (sdram_dqm),
+        .sdram_dq_out(sdram_dq_out),
+        .sdram_dq_oe (sdram_dq_oe),
+        .sdram_dq_in (sdram_dq_in)
+    );
+
+    assign sdram_cke = 1'b1;  // clock always enabled
+
+    sdram_pads u_sdram_pads (
+        .clk      (clk_pix),
+        .sdram_clk(sdram_clk),
+        .sdram_d  (sdram_d),
+        .dq_out   (sdram_dq_out),
+        .dq_oe    (sdram_dq_oe),
+        .dq_in    (sdram_dq_in)
     );
 
     // ---- life sign: LEDs count on the pixel clock, unless the PC takes them over --

@@ -13,9 +13,11 @@ From the shell (after `source scripts/env.sh`):
     python sw/host/hostlink.py read 0x0004
     python sw/host/hostlink.py write 0x0008 0x1ff
     python sw/host/hostlink.py test
+    python sw/host/hostlink.py memtest
 
-The wire format is in rtl/host/host_bridge.sv and the register table in
-rtl/host/sys_regs.sv; the addresses below must stay in step with that table.
+The wire format is in rtl/host/host_bridge.sv and the register tables in
+rtl/host/sys_regs.sv and rtl/mem/mem_regs.sv; the addresses below must stay in
+step with those tables.
 """
 
 import argparse
@@ -31,6 +33,11 @@ LED = 0x0008
 BUTTONS = 0x000C
 FRAMES = 0x0010
 STATUS = 0x0014
+
+MEM_ADDR = 0x0100
+MEM_DATA = 0x0104
+MEM_STATUS = 0x0108
+MEM_WORDS = 1 << 24  # 16-bit words in the SDRAM
 
 ID_VALUE = 0x5647_0001
 LED_OVERRIDE = 0x100
@@ -96,6 +103,16 @@ class HostLink:
                 raise HostLinkError(f"expected {4 * len(batch)} reply bytes, got {len(reply)}")
             values += [int.from_bytes(reply[j : j + 4], "little") for j in range(0, len(reply), 4)]
         return values
+
+
+    def mem_write(self, addr, words):
+        """Write 16-bit words to the SDRAM, starting at word address addr."""
+        self.write_many([(MEM_ADDR, addr)] + [(MEM_DATA, word) for word in words])
+
+    def mem_read(self, addr, count):
+        """Read count 16-bit words from the SDRAM, starting at word address addr."""
+        self.write(MEM_ADDR, addr)
+        return self.read_many([MEM_DATA] * count)
 
 
 def _write_cmd(addr, value):
@@ -208,6 +225,80 @@ def cmd_test(link, args):
     return 1 if failures else 0
 
 
+def cmd_memtest(link, args):
+    failures = []
+
+    def check(name, ok, detail=""):
+        print(f"{name:<34s} {'ok' if ok else 'FAIL'}{'  ' + detail if detail else ''}")
+        if not ok:
+            failures.append(name)
+
+    def first_difference(want, got):
+        for i, (a, b) in enumerate(zip(want, got)):
+            if a != b:
+                return f"first difference at +{i}: wrote 0x{a:04x}, read 0x{b:04x}"
+        return ""
+
+    rng = random.Random(args.seed)
+    check("SDRAM start-up finished", link.read(MEM_STATUS) == 1)
+
+    # Data lines: one bit set, then one bit clear, in a single word.
+    patterns = [1 << bit for bit in range(16)] + [0xFFFF ^ (1 << bit) for bit in range(16)] + [0x0000, 0xFFFF]
+    back = []
+    for pattern in patterns:
+        link.mem_write(0x000000, [pattern])
+        back += link.mem_read(0x000000, 1)
+    check("data lines (walking bit)", back == patterns, first_difference(patterns, back))
+
+    # Address lines: a different value at address 0 and at each address with a
+    # single bit set. A stuck or shorted line makes two of them the same cell.
+    addrs = [0] + [1 << bit for bit in range(24)]
+    values = [rng.getrandbits(16) for _ in addrs]
+    for addr, value in zip(addrs, values):
+        link.mem_write(addr, [value])
+    back = [link.mem_read(addr, 1)[0] for addr in addrs]
+    check("address lines (bank, row, column)", back == values, first_difference(values, back))
+
+    # A block of random words across a row boundary and a bank boundary.
+    base = (1 << 22) - args.words // 2
+    block = [rng.getrandbits(16) for _ in range(args.words)]
+    start = time.perf_counter()
+    link.mem_write(base, block)
+    wrote = time.perf_counter() - start
+    start = time.perf_counter()
+    back = link.mem_read(base, args.words)
+    took = time.perf_counter() - start
+    check(f"block of {args.words} words", back == block,
+          first_difference(block, back) or f"{args.words / wrote / 1000:.1f} k words/s written, {args.words / took / 1000:.1f} k read")
+
+    # Single words at random addresses all over the memory (but not inside
+    # the block, which is read again further down).
+    scattered = {}
+    while len(scattered) < args.words // 8:
+        addr = rng.randrange(MEM_WORDS)
+        if not base <= addr < base + args.words:
+            scattered[addr] = rng.getrandbits(16)
+    for addr, value in scattered.items():
+        link.mem_write(addr, [value])
+    back = [link.mem_read(addr, 1)[0] for addr in scattered]
+    check(f"{len(scattered)} words at random addresses", back == list(scattered.values()),
+          first_difference(list(scattered.values()), back))
+
+    # Leave everything alone for a while, then read it all again. Without
+    # refresh an SDRAM starts losing data within about a second.
+    print(f"waiting {args.wait:.0f} s ...", flush=True)
+    time.sleep(args.wait)
+    back = link.mem_read(base, args.words)
+    check(f"block still intact after {args.wait:.0f} s", back == block, first_difference(block, back))
+    back = [link.mem_read(addr, 1)[0] for addr in scattered]
+    check(f"random words intact after {args.wait:.0f} s", back == list(scattered.values()))
+
+    status = link.read(STATUS)
+    check("no bytes dropped on the link", status == 0, f"STATUS 0x{status:x}")
+    print("FAILED: " + ", ".join(failures) if failures else "all ok")
+    return 1 if failures else 0
+
+
 def main():
     number = lambda text: int(text, 0)  # accepts 0x.. as well as decimal
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -231,6 +322,12 @@ def main():
     p.add_argument("--count", type=int, default=200)
     p.add_argument("--seed", type=int, default=1)
     p.set_defaults(func=cmd_test)
+
+    p = sub.add_parser("memtest", help="test the SDRAM through the memory registers")
+    p.add_argument("--words", type=int, default=16384)
+    p.add_argument("--wait", type=float, default=10.0)
+    p.add_argument("--seed", type=int, default=1)
+    p.set_defaults(func=cmd_memtest)
 
     args = parser.parse_args()
     try:
