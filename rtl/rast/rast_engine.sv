@@ -34,30 +34,33 @@
 //   0       from the walk: memory address, place in the depth buffer, depth,
 //           colour with 8 bits per part. Its S, T and Q (u/w, v/w and 1/w,
 //           what is stepped for the texture) go into the division
-//   1..18   ... which takes 19 clocks (rtl/rast/rast_persp.sv). Everything
-//           else about the pixel waits alongside
-//   19      u = S / Q and v = T / Q are there, in sixteenths of a texel
-//           (less half a texel if the texture is filtered)
-//   20      which texels: u and v split into whole part and fraction and
-//           wrapped around at the texture's size, and the neighbours' too.
+//   1..19   ... which takes 20 clocks (rtl/rast/rast_persp.sv), and also
+//           chooses among the texture's smaller copies ("MIP levels").
+//           Everything else about the pixel waits alongside
+//   20      u = S / Q and v = T / Q are there, in sixteenths of a texel of
+//           the level chosen (less half a texel if the texture is
+//           filtered), and how large that level is
+//   21      which texels: u and v split into whole part and fraction and
+//           wrapped around at the level's size, and the neighbours' too.
 //           The texture store is asked for the four
-//   21..23  ... which takes four clocks (rtl/rast/rast_tex.sv)
-//   24      the four texels are there
-//   25      upper two mixed by the fraction of u, lower two the same
-//   26      those two mixed by the fraction of v: the texture's colour.
+//   22..25  ... which takes five clocks (rtl/rast/rast_tex.sv)
+//   26      the four texels are there
+//   27      upper two mixed by the fraction of u, lower two the same
+//   28      those two mixed by the fraction of v: the texture's colour.
 //           The depth buffer is asked for its value (rtl/rast/rast_depth.sv,
 //           three clocks)
-//   27      the pixel's colour times the texture's
-//   28      the dithering pattern's number added
-//   29      cut to the memory's 16 bits. The depth is there: nearer?
-//   30      if so, the new depth is written to the depth buffer, and memory
+//   29      the pixel's colour times the texture's
+//   30      the dithering pattern's number added
+//   31      cut to the memory's 16 bits. The depth is there: nearer?
+//   32      if so, the new depth is written to the depth buffer, and memory
 //           address and colour go into a FIFO.
 //
-// A pixel without texture goes the same way; stage 27 then passes its colour
+// A pixel without texture goes the same way; stage 29 then passes its colour
 // on as it is. Without filtering the fractions are zero, and the mix is the
 // upper left texel. Without perspective Q is set to 2**28 for every pixel:
 // the division is then by 1, and what comes out is the u and v that were
-// stepped.
+// stepped. Without MIP levels, or with a texture that has none, the level
+// is 0: the texture itself.
 //
 // From the FIFO they go out as memory writes, as fast as the memory takes
 // them. Since the pipeline cannot wait, the FIFO must always have room for
@@ -65,7 +68,7 @@
 // leaving the FIFO (or failing the depth test), and the walk goes on only
 // while that count is below the FIFO's size. So the FIFO must be larger
 // than the pipeline is long, or the walk would stop with the FIFO empty:
-// 64 places for the 31 stages.
+// 64 places for the 33 stages.
 //
 // Two pixels of the same address are never in the pipeline together (a
 // triangle has every pixel once, and the next one starts after this one has
@@ -75,7 +78,7 @@ module rast_engine #(
     parameter int unsigned DEPTH_WORDS = 320 * 240,   // size of the depth buffer
     parameter int unsigned DAW         = 17,          // its address width
     parameter int unsigned TB          = 8,           // the largest texture is 2**TB texels a side
-    parameter int unsigned PARAMS      = 61,
+    parameter int unsigned PARAMS      = 62,
     parameter int unsigned FIFO_DEPTH  = 64
 ) (
     input  logic                 clk,
@@ -95,15 +98,18 @@ module rast_engine #(
     input  logic                 texture,
     input  logic                 filter,
     input  logic                 persp,
+    input  logic                 mip,
     input  logic [15:0]          color,
     input  logic [3:0]           tex_n,      // the texture is 2**tex_n texels a side
+    input  logic                 tex_levels, // and has its smaller copies in the store
     output logic                 working,
 
-    output logic [TB-1:0]        tex_u0,     // to the texture store: the upper left texel,
+    output logic [3:0]           tex_k,      // to the texture store: the picture of 2**tex_k a side,
+    output logic [TB-1:0]        tex_u0,     //   the upper left texel,
     output logic [TB-1:0]        tex_v0,
     output logic [TB-1:0]        tex_u1,     //   and its neighbours to the right and below
     output logic [TB-1:0]        tex_v1,
-    input  logic [15:0]          tex_t00,    // four clocks later: texel (u0, v0),
+    input  logic [15:0]          tex_t00,    // five clocks later: texel (u0, v0),
     input  logic [15:0]          tex_t01,    //   (u1, v0),
     input  logic [15:0]          tex_t10,    //   (u0, v1),
     input  logic [15:0]          tex_t11,    //   (u1, v1)
@@ -138,6 +144,7 @@ module rast_engine #(
     wire [95:0] p_s     = params[16*43 +: 96];  // u and v, or with perspective u/w and v/w
     wire [95:0] p_t     = params[16*49 +: 96];
     wire [95:0] p_q     = params[16*55 +: 96];  // with perspective only: 1/w
+    wire [15:0] p_lod   = params[16*61 +: 16];  // with MIP levels only: the level's base
     /* verilator lint_on UNUSEDSIGNAL */
 
     // ---- rows -----------------------------------------------------------------
@@ -316,18 +323,22 @@ module rast_engine #(
     // ---- the place in the texture ---------------------------------------------------
     // What goes in while the walk is at a pixel comes out when that pixel
     // is in stage DIV - 1.
-    localparam int unsigned DIV = 19;           // clocks the division takes: see rtl/rast/rast_persp.sv
+    localparam int unsigned DIV = 20;           // clocks the division takes: see rtl/rast/rast_persp.sv
     localparam logic [31:0] Q_ONE = 32'h1000_0000;
 
-    logic [11:0] u_div, v_div;                  // 8 whole bits, 4 of the fraction
+    logic [11:0] u_div, v_div;                  // 8 whole bits, 4 of the fraction: texels of the level
+    logic [3:0]  level_div;                     // the level: 0 is the texture itself
 
     rast_persp u_persp (
-        .clk(clk),
-        .s  (s),
-        .t  (t),
-        .q  (persp ? q : Q_ONE),
-        .u  (u_div),
-        .v  (v_div)
+        .clk  (clk),
+        .s    (s),
+        .t    (t),
+        .q    (persp ? q : Q_ONE),
+        .base (p_lod),
+        .last ((mip && tex_levels) ? tex_n : 4'd0),
+        .u    (u_div),
+        .v    (v_div),
+        .level(level_div)
     );
 
     // ---- small sums ---------------------------------------------------------------
@@ -390,9 +401,9 @@ module rast_engine #(
     // ---- the pixel pipeline -------------------------------------------------------
     // Names end in the number of the stage the value is in (see the top),
     // and the stages after the division are counted from it: DIV + 1 is
-    // stage 20.
-    localparam int unsigned MIX = DIV + 7;    // the stage that has the texture's colour, and asks for the depth
-    localparam int unsigned CMP = DIV + 10;   // the stage of the depth comparison
+    // stage 21.
+    localparam int unsigned MIX = DIV + 8;    // the stage that has the texture's colour, and asks for the depth
+    localparam int unsigned CMP = DIV + 11;   // the stage of the depth comparison
 
     logic           pv [0:CMP];        // there is a pixel in the stage
     logic [AW-1:0]  pm [0:CMP];        // its memory address
@@ -405,19 +416,21 @@ module rast_engine #(
 
     // Texture.
     /* verilator lint_off UNUSEDSIGNAL */
-    logic [11:0]    uq_19, vq_19;      // u and v: 8 whole bits, 4 of the fraction
+    logic [11:0]    uq_20, vq_20;      // u and v: 8 whole bits, 4 of the fraction
     /* verilator lint_on UNUSEDSIGNAL */
-    logic [3:0]     fu [DIV+1:DIV+5];  // the fraction of u,
-    logic [3:0]     fv [DIV+1:DIV+6];  //   and of v
-    logic [11:0]    upper_25 [3];      // the upper two texels mixed, for each part; in sixteenths
-    logic [11:0]    lower_25 [3];
-    logic [7:0]     tex_26 [3];        // the texture's colour
+    logic [3:0]     k_20;              // the level is 2**k_20 texels a side,
+    logic [TB-1:0]  mask_20;           //   and 2**k_20 - 1
+    logic [3:0]     fu [DIV+1:DIV+6];  // the fraction of u,
+    logic [3:0]     fv [DIV+1:DIV+7];  //   and of v
+    logic [11:0]    upper_27 [3];      // the upper two texels mixed, for each part; in sixteenths
+    logic [11:0]    lower_27 [3];
+    logic [7:0]     tex_28 [3];        // the texture's colour
     /* verilator lint_off UNUSEDSIGNAL */
-    logic [23:0]    c_27, c_28;        // the pixel's colour, lit; with the pattern added
+    logic [23:0]    c_29, c_30;        // the pixel's colour, lit; with the pattern added
     /* verilator lint_on UNUSEDSIGNAL */
-    logic [15:0]    c_29;              // as the memory takes it
+    logic [15:0]    c_31;              // as the memory takes it
 
-    wire [TB-1:0]   tex_mask = TB'((9'd1 << tex_n) - 9'd1);
+    wire [3:0]      k_div = tex_n - level_div;     // the level is never above tex_n
 
     wire [23:0]     t00 = wide(tex_t00);
     wire [23:0]     t01 = wide(tex_t01);
@@ -460,34 +473,37 @@ module rast_engine #(
             pk[i] <= pk[i-1];
         end
 
-        // 19: a filtered texel is the mix of those whose *centres* are around
+        // 20: a filtered texel is the mix of those whose *centres* are around
         // the pixel, and a texel's centre is half a texel in from its corner.
         // Half a texel is 8 in the fraction's 4 bits.
-        uq_19 <= filter ? u_div - 12'd8 : u_div;
-        vq_19 <= filter ? v_div - 12'd8 : v_div;
+        uq_20   <= filter ? u_div - 12'd8 : u_div;
+        vq_20   <= filter ? v_div - 12'd8 : v_div;
+        k_20    <= k_div;
+        mask_20 <= TB'((9'd1 << k_div) - 9'd1);
 
-        // 20
-        tex_u0     <= TB'(uq_19[11:4]) & tex_mask;
-        tex_v0     <= TB'(vq_19[11:4]) & tex_mask;
-        tex_u1     <= (TB'(uq_19[11:4]) + TB'(1)) & tex_mask;
-        tex_v1     <= (TB'(vq_19[11:4]) + TB'(1)) & tex_mask;
-        fu[DIV+1]  <= filter ? uq_19[3:0] : 4'd0;
-        fv[DIV+1]  <= filter ? vq_19[3:0] : 4'd0;
-        for (int i = DIV + 2; i <= DIV + 5; i++) fu[i] <= fu[i-1];
-        for (int i = DIV + 2; i <= DIV + 6; i++) fv[i] <= fv[i-1];
+        // 21
+        tex_k      <= k_20;
+        tex_u0     <= TB'(uq_20[11:4]) & mask_20;
+        tex_v0     <= TB'(vq_20[11:4]) & mask_20;
+        tex_u1     <= (TB'(uq_20[11:4]) + TB'(1)) & mask_20;
+        tex_v1     <= (TB'(vq_20[11:4]) + TB'(1)) & mask_20;
+        fu[DIV+1]  <= filter ? uq_20[3:0] : 4'd0;
+        fv[DIV+1]  <= filter ? vq_20[3:0] : 4'd0;
+        for (int i = DIV + 2; i <= DIV + 6; i++) fu[i] <= fu[i-1];
+        for (int i = DIV + 2; i <= DIV + 7; i++) fv[i] <= fv[i-1];
 
-        // 25, 26
+        // 27, 28
         for (int part = 0; part < 3; part++) begin
-            upper_25[part] <= across(t00[8*part +: 8], t01[8*part +: 8], fu[DIV+5]);
-            lower_25[part] <= across(t10[8*part +: 8], t11[8*part +: 8], fu[DIV+5]);
-            tex_26[part]   <= down(upper_25[part], lower_25[part], fv[DIV+6]);
+            upper_27[part] <= across(t00[8*part +: 8], t01[8*part +: 8], fu[DIV+6]);
+            lower_27[part] <= across(t10[8*part +: 8], t11[8*part +: 8], fu[DIV+6]);
+            tex_28[part]   <= down(upper_27[part], lower_27[part], fv[DIV+7]);
         end
 
-        // 27, 28, 29
-        c_27 <= texture ? {lit(tex_26[2], pc[MIX][23:16]), lit(tex_26[1], pc[MIX][15:8]), lit(tex_26[0], pc[MIX][7:0])}
+        // 29, 30, 31
+        c_29 <= texture ? {lit(tex_28[2], pc[MIX][23:16]), lit(tex_28[1], pc[MIX][15:8]), lit(tex_28[0], pc[MIX][7:0])}
                         : pc[MIX];
-        c_28 <= {plus(c_27[23:16], pt[MIX+1]), plus(c_27[15:8], {1'b0, pt[MIX+1][2:1]}), plus(c_27[7:0], pt[MIX+1])};
-        c_29 <= {c_28[23:19], c_28[15:10], c_28[7:3]};
+        c_30 <= {plus(c_29[23:16], pt[MIX+1]), plus(c_29[15:8], {1'b0, pt[MIX+1][2:1]}), plus(c_29[7:0], pt[MIX+1])};
+        c_31 <= {c_30[23:19], c_30[15:10], c_30[7:3]};
 
         // 30
         depth_wr      <= pv[CMP] && pass && depth_write && pk[CMP] && !rst;
@@ -495,7 +511,7 @@ module rast_engine #(
         depth_wdata   <= pz[CMP];
         fifo_in_valid <= pv[CMP] && pass && !rst;
         fifo_in_addr  <= pm[CMP];
-        fifo_in_color <= c_29;
+        fifo_in_color <= c_31;
         rejected      <= pv[CMP] && !pass && !rst;
     end
 

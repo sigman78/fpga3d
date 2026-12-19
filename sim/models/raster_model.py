@@ -71,6 +71,13 @@ a store of its own. A write to TEX_LOAD with the size's logarithm (0 to 8)
 copies it from the memory, row after row from address TEX_BASE; in the memory
 a texel is a word like a pixel of the framebuffer.
 
+With bit 4 of TEX_LOAD set, the texture's smaller copies ("MIP levels") are
+loaded too. They follow it in the memory, each half as wide and half as high
+as the one before, down to a single texel: level 0 is the texture itself,
+level 1 has a quarter of its texels, and so on to level n. What is in them
+is the PC's business (normally each texel is the mean of the four that it
+covers in the level before).
+
 u and v are counted in texels, u to the right and v down, with texel (0, 0)
 covering 0..1 in both. They wrap around at the texture's size, so that the
 texture repeats in all directions.
@@ -118,6 +125,39 @@ how near it is to each: u and v less a half are split into a whole part (the
 upper left one of the four) and a fraction, the 4 bits there are. The mix is
 exact for those 4 bits, rounded once at the end.
 
+Which copy of the texture
+-------------------------
+A texture drawn small shows only some of its texels, and other ones in the
+next frame: it flickers. With MIP levels on (mode bit 7) each pixel takes
+its texels from the level whose texels are about as large as a pixel there.
+
+How many texels of level 0 a step of one pixel covers is, on a flat surface
+and in the direction in which the texture is squeezed most, very nearly
+
+    (a number that is the same all over the surface) / Q**2
+
+(w times as far away, a surface is w times smaller, and it is also seen at
+a flatter angle, which squeezes it by w once more.) The level is the log2 of
+that. So the PC sends one number for the triangle, `base`, and each pixel
+adds minus twice the log2 of its Q, in sixteenths of a level (`mip_level`
+below):
+
+    lod   = base + 32 * n - f
+    level = lod // 16, but at least 0 and at most the last level loaded
+
+n is the number of Q's leading zeros, which the division has counted
+already, and f the 5 bits below the first 1 of Q: Q is m * 2**(31 - n)
+with m from 1 to 2, so minus twice its log2 is 2 * n - 2 * log2(m) - 62,
+log2(m) is taken as m - 1, and the 62 is the PC's to put into `base`. That
+m - 1 is right at both ends and 0.086 too small in between, so a level can
+begin up to a sixth of a level early. `base` is a signed 16-bit word.
+Without perspective Q is 2**28 for every pixel and the level is the same
+for the whole triangle: (base + 96) // 16. If the texture was loaded
+without its levels, the level is 0 whatever the mode.
+
+u and v then count in texels of that level: both are shifted right by the
+level before anything else is done with them.
+
 The parameter list
 ------------------
     0        [0] direction
@@ -131,10 +171,13 @@ The parameter list
     43..54   S, T, six words each: only with texture on. Without
              perspective they are u and v in 16.16 fixed point
     55..60   Q, six words: only with texture and perspective on
+    61       the MIP level's base, signed, in sixteenths of a level: only
+             with texture and MIP levels on
 The words that the mode leaves out are not sent: after word 24 comes word 43
-if shading is off and texture on. The list ends with the last word that the
-mode has (24, 42, 54 or 60), or any word after that one. The PARAM register
-reads as the number of the word that comes next.
+if shading is off and texture on, and after word 54 comes word 61 if
+perspective is off and MIP levels on. The list ends with the last word that
+the mode has (24, 42, 54, 60 or 61), or any word after that one. The PARAM
+register reads as the number of the word that comes next.
 """
 
 AW = 24
@@ -149,6 +192,7 @@ FAR = 0xFFFF             # what a cleared depth buffer holds
 CTRL, DST_BASE, DST_SIZE, MODE, PARAM, COLOR, TEX_BASE, TEX_LOAD = 0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C
 
 CTRL_CLEAR_DEPTH = 1
+TEX_LEVELS = 16          # TEX_LOAD: the texture's smaller copies are loaded too
 MODE_DEPTH_TEST = 1
 MODE_DEPTH_WRITE = 2
 MODE_SHADE = 4
@@ -156,7 +200,8 @@ MODE_DITHER = 8
 MODE_TEXTURE = 16
 MODE_FILTER = 32
 MODE_PERSP = 64
-MODE_MASK = 0x7F
+MODE_MIP = 128
+MODE_MASK = 0xFF
 TEX_BITS = 8             # the largest texture is 256 x 256
 
 # The parameter words of a triangle, in the order they are written.
@@ -166,7 +211,8 @@ P_Z = 19                                    # six words each: start, row, px; lo
 P_R, P_G, P_B = 25, 31, 37                  # only with shading on
 P_U, P_V = 43, 49                           # only with texture on: S and T
 P_Q = 55                                    # only with texture and perspective on
-PARAMS = 61                                 # places in the list
+P_LOD = 61                                  # only with texture and MIP levels on
+PARAMS = 62                                 # places in the list
 Q_ONE = 1 << 28                             # the Q of a triangle without perspective
 FLAG_DIR = 1                                # the major edge is the right one: walk to the left
 
@@ -205,14 +251,14 @@ def to565(r, g, b, x, y, dither):
 def last_word(mode):
     """The place of the last parameter word a triangle has in this mode."""
     if mode & MODE_TEXTURE:
-        return P_Q + 5 if mode & MODE_PERSP else P_V + 5
+        return P_LOD if mode & MODE_MIP else P_Q + 5 if mode & MODE_PERSP else P_V + 5
     return P_B + 5 if mode & MODE_SHADE else P_Z + 5
 
 
 def list_length(mode):
     """How many parameter words a triangle has in this mode."""
     return 25 + (18 if mode & MODE_SHADE else 0) + (
-        (18 if mode & MODE_PERSP else 12) if mode & MODE_TEXTURE else 0)
+        (18 if mode & MODE_PERSP else 12) + (1 if mode & MODE_MIP else 0) if mode & MODE_TEXTURE else 0)
 
 
 def signed32(value):
@@ -226,12 +272,37 @@ def reciprocal(mantissa):
     return (1 << 31) // (0x8000 | mantissa)
 
 
+def leading_zeros(q):
+    """How many zero bits a 32-bit number has above its first 1: 31 if it
+    has no 1 at all, or only the last."""
+    return min(32 - (q & M32).bit_length(), 31)
+
+
+def mip_lod(q, base):
+    """A pixel's place among the MIP levels, in sixteenths of a level, from
+    its Q and the triangle's `base` (the parameter word): see "Which copy of
+    the texture"."""
+    n = leading_zeros(q)
+    return signed16(base) + 32 * n - ((((q & M32) << n) >> 26) & 31)
+
+
+def mip_level(q, base, last):
+    """The MIP level for a pixel: 0 .. last."""
+    return min(max(mip_lod(q, base) >> 4, 0), last)
+
+
+def pyramid_words(n):
+    """How many words a texture of 2**n texels a side has with all its
+    levels: 4**n + 4**(n - 1) + ... + 1."""
+    return (4 ** (n + 1) - 1) // 3
+
+
 def perspective(s, t, q):
     """u = S / Q and v = T / Q for one pixel, as the hardware divides (see
     "Where a pixel is in the texture" at the top). Returns the lowest 12
     bits of each, in sixteenths of a texel."""
     q &= M32
-    n = min(32 - q.bit_length(), 31)             # leading zeros
+    n = leading_zeros(q)
     r = reciprocal(((q << n) >> 16) & 0x7FFF)
     out = []
     for value in (s, t):
@@ -248,9 +319,13 @@ class RasterModel:
         self.mem = mem
         self.depth = [0] * depth_words   # as a block RAM is after configuration
         self.tex_bits = tex_bits
-        self.tex = [0] * (1 << 2 * tex_bits)   # texel u, v is at v << tex_bits | u
+        # The store has a place for a picture of each size, 1 << k texels a
+        # side: texel u, v of it is tex[k][v << k | u]. A texture's level 0
+        # is in the place of its size, level 1 in the next smaller one.
+        self.tex = [[0] * (1 << 2 * k) for k in range(tex_bits + 1)]
         self.tex_base = 0
         self.tex_n = 0                   # the texture is 1 << tex_n texels a side
+        self.tex_levels = False          # its smaller copies are in the store too
         self.dst_base = 0
         self.dst_w, self.dst_h = 320, 240
         self.mode = MODE_DEPTH_TEST | MODE_DEPTH_WRITE
@@ -278,9 +353,12 @@ class RasterModel:
             self.tex_base = value & MASK
         elif addr == TEX_LOAD:
             self.tex_n = min(value & 0xF, self.tex_bits)
-            for at in range(1 << 2 * self.tex_n):
-                u, v = at & ((1 << self.tex_n) - 1), at >> self.tex_n
-                self.tex[v << self.tex_bits | u] = self._mem_read((self.tex_base + at) & MASK)
+            self.tex_levels = bool(value & TEX_LEVELS)
+            at = self.tex_base
+            for k in range(self.tex_n, -1 if self.tex_levels else self.tex_n - 1, -1):
+                for texel in range(1 << 2 * k):          # row after row
+                    self.tex[k][texel] = self._mem_read(at & MASK)
+                    at += 1
         elif addr == PARAM:
             self.params[self.count] = value & M16
             # (>= and not ==: the mode may have been changed within a list.)
@@ -289,6 +367,8 @@ class RasterModel:
                 self._triangle()
             elif self.count == P_Z + 5 and not self.mode & MODE_SHADE:
                 self.count = P_U
+            elif self.count == P_V + 5 and not self.mode & MODE_PERSP:
+                self.count = P_LOD
             else:
                 self.count += 1
 
@@ -307,7 +387,7 @@ class RasterModel:
             PARAM: self.count,
             COLOR: self.color,
             TEX_BASE: self.tex_base,
-            TEX_LOAD: self.tex_n,
+            TEX_LOAD: self.tex_n | (TEX_LEVELS if self.tex_levels else 0),
         }.get(addr, 0)
 
     # ---- drawing -----------------------------------------------------------
@@ -362,21 +442,25 @@ class RasterModel:
         parts = [(v >> 16) & 0xFF for v in here[1:4]] if shade else expand565(self.color)
         if texture:
             q = here[-1] if self.mode & MODE_PERSP else Q_ONE
-            texel = self.texel(*perspective(here[-3], here[-2], q))
+            last = self.tex_n if self.mode & MODE_MIP and self.tex_levels else 0
+            texel = self.texel(*perspective(here[-3], here[-2], q), mip_level(q, self.params[P_LOD], last))
             parts = [(t * (c + 1)) >> 8 for t, c in zip(texel, parts)]
         self.mem[(self.dst_base + at) & MASK] = to565(*parts, x, row, bool(self.mode & MODE_DITHER))
 
-    def texel(self, u, v):
+    def texel(self, u, v, level=0):
         """The texture's red, green and blue (8 bits each) at u, v, which
-        count in sixteenths of a texel."""
-        mask = (1 << self.tex_n) - 1
+        are 12 bits each and count in sixteenths of a texel of level 0,
+        taken from the given level."""
+        k = self.tex_n - level                     # the level is 1 << k texels a side
+        mask = (1 << k) - 1
+        u, v = u >> level, v >> level              # in sixteenths of this level's texels
         fu = fv = 0
         if self.mode & MODE_FILTER:
             u, v = u - 8, v - 8                    # from the texels' corners to their centres
             fu, fv = u & 15, v & 15
         u0, v0 = (u >> 4) & mask, (v >> 4) & mask
         u1, v1 = (u0 + 1) & mask, (v0 + 1) & mask
-        t00, t01, t10, t11 = (expand565(self.tex[y << self.tex_bits | x])
+        t00, t01, t10, t11 = (expand565(self.tex[k][y << k | x])
                               for y, x in ((v0, u0), (v0, u1), (v1, u0), (v1, u1)))
         out = []
         for part in range(3):

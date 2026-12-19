@@ -475,7 +475,7 @@ def test_parameter_list():
     assert link.read(raster.RAST_PARAM) == 0 and len(mem) == 28
     all_of_it = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0), colors=[(255, 255, 255)] * 3,
                                       uvs=uvs, ws=[2, 3, 4])
-    assert len(all_of_it) == 61 == rm.list_length(rm.MODE_MASK) == rm.PARAMS
+    assert len(all_of_it) == 61 == rm.list_length(rm.MODE_MASK & ~rm.MODE_MIP)
     assert all_of_it[:43] == shaded and all_of_it[43:] == deep[25:]
     mem.clear()
     link.write(raster.RAST_MODE, rm.MODE_TEXTURE | rm.MODE_SHADE | rm.MODE_PERSP)
@@ -486,6 +486,31 @@ def test_parameter_list():
     assert rm.list_length(rm.MODE_PERSP) == 25 and rm.list_length(rm.MODE_PERSP | rm.MODE_SHADE) == 43
     mem.clear()
     link.write(raster.RAST_MODE, rm.MODE_PERSP)
+    r.send(words)
+    assert len(mem) == 28
+
+    # With MIP levels, one more word at the very end, word 61: after word 54
+    # if there is no perspective. Without texture the bit adds none.
+    small = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0), uvs=uvs, mip=0)
+    assert len(small) == 38 == rm.list_length(rm.MODE_TEXTURE | rm.MODE_MIP) and small[:37] == textured
+    mem.clear()
+    link.write(raster.RAST_MODE, rm.MODE_TEXTURE | rm.MODE_MIP)
+    for n, word in enumerate(small):
+        assert link.read(raster.RAST_PARAM) == (n if n < 25 else 61 if n == 37 else n + 18) and not mem
+        link.write(raster.RAST_PARAM, word)
+    assert link.read(raster.RAST_PARAM) == 0 and len(mem) == 28
+    everything = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0), colors=[(255, 255, 255)] * 3,
+                                       uvs=uvs, ws=[2, 3, 4], mip=0)
+    assert len(everything) == 62 == rm.list_length(rm.MODE_MASK) == rm.PARAMS and everything[:61] == all_of_it
+    mem.clear()
+    link.write(raster.RAST_MODE, rm.MODE_MASK & ~(rm.MODE_DEPTH_TEST | rm.MODE_DEPTH_WRITE | rm.MODE_DITHER))
+    for n, word in enumerate(everything):
+        assert link.read(raster.RAST_PARAM) == n and not mem
+        link.write(raster.RAST_PARAM, word)
+    assert link.read(raster.RAST_PARAM) == 0 and len(mem) == 28
+    assert rm.list_length(rm.MODE_MIP) == 25 and rm.list_length(rm.MODE_MIP | rm.MODE_PERSP | rm.MODE_SHADE) == 43
+    mem.clear()
+    link.write(raster.RAST_MODE, rm.MODE_MIP)
     r.send(words)
     assert len(mem) == 28
 
@@ -926,9 +951,305 @@ def test_texture_loading():
     put_texture(mem, random_texture(rng, 64))
     r.texture(TEX_AT, 64)
     assert link.read(raster.RAST_TEX_LOAD) == 5
-    assert [model.tex[v << 5 | u] for v in range(32) for u in range(32)] == [mem[TEX_AT + at] for at in range(1024)]
+    assert model.tex[5] == [mem[TEX_AT + at] for at in range(1024)]
     link.write(raster.RAST_TEX_LOAD, 15)
     assert link.read(raster.RAST_TEX_LOAD) == 5
+
+
+# ---- smaller copies of the texture ---------------------------------------------
+def put_levels(mem, levels, base=TEX_AT):
+    """Put a texture and its smaller copies into the memory, one after the
+    other. `levels` is a list of pictures, each a list of rows."""
+    for picture in levels:
+        put_texture(mem, picture, base)
+        base += len(picture) ** 2
+
+
+def random_levels(rng, size):
+    """A texture of random words, and smaller copies that are random too
+    (so nothing but the right texel of the right level gives the right word)."""
+    return [random_texture(rng, size >> level) for level in range(size.bit_length())]
+
+
+def numbered_levels(size):
+    """Level k is k + 1 all over: a pixel shows which level it came from."""
+    return [[[level + 1] * (size >> level)] * (size >> level) for level in range(size.bit_length())]
+
+
+def test_levels_are_loaded():
+    """With bit 4 of TEX_LOAD the smaller copies are read too, from right
+    after the texture, each to the place of its size; without it only the
+    texture is. Every word is read once, in order."""
+    rng = random.Random(21)
+    for size in (1, 2, 8, 32):
+        n = size.bit_length() - 1
+        mem, model, link, r = setup(8, 8, tex_bits=5)
+        levels = random_levels(rng, size)
+        put_levels(mem, levels)
+        assert sum(len(picture) ** 2 for picture in levels) == rm.pyramid_words(n)
+        r.texture(TEX_AT, size)
+        assert link.read(raster.RAST_TEX_LOAD) == n
+        assert mem.reads == list(range(TEX_AT, TEX_AT + size * size))
+        assert model.tex[n] == sum(levels[0], [])
+        assert all(not any(model.tex[k]) for k in range(6) if k != n)
+        del mem.reads[:]
+        r.texture(TEX_AT, size, levels=True)
+        assert link.read(raster.RAST_TEX_LOAD) == n | 16
+        assert mem.reads == list(range(TEX_AT, TEX_AT + rm.pyramid_words(n)))
+        for level, picture in enumerate(levels):
+            assert model.tex[n - level] == sum(picture, [])
+        assert all(not any(model.tex[k]) for k in range(n + 1, 6))
+    assert [rm.pyramid_words(n) for n in (0, 1, 2, 8)] == [1, 5, 21, 87381]
+
+
+def test_with_levels():
+    """The library's smaller copies: each texel the mean of the four it
+    covers. One colour stays that colour; a chessboard of single texels is
+    grey from the first copy on; a picture of four quarters keeps them down
+    to 2 x 2, and the last texel is their mean."""
+    words = raster.with_levels([[0x1234] * 8] * 8)
+    assert len(words) == 64 + 16 + 4 + 1 and set(words) == {0x1234}
+    board = raster.with_levels([[0xFFFF if (x + y) % 2 else 0 for x in range(16)] for y in range(16)])
+    assert len(board) == rm.pyramid_words(4)
+    for word in board[256:]:
+        assert [abs(part - 128) <= 4 for part in parts(word)] == [True] * 3
+    quarters = [stored(255, 0, 0), stored(0, 255, 0), stored(0, 0, 255), stored(255, 255, 255)]
+    picture = [[quarters[(y >= 4) * 2 + (x >= 4)] for x in range(8)] for y in range(8)]
+    words = raster.with_levels(picture)
+    assert words[:64] == sum(picture, [])
+    assert words[64:80] == [quarters[(y >= 2) * 2 + (x >= 2)] for y in range(4) for x in range(4)]
+    assert words[80:84] == quarters
+    assert [abs(part - 128) <= 4 for part in parts(words[84])] == [True] * 3
+    # The same from a flat list; and what is not a square of the right size is refused.
+    assert raster.with_levels(sum(picture, []), 8) == words
+    assert raster.with_levels([[7]]) == [7]
+    import pytest
+    for wrong in ([[1, 2, 3]] * 3, [[1, 2]] * 4):
+        with pytest.raises(ValueError):
+            raster.with_levels(wrong)
+
+
+def test_mip_level_from_q():
+    """The level that the hardware works out from Q is minus twice Q's log2
+    plus the triangle's number: exact where Q is a power of two, at most a
+    sixth of a level (and one sixteenth) too high in between, never too low.
+    It stops at 0 and at the last level."""
+    rng = random.Random(22)
+    for n in range(32):
+        assert rm.mip_lod(1 << (31 - n), 0) == 32 * n
+    assert rm.mip_lod(0, 5) == rm.mip_lod(1, 5) == 32 * 31 + 5
+    assert rm.mip_lod(1 << 28, 0xFFFF) == 95 and rm.mip_lod(1 << 28, 0x8000) == 96 - 32768
+    worst = 0
+    for _ in range(20000):
+        q = rng.getrandbits(rng.randint(7, 32)) | 64
+        exact = 32 * (31 - math.log2(q))
+        got = rm.mip_lod(q, 0)
+        assert -1e-9 <= got - exact <= 32 * 0.0861 + 1
+        worst = max(worst, got - exact)
+    assert worst > 3.5                       # and it does get that far off
+    for base in (-40, 0, 17, 100, 3000):
+        for q in (1 << 31, 3 << 29, 1 << 28, 12345):
+            lod = rm.mip_lod(q, base & 0xFFFF)
+            assert lod == base + rm.mip_lod(q, 0)
+            for last in (0, 3, 8):
+                assert rm.mip_level(q, base & 0xFFFF, last) == min(max(lod // 16, 0), last)
+
+
+def scaled_quad(r, size, pixels, texels_u, texels_v=None, w=None):
+    """A rectangle of pixels x pixels at the surface's upper left corner that
+    shows texels_u x texels_v texels of the texture."""
+    quad(r, 0, 0, pixels, pixels, 0, 0, texels_u, texels_u if texels_v is None else texels_v, w=w)
+
+
+def test_mip_level_by_size():
+    """A texture drawn at its own size or larger is drawn from level 0; at
+    half its size from level 1; at a quarter from level 2: the level is the
+    log2 of how many texels a pixel covers, to the nearest whole. Where it
+    is squeezed more one way than the other, the way that is more counts.
+    The same with perspective, for a rectangle that faces the viewer."""
+    size, pixels = 64, 8
+    for w in FACING:
+        for filtered in (False, True):
+            for scale, level in ((0.25, 0), (1, 0), (1.25, 0), (1.6, 1), (2, 1), (2.5, 1), (3.2, 2), (4, 2), (6.5, 3),
+                                 (8, 3), (16, 4), (32, 5), (64, 6), (500, 6), ((4, 1), 2), ((1, 8), 3), ((0.5, 2), 1)):
+                mem, model, link, r = setup(pixels, pixels)
+                put_levels(mem, numbered_levels(size))
+                r.depth(test=False, write=False)
+                r.texture(TEX_AT, size, filter=filtered, levels=True)
+                across, down = scale if isinstance(scale, tuple) else (scale, scale)
+                scaled_quad(r, size, pixels, across * pixels, down * pixels, w=w)
+                assert link.read(raster.RAST_MODE) & rm.MODE_MIP
+                assert len(mem.log) == pixels * pixels
+                assert {value for _at, value in mem.log} == {level + 1}, f"{scale} {w} {filtered}"
+
+
+def test_mip_off_and_bias():
+    """Level 0 when the texture came without its smaller copies, whatever
+    the mode says, and when the library is told not to use them; a level
+    more or less with a bias."""
+    size, pixels = 16, 8
+    for w in (None, 2):
+        mem, model, link, r = setup(pixels, pixels)
+        put_levels(mem, numbered_levels(size))
+        r.depth(test=False, write=False)
+
+        def drawn(scale=4):
+            del mem.log[:]
+            scaled_quad(r, size, pixels, scale * pixels, w=w)
+            assert len(mem.log) == pixels * pixels
+            return {value - 1 for _at, value in mem.log}
+
+        r.texture(TEX_AT, size, levels=True)
+        assert drawn() == {2}
+        r.mip(False)
+        assert drawn() == {0} and not link.read(raster.RAST_MODE) & rm.MODE_MIP
+        r.mip(bias=1)
+        assert drawn() == {3}
+        r.mip(bias=-1)
+        assert drawn() == {1}
+        r.mip(bias=-0.75)
+        assert drawn(5.2) == {2} and drawn(4.4) == {1}        # 2.38 and 2.14, less 0.75, to the nearest
+        r.mip()
+        assert drawn(5.2) == {2} and drawn(100) == {4}
+        # Loaded without them: the library sends no word for the level ...
+        r.texture(TEX_AT, size)
+        assert drawn() == {0} and not link.read(raster.RAST_MODE) & rm.MODE_MIP
+        # ... and if the mode says so all the same, the level is still 0.
+        words = raster.triangle_words((0, 0, 0), (16 * pixels, 0, 0), (0, 16 * pixels, 0),
+                                      uvs=[(0, 0), (64, 0), (0, 64)], ws=[w] * 3 if w else None, mip=0)
+        link.write(raster.RAST_MODE, rm.MODE_TEXTURE | rm.MODE_MIP | (rm.MODE_PERSP if w else 0))
+        del mem.log[:]
+        r.send(words)
+        assert mem.log and {value for _at, value in mem.log} == {1}
+
+
+def test_mip_pixel_for_texel():
+    """A texture drawn at half its size: every pixel is a texel of its first
+    smaller copy, filtered or not, as every pixel was a texel of the texture
+    itself at full size. At a quarter, of the second; and so on. The copies
+    repeat as the texture does."""
+    rng = random.Random(23)
+    for size in (2, 8, 64):
+        levels = random_levels(rng, size)
+        for level in range(size.bit_length()):
+            side = size >> level                     # the level's size, and the picture's
+            for filtered in (False, True):
+                for w in (None, 3):
+                    mem, model, link, r = setup(side, side)
+                    put_levels(mem, levels)
+                    r.depth(test=False, write=False)
+                    r.texture(TEX_AT, size, filter=filtered, levels=True)
+                    quad(r, 0, 0, side, side, 0, 0, size, size, w=w)
+                    want = [(y * side + x, levels[level][y][x]) for y in range(side) for x in range(side)]
+                    assert sorted(mem.log) == want, f"{size} level {level} {filtered} {w}"
+    # Three times over in both directions, starting one texture to the left and above.
+    size, level = 16, 2
+    side = 3 * (size >> level)
+    for filtered in (False, True):
+        mem, model, link, r = setup(side, side)
+        put_levels(mem, levels := random_levels(rng, size))
+        r.depth(test=False, write=False)
+        r.texture(TEX_AT, size, filter=filtered, levels=True)
+        quad(r, 0, 0, side, side, -size, -size, 2 * size, 2 * size)
+        assert sorted(mem.log) == [(y * side + x, levels[level][y % 4][x % 4]) for y in range(side) for x in range(side)]
+
+
+def texels_per_pixel(a, b, c, uvs, ws, px, py):
+    """How many texels a step of one pixel covers at a pixel's centre, to
+    the right or down, whichever is more: exact, from the surface."""
+    here = [surface_at(a, b, c, [uv[k] for uv in uvs], ws, px, py) for k in (0, 1)]
+    most = 0.0
+    for dx, dy in ((Fraction(1, 64), 0), (0, Fraction(1, 64))):
+        there = [surface_at(a, b, c, [uv[k] for uv in uvs], ws, px + dx, py + dy) for k in (0, 1)]
+        most = max(most, 64 * math.hypot(there[0] - here[0], there[1] - here[1]))
+    return most
+
+
+def test_mip_level_on_a_floor():
+    """A floor from near the eye into the distance, in two triangles. Each
+    pixel's level is compared with the exact one for that pixel: the log2 of
+    the texels it covers. It is within a third of a level of it wherever
+    the level is not stopped at its ends, and the floors run through at
+    least six levels."""
+    size, width, height, focal = 64, 64, 48, 32.0
+    place = lambda x, y, z: (width / 2 + focal * x / z, height / 2 - focal * y / z, 0)  # noqa: E731
+    seen = set()
+    for near, far, per_unit in ((1.3, 14.0, 12), (2.0, 40.0, 30), (1.1, 5.0, 4)):
+        space = [(-1.1 * near, -1.0, near), (1.1 * near, -1.0, near), (1.1 * far, -1.0, far), (-1.1 * far, -1.0, far)]
+        uvs = [(x * per_unit, z * per_unit) for x, _y, z in space]
+        mem, model, link, r = setup(width, height)
+        put_levels(mem, numbered_levels(size))
+        r.depth(test=False, write=False)
+        r.texture(TEX_AT, size, levels=True)
+        checked = 0
+        for i, j, k in ((0, 1, 2), (0, 2, 3)):
+            del mem.log[:]
+            tri = [place(*space[m]) for m in (i, j, k)]
+            r.triangle(*tri, uvs=[uvs[m] for m in (i, j, k)], ws=[space[m][2] for m in (i, j, k)])
+            a, b, c = (sub(v) for v in tri)
+            for at, value in mem.log:
+                exact = math.log2(texels_per_pixel(a, b, c, [uvs[m] for m in (i, j, k)],
+                                                   [space[m][2] for m in (i, j, k)], at % width, at // width)) + 0.5
+                low, high = (min(max(math.floor(exact + off), 0), 6) for off in (-1 / 3, 1 / 3))
+                assert low <= value - 1 <= high, f"{near} {far}: pixel {at % width}, {at // width}: {value - 1}, {exact}"
+                seen.add(value - 1)
+                checked += 1
+        assert checked > 900
+    assert len(seen) >= 6
+
+
+def test_mip_base_is_right_at_the_middle():
+    """Any triangle, any u and v and any distance at its corners: at the
+    triangle's middle, the level the hardware works out is the exact one to
+    a fifth of a level (the library aims there; the hardware's log2 and the
+    rounding of the word are what is left)."""
+    rng = random.Random(24)
+    worst, checked = 0.0, 0
+    for n in range(400):
+        tri = random_triangle(rng, 64, 48)
+        a, b, c = (sub(v) for v in tri)
+        if abs(area2(a, b, c)) < 16 * 16 * 20:
+            continue
+        spread = rng.choice([5, 60, 900])
+        uvs = [(Fraction(rng.randint(-spread * 16, spread * 16), 16), Fraction(rng.randint(-spread * 16, spread * 16), 16))
+               for _ in range(3)]
+        ws = [Fraction(rng.randint(1000, rng.choice([1100, 3000, 100_000])), 1000) for _ in range(3)] if n % 3 else None
+        words = raster.triangle_words(a, b, c, uvs=uvs, ws=ws, wrap=64, mip=0)
+        if words is None:
+            continue
+        # The middle, as a pixel's place (it need not be a pixel's centre), and Q there.
+        px, py = (Fraction(a[k] + b[k] + c[k], 3 * SUB) - Fraction(1, 2) for k in (0, 1))
+        if ws:
+            qs = raster.perspective_values(uvs, ws, 64)[2]
+            q = round(sum(qs) / 3 * 65536)
+        else:
+            q = rm.Q_ONE
+        covers = texels_per_pixel(a, b, c, uvs, ws or [1, 1, 1], px, py)
+        if covers < 1e-6:
+            continue
+        exact = 16 * (math.log2(covers) + 0.5)
+        got = rm.mip_lod(q, words[-1])
+        assert abs(got - exact) <= 16 / 5, f"triangle {n}: {tri} {uvs} {ws}: {got} and {exact}"
+        worst = max(worst, abs(got - exact))
+        checked += 1
+    assert checked > 250 and worst > 1.5
+
+
+def test_mip_base_at_its_ends():
+    """A triangle with one texel all over has no level to work out: the word
+    is the lowest there is, which is level 0 whatever the distance. And a
+    bias too large to fit stops at the ends of the word and does not wrap
+    round to the other end."""
+    a, b, c = sub((2, 2, 0)), sub((30, 4, 0)), sub((10, 28, 0))
+    same = [(Fraction(7), Fraction(9))] * 3
+    for ws in (None, [1, 2, 5]):
+        words = raster.triangle_words(a, b, c, uvs=same, ws=ws, wrap=64, mip=0)
+        assert words[-1] == 0x8000
+    assert all(rm.mip_level(q, 0x8000, 8) == 0 for q in (1 << 19, rm.Q_ONE, (1 << 32) - 1))
+    uvs = [(Fraction(0), Fraction(0)), (Fraction(40), Fraction(0)), (Fraction(0), Fraction(40))]
+    assert raster.triangle_words(a, b, c, uvs=uvs, wrap=64, mip=5000)[-1] == 0x7FFF
+    assert raster.triangle_words(a, b, c, uvs=uvs, wrap=64, mip=-5000)[-1] == 0x8000
+    assert rm.mip_level(rm.Q_ONE, 0x7FFF, 8) == 8
 
 
 def test_large_triangles_on_a_large_surface():

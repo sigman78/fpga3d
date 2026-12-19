@@ -53,7 +53,8 @@ docs/             plan, design overview with block diagrams, worklog, board and 
 The FPGA fills rectangles, draws outlines and copies rectangles between pictures in its memory
 on its own; the PC only says where (`rtl/blit/`). It also fills triangles, in one colour or
 shaded smoothly between a colour at each corner, with a texture if wanted (filtered or not,
-in perspective or not), and with a depth buffer that decides pixel by pixel which triangle is
+in perspective or not, from smaller copies of itself where it is small on the screen), and
+with a depth buffer that decides pixel by pixel which triangle is
 in front (`rtl/rast/`).
 Both are described in `docs/design.md`.
 
@@ -61,7 +62,8 @@ Both are described in `docs/design.md`.
 python sw/host/gfx.py demo      # sprites bouncing over a background, Ctrl-C stops it
 python sw/host/gfx.py check     # random drawing, compared with the reference model
 python sw/host/raster.py demo   # lit, textured solids turning through each other over a tiled floor
-                                # (--affine: no perspective, --no-floor, --solids 1: 60 frames a second,
+                                # (--affine: no perspective, --no-mip: no smaller copies of the textures,
+                                #  --no-floor, --solids 1: 60 frames a second,
                                 #  --plain: no textures, --blocky: no filtering, --flat: one colour a triangle)
 python sw/host/raster.py check  # random triangles, compared with the reference model
 ```
@@ -80,7 +82,7 @@ with HostLink() as link:
 ```
 
 ```python
-from raster import Raster
+from raster import Raster, with_levels
 
     r = Raster(link)
     r.clear_depth()
@@ -96,6 +98,8 @@ from raster import Raster
     r.triangle((10, 120, 50), (150, 120, 50), (60, 230, 30),
                uvs=[(0, 0), (64, 0), (32, 64)],
                ws=[9, 9, 3])                       # and its distance from the eye: perspective
+    link.mem_write(0x50000, with_levels(picture, 64))  # the texture, then its smaller copies (MIP levels)
+    r.texture(0x50000, 64, filter=True, levels=True)   # triangles are drawn from the copy that fits
 ```
 
 ## Licence

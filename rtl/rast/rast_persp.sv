@@ -1,5 +1,6 @@
 // The division for perspective: a pixel's place in the texture, u = S / Q
-// and v = T / Q, for a new pixel in every clock.
+// and v = T / Q, for a new pixel in every clock; and which of the texture's
+// smaller copies the pixel is drawn from.
 //
 // S, T and Q are what the rasteriser steps across a triangle: u/w, v/w and
 // 1/w, which change evenly on the screen where u and v themselves do not
@@ -22,12 +23,25 @@
 //                 32768 .. 65536
 //   clock 19      S's and T's 18 bits times r, one multiplier block each.
 //                 Bits 27..16 of the products are u and v.
+//   clock 20      u and v shifted right by the level (below): from here on
+//                 they count in texels of that level
 //
 // Shifting Q and S by the same n changes nothing about S / Q, which is why
 // that is free. It is also what a floating point number does: n is the
-// exponent, the 16 bits are the mantissa. (n is roughly log2 of w, the
-// distance: the number a later choice among smaller copies of the texture
-// will want.)
+// exponent, the 16 bits are the mantissa.
+//
+// The level. A texture drawn small is drawn from a smaller copy of itself
+// ("MIP level": level 1 is half as wide, level 2 a quarter), the one whose
+// texels are about a pixel large on the screen. How many texels a pixel
+// covers goes with 1 / Q**2 across a triangle, so the level is minus twice
+// the log2 of Q, plus a number for the whole triangle that the PC works
+// out (`base`). And log2 of Q is nearly there: n is its whole part (31 - n
+// is), and the mantissa's bits below the first are close to its fraction.
+// In sixteenths of a level, while the reciprocal is being divided out:
+//
+//   clock 3       32 * n less the 5 bits below the mantissa's first
+//   clock 4       plus `base`
+//   clock 5       the whole levels of that, but at least 0 and at most `last`
 //
 // How good: exact when Q is a power of two (r is then 65536, everything
 // else is shifts), which is so for every triangle without perspective, as
@@ -40,9 +54,12 @@ module rast_persp (
     input  logic [31:0] s,        // signed
     input  logic [31:0] t,        // signed
     input  logic [31:0] q,        // not signed; 0 is taken as 1
+    input  logic [15:0] base,     // signed, sixteenths of a level: the level where Q is 2**31
+    input  logic [3:0]  last,     // the last level there is; 0: there are no smaller copies
 
-    output logic [11:0] u,        // 19 clocks later: sixteenths of a texel
-    output logic [11:0] v
+    output logic [11:0] u,        // 20 clocks later: sixteenths of a texel of the level
+    output logic [11:0] v,
+    output logic [3:0]  level     // with them: 0 .. last
 );
     localparam int unsigned DIV = 16;   // clocks the reciprocal takes
 
@@ -72,6 +89,19 @@ module rast_persp (
     wire  [31:0] q_shifted = q_1 << n_1;     // its top bit is 1, unless Q is 0: taken as 1 either way
     /* verilator lint_on UNUSEDSIGNAL */
     logic [14:0] mantissa_2;
+    logic [4:0]  n_2;
+
+    // Clocks 3 to 5: the level; then it waits for the division, [k] in clock k.
+    // `base` and `last` go along with their pixel until they are used.
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [15:0]        base_w [1:3];
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [3:0]         last_w [1:4];
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic signed [10:0] far_3;    // -31 .. 992
+    logic signed [16:0] lod_4;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [3:0]         lw [5:19];
 
     // S and T wait for the reciprocal: [k] is k clocks after clock 2.
     logic signed [17:0] sw [0:DIV];
@@ -90,6 +120,7 @@ module rast_persp (
     wire signed [35:0] su = sw[DIV] * $signed({1'b0, r});
     wire signed [35:0] tv = tw[DIV] * $signed({1'b0, r});
     /* verilator lint_on UNUSEDSIGNAL */
+    logic [11:0] u_19, v_19;
 
     always_ff @(posedge clk) begin
         n_1 <= leading_zeros(q);
@@ -105,7 +136,23 @@ module rast_persp (
             tw[k] <= tw[k-1];
         end
 
-        u <= su[27:16];
-        v <= tv[27:16];
+        n_2   <= n_1;
+        far_3 <= $signed({1'b0, n_2, 5'd0}) - $signed({6'd0, mantissa_2[14:10]});
+        base_w[1] <= base;
+        last_w[1] <= last;
+        for (int k = 2; k <= 3; k++) base_w[k] <= base_w[k-1];
+        for (int k = 2; k <= 4; k++) last_w[k] <= last_w[k-1];
+        lod_4 <= $signed({base_w[3][15], base_w[3]}) + 17'(far_3);
+        if (lod_4[16])                         lw[5] <= 4'd0;        // below 0
+        else if (lod_4[15:4] > 12'(last_w[4])) lw[5] <= last_w[4];
+        else                                   lw[5] <= lod_4[7:4];
+        for (int k = 6; k <= 19; k++) lw[k] <= lw[k-1];
+
+        u_19 <= su[27:16];
+        v_19 <= tv[27:16];
+
+        u     <= u_19 >> lw[19];
+        v     <= v_19 >> lw[19];
+        level <= lw[19];
     end
 endmodule

@@ -221,20 +221,29 @@ Phase 6:
    (`--affine` shows it without perspective). With the floor the serial line is full: two
    solids and the floor make about 50 frames a second, one solid and the floor 60.
 
+4. Done: MIP levels. A texture can be loaded with its smaller copies (half the size, a
+   quarter, ... one texel; `with_levels` in `raster.py` makes them, `TEX_LOAD` bit 4 loads
+   them), and with mode bit 7 each pixel is drawn from the copy whose texels are about a pixel
+   large: level = (a number per triangle from the PC, one more parameter word) + 2 x (Q's
+   leading zeros) - (the 5 bits below Q's first 1), in sixteenths of a level, worked out in
+   `rast_persp` next to the division. The store has a place for each size of picture, with
+   addresses that are wiring (`rtl/rast/rast_tex.sv`): 88 block RAMs, 24 more. The pipeline is
+   33 stages, 1.15 clocks per pixel as before; a shaded textured triangle is 129 bytes. On
+   the board `raster.py check` passes with levels in the mix; the demo's floor slides now, and
+   its far end is calm (`--no-mip` shows it sparkle; in the model the far rows change by 1.9
+   of 255 a frame with levels and 6.0 without). The two bytes more per triangle cost frames
+   on the full serial line: two solids and the floor are at 45 frames a second, from 49.
+   Timing has lost its margin: the build's seed is at 90.5 MHz, but of eight seeds six meet
+   83.3 MHz (80 to 93 MHz; 89 to 97 before), on paths in the display fetch, the memory arbiter
+   and the SDRAM controller that this step did not touch. Block RAM is at 166 of 208.
+
 Next, in this order (see "Changes from the original outline", 8):
 
-1. **MIP levels.** Smaller copies of a texture (half, quarter, ...) next to it in the store, and
-   for each pixel the copy whose texels are about a pixel large. The far end of the demo's floor
-   shows what for: it shimmers as it moves, because each pixel there picks one texel out of
-   many. The number that chooses the copy is mostly there already: the PC gives a base per
-   triangle, and the count of Q's leading zeros in `rast_persp` is the whole part of log2 of
-   the distance. Bilinear filtering then works within the chosen copy. The store grows from 64
-   to about 88 block RAMs (80% of the chip's), so timing is the risk.
-2. **A faster serial line.** The USB chip does 3 Mbaud; shorter triangles would help as much.
+1. **A faster serial line.** The USB chip does 3 Mbaud; shorter triangles would help as much.
    Until then nothing drawn needs more than a few textures a frame.
-3. **A texture cache that loads on demand**, so that textures live in the SDRAM only. Tiles of
+2. **A texture cache that loads on demand**, so that textures live in the SDRAM only. Tiles of
    several textures, fetched when a pixel needs one that is not there: the first thing in the
    rasteriser that has to make pixels wait. Sketch: tiles stored one after the other in the
    SDRAM so that a miss is one run of reads, and one place in the pipeline where pixels can
    queue, between the division and the texels.
-4. Alpha blend and fog, which complete Phase 6's list.
+3. Alpha blend and fog, which complete Phase 6's list.

@@ -13,8 +13,9 @@ shows in what is drawn over it later, so the tests draw many triangles over
 each other. It is built small here (3000 words, not a whole number of block
 RAMs), so that surfaces of a few thousand pixels reach past its end. The
 texture store is built for 128 x 128 texels, which still has several block
-RAMs in each of its four memories; the texture tests run a second time with
-a store for 32 x 32, which is built differently (one small RAM in each).
+RAMs in each of its four memories (six, the last one partly used); the
+texture tests run a second time with a store for 32 x 32, where each memory
+is a single block RAM.
 """
 
 import os
@@ -26,7 +27,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, Timer
 from cocotb_tools.runner import get_runner
 
-from test_raster_model import (put_texture, quad, random_colours, random_texture, random_triangle,
+from test_raster_model import (put_levels, quad, random_colours, random_levels, random_texture, random_triangle,
                                setup, smooth_texture)  # also puts the model and the library on the path
 import raster
 import raster_model as rm
@@ -160,11 +161,12 @@ async def compare(bench, draw, base=0, width=40, height=30, seed=0, textures=Non
     """Run the same drawing on the model and, after a reset, on the hardware.
     The depth buffer and the texture store survive a reset, in the hardware:
     `draw` starts by clearing the one and loads the other before using it.
-    `textures`: what is in the memory beforehand, {address: rows of words}.
+    `textures`: what is in the memory beforehand, {address: pictures that
+    follow each other there, each a list of rows of words}.
     Returns the number of memory writes."""
     mem, _model, link, r = setup(width, height, base, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS)
-    for at, texels in (textures or {}).items():
-        put_texture(mem, texels, at)
+    for at, pictures in (textures or {}).items():
+        put_levels(mem, pictures, at)
     before = dict(mem)
     draw(r, random.Random(seed))
     await bench.reset()
@@ -188,8 +190,20 @@ SURFACES = [(0x1000, 40, 30), (0xFFFE00, 33, 21), (0x20000, 64, 48)]
 TEX_A, TEX_B, TEX_C = 0x200000, 0x280000, 0xFFFFF0   # the last one runs over the end of the memory
 
 
+def with_levels(rows):
+    """A texture and its smaller copies as the library makes them, as a list
+    of pictures."""
+    words, pictures, size = raster.with_levels(rows), [], len(rows)
+    while words:
+        pictures.append([words[y * size:(y + 1) * size] for y in range(size)])
+        words, size = words[size * size:], size // 2
+    return pictures
+
+
 def some_textures(rng):
-    return {TEX_A: random_texture(rng, 16), TEX_B: smooth_texture(128), TEX_C: random_texture(rng, 8)}
+    """Each with its smaller copies after it: random ones (so that a texel
+    of the wrong copy shows), and for the smooth texture its real ones."""
+    return {TEX_A: random_levels(rng, 16), TEX_B: with_levels(smooth_texture(128)), TEX_C: random_levels(rng, 8)}
 
 
 TEXTURE_SIZES = {TEX_A: [16, 8, 4, 2, 1], TEX_B: [128, 64, 32], TEX_C: [8]}
@@ -204,7 +218,7 @@ async def registers(dut):
         assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after reset"
 
     rng = random.Random(5)
-    values = ([0, 0xFFFFFFFF, 0x04000400, 0x04010401, 0x03FF03FF, 2, 1, 4, 8, 16, 32, 64]
+    values = ([0, 0xFFFFFFFF, 0x04000400, 0x04010401, 0x03FF03FF, 2, 1, 4, 8, 16, 32, 64, 128]
               + [rng.getrandbits(32) for _ in range(6)])
     for value in values:
         for addr in (rm.DST_BASE, rm.DST_SIZE, rm.MODE, rm.COLOR, rm.TEX_BASE):
@@ -217,7 +231,10 @@ async def registers(dut):
     # what the mode leaves out, and a write to CTRL starts it afresh.
     lengths = {0: 25, rm.MODE_SHADE: 43, rm.MODE_TEXTURE: 37, rm.MODE_SHADE | rm.MODE_TEXTURE: 55,
                rm.MODE_PERSP: 25, rm.MODE_PERSP | rm.MODE_SHADE: 43, rm.MODE_PERSP | rm.MODE_TEXTURE: 43,
-               rm.MODE_PERSP | rm.MODE_SHADE | rm.MODE_TEXTURE: 61}
+               rm.MODE_PERSP | rm.MODE_SHADE | rm.MODE_TEXTURE: 61,
+               rm.MODE_MIP: 25, rm.MODE_MIP | rm.MODE_PERSP | rm.MODE_SHADE: 43, rm.MODE_MIP | rm.MODE_TEXTURE: 38,
+               rm.MODE_MIP | rm.MODE_SHADE | rm.MODE_TEXTURE: 56, rm.MODE_MIP | rm.MODE_PERSP | rm.MODE_TEXTURE: 44,
+               rm.MODE_MIP | rm.MODE_PERSP | rm.MODE_SHADE | rm.MODE_TEXTURE: 62}
     for mode, length in lengths.items():
         assert rm.list_length(mode) == length
         for device in (bench, model):
@@ -305,8 +322,9 @@ async def any_parameters(dut, stall):
     rows above and below the surface, a short edge on the wrong side of the
     long one, steps, depths, colours and texture coordinates of any size,
     and with perspective any S, T and Q: a Q of 0, one that changes sign
-    across the triangle, quotients that do not fit. The hardware does what
-    the model does."""
+    across the triangle, quotients that do not fit; with MIP levels any
+    number for the level, with textures that have their smaller copies and
+    ones that do not. The hardware does what the model does."""
     def draw(r, rng):
         r.clear_depth()
         r.texture(TEX_A, 16)
@@ -319,10 +337,10 @@ async def any_parameters(dut, stall):
                 r.dither(rng.random() < 0.5)
             if rng.random() < 0.1:
                 at = rng.choice(list(TEXTURE_SIZES))
-                r.texture(at, rng.choice(TEXTURE_SIZES[at]))
-            shade, texture, persp = rng.random() < 0.5, rng.random() < 0.5, rng.random() < 0.5
-            r._set_mode((raster.MODE_SHADE, raster.MODE_TEXTURE, raster.MODE_FILTER, raster.MODE_PERSP),
-                        (shade, texture, rng.random() < 0.5, persp))
+                r.texture(at, rng.choice(TEXTURE_SIZES[at]), levels=rng.random() < 0.6)
+            shade, texture, persp, mip = (rng.random() < 0.5 for _ in range(4))
+            r._set_mode((raster.MODE_SHADE, raster.MODE_TEXTURE, raster.MODE_FILTER, raster.MODE_PERSP, raster.MODE_MIP),
+                        (shade, texture, rng.random() < 0.5, persp, mip))
             r._set(raster.RAST_COLOR, word())
 
             def edge():
@@ -348,6 +366,8 @@ async def any_parameters(dut, stall):
                 elif rng.random() < 0.5:
                     q[1], q[5] = rng.getrandbits(15), rng.choice([0, 0xFFFF])    # mostly not near 0
                 words += q
+            if texture and mip:                      # any number, or one that gives levels of all kinds
+                words.append(rng.choice([word(), rng.randint(-700, 200) & 0xFFFF, rng.randint(-150, 60) & 0xFFFF]))
             assert len(words) == rm.list_length(r._mode)
             r.send(words)
 
@@ -385,14 +405,17 @@ async def shading_turned_off_within_a_list(dut):
 async def textured_triangles(dut, stall):
     """Triangles with a texture, over each other: filtered or not, in white,
     in a colour or shaded, with perspective (near corners and far ones) or
-    without, with textures of all sizes loaded in between."""
+    without, with textures of all sizes loaded in between, with their
+    smaller copies or without, drawn small and large."""
     def draw(r, rng):
         r.clear_depth()
         for n in range(40):
             if n == 0 or rng.random() < 0.2:
                 at = rng.choice(list(TEXTURE_SIZES))
                 size = rng.choice(TEXTURE_SIZES[at])
-                r.texture(at, size, filter=rng.random() < 0.5)
+                r.texture(at, size, filter=rng.random() < 0.5, levels=rng.random() < 0.7)
+            if rng.random() < 0.15:
+                r.mip(rng.random() < 0.8, bias=rng.choice([0, 0, -1, 0.5, 2]))
             if rng.random() < 0.2:
                 r.filter(rng.random() < 0.5)
             if rng.random() < 0.2:
@@ -449,8 +472,34 @@ async def texture_sizes(dut):
 
     bench = Bench(dut, stall=0.1, seed=5)
     await bench.start()
-    await compare(bench, draw, 0x4000, 64, 64, textures={TEX_B: random_texture(random.Random(8), 128)})
+    await compare(bench, draw, 0x4000, 64, 64, textures={TEX_B: [random_texture(random.Random(8), 128)]})
     assert len(bench.reads) == 2 * sum(4 ** n for n in range(TEX_BITS + 1)) + 4 ** TEX_BITS + 64
+
+
+@cocotb.test()
+async def texture_levels(dut):
+    """Every size of texture with its smaller copies: each copy drawn pixel
+    for texel, filtered and not, then a triangle that runs from near to far
+    through all of them, and one without perspective that is drawn small.
+    The copies are random pictures: any texel from a wrong place shows."""
+    def draw(r, rng):
+        r.depth(test=False, write=False)
+        for n in range(TEX_BITS + 2):                 # the last one is above the largest
+            size = 1 << n
+            for filtered in (False, True):
+                r.texture(TEX_B, size, filter=filtered, levels=True)
+                n_store = min(n, TEX_BITS)
+                assert r.link.read(raster.RAST_TEX_LOAD) == n_store | 16
+                for level in range(n_store + 1):
+                    side = min(size >> level, 64)
+                    quad(r, 0, 0, side, side, 0, 0, side << level, side << level, w=2 if level % 2 else None)
+                r.triangle((0, 0, 0), (64, 0, 0), (0, 64, 0), uvs=[(0, 0), (40, 0), (0, 40)], ws=[1, 5, 60])
+                r.triangle((64, 0, 0), (64, 64, 0), (0, 64, 0), uvs=[(0, 0), (700, 100), (90, 800)])
+
+    bench = Bench(dut, stall=0.1, seed=6)
+    await bench.start()
+    await compare(bench, draw, 0x4000, 64, 64, textures={TEX_B: random_levels(random.Random(9), 128)})
+    assert len(bench.reads) == 2 * (sum(rm.pyramid_words(n) for n in range(TEX_BITS + 1)) + rm.pyramid_words(TEX_BITS))
 
 
 @cocotb.test()
@@ -468,6 +517,14 @@ async def loading_takes_its_time(dut):
     assert await bench.read(rm.CTRL) == 0
     assert bench.reads == [0x123456 + n for n in range(256)] and not bench.log and not bench.errors
     assert not bench.answers
+    # With its smaller copies: 64 + 16 + 4 + 1 words more.
+    del bench.reads[:]
+    assert await bench.write(rm.TEX_LOAD, 4 | rm.TEX_LEVELS) == 0
+    assert await bench.read(rm.CTRL) == 1
+    assert await bench.read(rm.TEX_LOAD) == 4 | rm.TEX_LEVELS
+    assert await bench.write(rm.TEX_BASE, 0) > 341
+    assert await bench.read(rm.CTRL) == 0
+    assert bench.reads == [0x654321 + n for n in range(341)] and not bench.log and not bench.errors
 
 
 @cocotb.test()
@@ -634,6 +691,22 @@ async def speed(dut):
     assert await compare(bench, deep, 0, 64, 48, textures=some_textures(random.Random(1))) == pixels
     assert bench.busy_clocks - 1024 - clocks == loading
 
+    # And drawn from the texture's smaller copies: the same once more, but for loading those too.
+    def small(r, rng):
+        r.clear_depth()
+        r.sync()
+        r.texture(TEX_A, 16, filter=True, levels=True)
+        r.sync()
+        r.triangle((0, 0, 500), (64, 0, 500), (0, 46, 500), uvs=[(0, 0), (400, 0), (0, 300)], ws=[9, 9, 2],
+                   colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)])
+        r.triangle((64, 0, 500), (64, 46, 500), (0, 46, 500), uvs=[(400, 0), (400, 300), (0, 300)], ws=[9, 2, 2],
+                   colors=[(0, 255, 0), (255, 255, 0), (0, 0, 255)])
+
+    assert await compare(bench, small, 0, 64, 48, textures=some_textures(random.Random(1))) == pixels
+    more = bench.busy_clocks - 1024 - clocks - loading
+    dut._log.info(f"the same with MIP levels: {more} clocks more, for loading 85 texels more")
+    assert 85 <= more < 85 * 4 + 20
+
 
 def run(tex_bits, only=None):
     build_dir = ROOT / "build" / "cocotb" / f"rasteriser_tex{tex_bits}"
@@ -678,4 +751,4 @@ def test_rasteriser():
 
 
 def test_rasteriser_small_texture_store():
-    run(5, only="textured_triangles|texture_sizes|any_parameters")
+    run(5, only="textured_triangles|texture_sizes|texture_levels|any_parameters")

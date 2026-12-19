@@ -137,7 +137,8 @@ The work is split between the PC and the FPGA where the arithmetic changes chara
 
 - **The PC** (`sw/host/raster.py`) does what needs division, once per triangle, and sends the
   result as a list of 16-bit numbers: 25 for a triangle of one colour, 18 more with shading,
-  12 more with a texture, 6 more if the texture is to be in perspective.
+  12 more with a texture, 6 more if the texture is to be in perspective, 1 more if it is to
+  be drawn from its smaller copies.
 - **The FPGA** does what happens per row and per pixel: additions, and for a texture one
   division per pixel.
 
@@ -215,10 +216,39 @@ of two, and otherwise up to another sixteenth too small and one part in 32768 of
 A triangle without perspective takes the same way with Q set to 2^28 by the hardware, which
 makes S and T plain u and v and the division one by 1: exact, and one path for both kinds.
 
+**Smaller copies (MIP levels).** A texture drawn small has more texels than the screen has
+pixels for them. Each pixel then shows whichever texel its centre hits, another one in the next
+frame, and the surface sparkles. So a texture can come with smaller copies of itself: half as
+wide and high (level 1), a quarter (level 2), down to a single texel, each texel the mean of
+four of the level before (the PC makes them: `with_levels` in `raster.py`). They follow the
+texture in the SDRAM and take a third more room. Each pixel is drawn from the level whose
+texels are about a pixel large on the screen, and filtered within that level.
+
+Which level is the log2 of how many texels a step of one pixel covers. Across a flat triangle
+that number goes with 1 / Q^2: twice as far away a surface is half as large, and it is also
+seen at a flatter angle, which halves it once more in that direction. So the level is a number
+for the whole triangle, which the PC works out and sends as one more parameter word, minus
+twice the log2 of Q. The division has that nearly ready: the count of Q's leading zeros is the
+whole part of the log2, and the bits below Q's first 1 stand in for the fraction (right at both
+ends, 0.086 off in the middle). Three small additions in `rast_persp`, done while the
+reciprocal is being divided out, and a shift of u and v by the level at the end. The PC aims
+the triangle's number at the triangle's middle; on a floor that fills the view the level is
+then within half a level of the exact one for each pixel.
+
+In the store every size of picture has a place of its own, whichever texture it belongs to,
+laid out so that a texel's address is wires and no addition (`rtl/rast/rast_tex.sv`). All
+levels of the texture in use are in the store, so the level can change from one pixel to the
+next at no cost.
+
+The level goes by the direction in which the texture is squeezed most. On a floor that is
+front to back, and the tiles' joints that run away from the eye are blurred more than they
+would need: the price of one level for both directions. The library can move the choice
+(`Raster.mip(bias=...)`), and the demo draws its floor one level sharper than the rule.
+
 **Inside** (`rtl/rast/rast_engine.sv`). Per row, four clocks of preparation, in which the edges
-step on. Then one pixel per clock goes into a pipeline of 31 stages that never stops: divide for
-u and v (19 clocks), split them into texel numbers and fractions, ask the texture store (four
-clocks), mix the four texels, multiply by the pixel's colour, add the dithering pattern, cut to
+step on. Then one pixel per clock goes into a pipeline of 33 stages that never stops: divide for
+u and v and choose the level (20 clocks), split them into texel numbers and fractions, ask the
+texture store (five clocks), mix the four texels, multiply by the pixel's colour, add the dithering pattern, cut to
 16 bits; meanwhile ask the depth buffer (three clocks), compare, and if the pixel is nearer,
 write the new depth and put the pixel's memory address and colour into a small FIFO, from which
 the memory writes go out as fast as the SDRAM takes them. Because the pipeline cannot wait, the
@@ -232,8 +262,11 @@ the tests compare every memory write of the hardware with it (`sim/cocotb/test_r
 and `python sw/host/raster.py check` does the same on the board with random triangles.
 
 Speed: about 1.15 clocks per pixel, whatever the pixel has (shading, texture, filtering,
-perspective), so the FPGA could fill some 70 million pixels a second. What limits the demo is
-the serial line: a shaded, textured triangle in perspective is 127 bytes, which at 1 Mbaud
-allows about 790 triangles a second, or 13 per frame at 60 frames a second.
+perspective, MIP levels), so the FPGA could fill some 70 million pixels a second. What limits
+the demo is the serial line: a shaded, textured triangle in perspective with MIP levels is 129
+bytes, which at 1 Mbaud allows about 775 triangles a second, or 12 per frame at 60 frames a
+second. Loading a texture into the store takes 1.1 clocks a word: under a millisecond for the
+largest, a third more with its smaller copies.
 
-Block RAM: 75 for the depth buffer and 64 for the texture store, of the chip's 208.
+Block RAM: 75 for the depth buffer and 88 for the texture store (64 for the largest texture,
+24 for its smaller copies), of the chip's 208.

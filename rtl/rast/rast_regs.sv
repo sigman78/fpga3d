@@ -15,6 +15,9 @@
 //                        [5] filtering: a mix of the four texels around, not the nearest
 //                        [6] perspective: with texture, the place in the texture
 //                            is divided out per pixel (rtl/rast/rast_persp.sv)
+//                        [7] MIP levels: with texture, each pixel is drawn from
+//                            the smaller copy of the texture that fits its
+//                            size on the screen (if the texture has them)
 //   +0x10 RAST_PARAM     write  [15:0] the next parameter word of a triangle;
 //                               the last one starts the drawing
 //                        read   [5:0] how many words of the list are there
@@ -23,7 +26,10 @@
 //   +0x1C RAST_TEX_LOAD  write  [3:0] n: copy the texture of 2**n x 2**n words at
 //                               RAST_TEX_BASE into the texture store (n above the
 //                               store's largest is taken as the largest)
-//                        read   [3:0] the n of the texture in the store
+//                               [4] and its smaller copies ("MIP levels"), which
+//                               follow it in the memory: 2**(n-1) x 2**(n-1)
+//                               words, and so on down to one
+//                        read   [4:0] the same, of the texture in the store
 //
 // The parameter words, in order (sim/models/raster_model.py says what the
 // rasteriser does with them, and has the same list as P_ names):
@@ -39,9 +45,12 @@
 //   43..54   with texture only: u, v, six words each like depth, in texels;
 //            with perspective they are S and T (u/w and v/w), 32 bits each
 //   55..60   with texture and perspective only: Q (1/w), six words, 32 bits
+//   61       with texture and MIP levels only: the level's base (signed, in
+//            sixteenths of a level)
 // Words that the mode leaves out are not sent: after word 24 comes word 43 if
-// shading is off. The list ends with the last word the mode has (24, 42, 54
-// or 60), or any word after that one (if the mode was changed within a list).
+// shading is off, and after word 54 comes word 61 if perspective is off. The
+// list ends with the last word the mode has (24, 42, 54, 60 or 61), or any
+// word after that one (if the mode was changed within a list).
 // RAST_PARAM reads as the number of the word that comes next.
 //
 // Keep this in step with sw/host/raster.py and sim/models/raster_model.py.
@@ -55,7 +64,7 @@ module rast_regs #(
     parameter int unsigned HEIGHT = 240,
     parameter int unsigned AW     = 24,
     parameter int unsigned TB     = 8,     // the largest texture is 2**TB texels a side
-    parameter int unsigned PARAMS = 61
+    parameter int unsigned PARAMS = 62
 ) (
     input  logic                   clk,
     input  logic                   rst,        // synchronous, active high
@@ -88,9 +97,11 @@ module rast_regs #(
     output logic                   texture,
     output logic                   filter,
     output logic                   persp,
+    output logic                   mip,
     output logic [15:0]            color,
     output logic [AW-1:0]          tex_base,
-    output logic [3:0]             tex_n       // the texture is 2**tex_n texels a side
+    output logic [3:0]             tex_n,      // the texture is 2**tex_n texels a side
+    output logic                   tex_levels  // and its smaller copies are (to be) loaded too
 );
     localparam logic [7:0] A_CTRL     = 8'h00;
     localparam logic [7:0] A_DST_BASE = 8'h04;
@@ -102,12 +113,14 @@ module rast_regs #(
     localparam logic [7:0] A_TEX_LOAD = 8'h1C;
 
     // The last word of the depth, of the colours, of the texture
-    // coordinates and of Q, and the first of the texture coordinates.
+    // coordinates and of Q, the first of the texture coordinates, and the
+    // word for the MIP level.
     localparam logic [5:0] LAST_Z   = 6'd24;
     localparam logic [5:0] LAST_RGB = 6'd42;
     localparam logic [5:0] FIRST_UV = 6'd43;
     localparam logic [5:0] LAST_UV  = 6'd54;
     localparam logic [5:0] LAST_Q   = 6'd60;
+    localparam logic [5:0] LOD      = 6'd61;
 
     // An 11-bit size field, stopped at 1024.
     function automatic logic [10:0] size(input logic [10:0] field);
@@ -115,11 +128,11 @@ module rast_regs #(
     endfunction
 
     logic [5:0] count;   // the place in the list of the next parameter word
-    wire  [5:0] last = texture ? (persp ? LAST_Q : LAST_UV) : shade ? LAST_RGB : LAST_Z;
+    wire  [5:0] last = texture ? (mip ? LOD : persp ? LAST_Q : LAST_UV) : shade ? LAST_RGB : LAST_Z;
 
     // A parameter word is not written into the list straight from the bus:
     // "is this write taken?" comes late in the clock (it depends on who is
-    // busy), and from it to the right 16 of 976 flip-flops is a long way.
+    // busy), and from it to the right 16 of 992 flip-flops is a long way.
     // So the word, its place and "write it" wait in registers for a clock,
     // and the drawing starts a clock later too, when the last word is in.
     logic        param_we;
@@ -158,9 +171,11 @@ module rast_regs #(
             texture     <= 1'b0;
             filter      <= 1'b0;
             persp       <= 1'b0;
+            mip         <= 1'b0;
             color       <= '0;
             tex_base    <= '0;
             tex_n       <= '0;
+            tex_levels  <= 1'b0;
         end else if (bus_valid && bus_write && !busy) begin
             unique case (bus_addr)
                 A_CTRL: begin
@@ -172,12 +187,13 @@ module rast_regs #(
                     dst_w <= size(bus_wdata[10:0]);
                     dst_h <= size(bus_wdata[26:16]);
                 end
-                A_MODE:  {persp, filter, texture, dither, shade, depth_write, depth_test} <= bus_wdata[6:0];
+                A_MODE:  {mip, persp, filter, texture, dither, shade, depth_write, depth_test} <= bus_wdata[7:0];
                 A_COLOR: color <= bus_wdata[15:0];
                 A_TEX_BASE: tex_base <= bus_wdata[AW-1:0];
                 A_TEX_LOAD: begin
-                    tex_n    <= (bus_wdata[3:0] > 4'(TB)) ? 4'(TB) : bus_wdata[3:0];
-                    tex_load <= 1'b1;
+                    tex_n      <= (bus_wdata[3:0] > 4'(TB)) ? 4'(TB) : bus_wdata[3:0];
+                    tex_levels <= bus_wdata[4];
+                    tex_load   <= 1'b1;
                 end
                 A_PARAM: begin
                     param_we   <= 1'b1;
@@ -188,6 +204,8 @@ module rast_regs #(
                         start_next <= 1'b1;
                     end else if (count == LAST_Z && !shade) begin
                         count <= FIRST_UV;
+                    end else if (count == LAST_UV && !persp) begin
+                        count <= LOD;
                     end else begin
                         count <= count + 6'd1;
                     end
@@ -202,11 +220,11 @@ module rast_regs #(
             A_CTRL:     bus_rdata = {31'd0, busy};
             A_DST_BASE: bus_rdata = 32'(dst_base);
             A_DST_SIZE: bus_rdata = {5'd0, dst_h, 5'd0, dst_w};
-            A_MODE:     bus_rdata = {25'd0, persp, filter, texture, dither, shade, depth_write, depth_test};
+            A_MODE:     bus_rdata = {24'd0, mip, persp, filter, texture, dither, shade, depth_write, depth_test};
             A_PARAM:    bus_rdata = {26'd0, count};
             A_COLOR:    bus_rdata = {16'd0, color};
             A_TEX_BASE: bus_rdata = 32'(tex_base);
-            A_TEX_LOAD: bus_rdata = {28'd0, tex_n};
+            A_TEX_LOAD: bus_rdata = {27'd0, tex_levels, tex_n};
             default:    bus_rdata = '0;
         endcase
     end

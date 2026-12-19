@@ -86,10 +86,33 @@ up to 4096 texels either way. To stay well within that for a texture that
 repeats many times, u and v of all three corners are first moved by a whole
 number of textures, which changes nothing, so that they lie around 0.
 
+Smaller copies ("MIP levels")
+-----------------------------
+A texture drawn small, far away or on a small triangle, has more texels
+than there are pixels for them. Each pixel then shows whichever texel its
+centre happens to hit, a different one in the next frame: the surface
+sparkles. The cure is to keep the texture at half its size as well, at a
+quarter, and so on down to one texel, each texel the mean of four of the
+level before, and to take each pixel's colour from the level whose texels
+are about a pixel large on the screen.
+
+    words = with_levels(picture, 64)       # the texture's rows, then its smaller copies
+    link.mem_write(0x40000, words)
+    r.texture(0x40000, 64, levels=True)
+
+Triangles are drawn as before; mip(False) switches it off for a comparison.
+The FPGA picks the level for every pixel, from the distance that perspective
+gives it anyway. What it cannot know is how large the texture is on the
+triangle to begin with, so one number per triangle comes from here
+(mip_base): the level that is right at the triangle's middle. It is the
+log2 of how many texels a step of one pixel crosses there, in the direction
+(across or down the screen) where that is more.
+
 From the shell (after `source scripts/env.sh`), on the board:
 
     python sw/host/raster.py demo          # solids turning over a tiled floor
     python sw/host/raster.py demo --affine # the same without perspective: see the textures bend
+    python sw/host/raster.py demo --no-mip # the same without smaller copies: see the far floor sparkle
     python sw/host/raster.py demo --solids 1   # one solid: 60 frames a second (see demo())
     python sw/host/raster.py check         # random triangles, compared with the model
 """
@@ -117,6 +140,8 @@ MODE_DITHER = 8
 MODE_TEXTURE = 16
 MODE_FILTER = 32
 MODE_PERSP = 64
+MODE_MIP = 128
+TEX_LEVELS = 16      # RAST_TEX_LOAD: the texture's smaller copies follow it in the memory
 FLAG_DIR = 1         # first parameter word: the long edge is the right one
 
 SUB = 16             # vertex positions are in 1/SUB of a pixel
@@ -131,6 +156,8 @@ MAX_UV = 16384       # texels: the 16.16 values keep some room above
 MAX_UV_PERSP = 2048  # with perspective, after moving u and v towards 0: S and T keep a bit of room
 MAX_W_RATIO = 4096   # farthest corner's w by the nearest's: Q keeps 19 bits at least
 Q_NEAR = 1 << 31     # Q at the corner nearest the eye
+Q_ONE = 1 << 28      # the Q that the FPGA takes for a triangle without perspective
+LOG_ERROR = 0.086    # the FPGA's log2 is too small by 0 to this much (of a doubling)
 SYNC_CLOCKS = 300_000
 
 
@@ -240,12 +267,73 @@ def perspective_values(uvs, ws, wrap=None):
     return ([u * q / 4096 for u, q in zip(us, qs)], [v * q / 4096 for v, q in zip(vs, qs)], qs)
 
 
-def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=None):
+def mip_base(a, b, c, stepped, bias=0):
+    """The parameter word that says which of the texture's smaller copies a
+    triangle is drawn with. `stepped` is what the FPGA steps across it, at
+    each corner: (u, v) in texels, or (S, T, Q) with perspective; corners are
+    in sub-pixels. `bias` is added to the level: 1 for a level smaller
+    (smoother), -1 for one larger (sharper).
+
+    The FPGA's level for a pixel is (word + 32 * (31 - log2 Q)) // 16, with
+    Q the pixel's 32-bit number: the level changes with the distance, by two
+    for each doubling, and the word says from where. Here the level that is
+    right at the triangle's middle is worked out and the word made to fit.
+    Right is the log2 of the number of texels that a step of one pixel
+    crosses, to the right or down, whichever is more: where a pixel covers
+    two texels each way the level is 1, the copy at half the size. Rounded
+    to the nearest level, so half a level is added: the FPGA rounds down."""
+    if len(stepped[0]) == 2:                 # no perspective: the FPGA's Q is the same everywhere
+        stepped = [(u, v, Fraction(Q_ONE, 65536)) for u, v in stepped]
+    planes = [Plane(a, b, c, values) for values in zip(*stepped)]
+    s, t, q = (Fraction(sum(values), 3) for values in zip(*stepped))     # at the middle
+    most = 0.0
+    for way in ("per_x", "per_y"):
+        s_step, t_step, q_step = (Fraction(getattr(plane, way)) * SUB for plane in planes)
+        # u is 4096 * S / Q; how it changes with S and Q changing together.
+        # (In fractions, so that a texture that does not move comes out as 0
+        # exactly and not as what is left of two floats that should be equal.)
+        u_step, v_step = s_step - s / q * q_step, t_step - t / q * q_step
+        most = max(most, math.hypot(u_step, v_step) * 4096 / q)
+    if most == 0:
+        return 0x8000                        # one texel all over: the lowest number there is, level 0
+    # (Half the error of the FPGA's log2 is taken off, so that it is out
+    # evenly both ways.)
+    level = math.log2(most) + bias + 0.5 - LOG_ERROR
+    word = round(16 * level - 32 * (31 - math.log2(q * 65536)))
+    return min(max(word, -32768), 32767) & M16
+
+
+def with_levels(rows, size=None):
+    """A texture's words followed by its smaller copies, as Raster.texture
+    takes them with levels=True: half the size, a quarter, ... down to one
+    texel. `rows` are rows of 16-bit colours, or all the words in one list
+    with `size`. A texel of a smaller copy is the mean of the four it
+    covers, worked out with fractions and rounded for each level alone, so
+    the rounding does not add up from level to level."""
+    words = [word for row in rows for word in row] if size is None else list(rows)
+    size = len(rows) if size is None else size
+    if size & (size - 1) or len(words) != size * size:
+        raise ValueError("a texture is square, and 1, 2, 4, ... texels a side")
+    level = [((word >> 11) / 31, ((word >> 5) & 63) / 63, (word & 31) / 31) for word in words]
+    out = list(words)
+    while size > 1:
+        half = size // 2
+        level = [tuple(sum(level[(2 * y + dy) * size + 2 * x + dx][part] for dy in (0, 1) for dx in (0, 1)) / 4
+                       for part in range(3))
+                 for y in range(half) for x in range(half)]
+        out += [round(r * 31) << 11 | round(g * 63) << 5 | round(b * 31) for r, g, b in level]
+        size = half
+    return out
+
+
+def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=None, mip=None):
     """The parameter words for a triangle, or None if it has no pixels.
     Vertices are (x, y, z) with x and y in sub-pixels; `colors` are three
     (red, green, blue), 0..255 each, for a colour per corner; `uvs` are three
     (u, v) in texels, for a textured triangle; `ws` with them are the three
-    distances from the eye, for perspective (`wrap`: see perspective_values).
+    distances from the eye, for perspective (`wrap`: see perspective_values);
+    `mip` with them is a number for a triangle drawn with the texture's
+    smaller copies, 0 normally (the `bias` of mip_base).
     Rows outside 0..height-1 are left out here; the FPGA leaves out what is
     beyond the left and right."""
     for v in (a, b, c):
@@ -292,6 +380,8 @@ def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=No
     for part in range(len(uv_a)):                                                              # u, v; or S, T, Q
         # (No bias: the FPGA uses fractions of these, and a texel has no "nearest".)
         words += Plane(a, b, c, (uv_a[part], uv_b[part], uv_c[part])).words(x_first, top, step, bias=0)
+    if uv_a and mip is not None:
+        words.append(mip_base(a, b, c, (uv_a, uv_b, uv_c), mip))
     return words
 
 
@@ -313,6 +403,8 @@ class Raster:
         self._work = 0
         self._mode = MODE_DEPTH_TEST | MODE_DEPTH_WRITE
         self._tex_size = None
+        self._tex_levels = False
+        self._mip = 0        # what is added to the level, or None for no smaller copies
         self.triangles = 0   # sent so far (those with no pixels are not sent)
         self.width, self.height = width, height
         self.target(base, width, height)
@@ -341,17 +433,27 @@ class Raster:
         nearer), and whether drawn pixels put their depth into it."""
         self._set_mode((MODE_DEPTH_TEST, MODE_DEPTH_WRITE), (test, write))
 
-    def texture(self, base, size, filter=None):
+    def texture(self, base, size, filter=None, levels=False):
         """Draw textured triangles with the square picture of `size` x `size`
-        words at memory address `base`. `filter`: see filter()."""
+        words at memory address `base`. `filter`: see filter(). `levels`:
+        its smaller copies follow it there (with_levels makes them), and
+        triangles are drawn with them: see mip()."""
         if size & (size - 1) or not 1 <= size <= 256:
             raise ValueError("a texture is 1, 2, 4, ... 256 texels a side")
         self._set(RAST_TEX_BASE, base)
-        self._tex_size = size
-        self.link.write(RAST_TEX_LOAD, size.bit_length() - 1)
-        self._worked(4 * size * size)
+        self._tex_size, self._tex_levels = size, bool(levels)
+        self.link.write(RAST_TEX_LOAD, size.bit_length() - 1 | (TEX_LEVELS if levels else 0))
+        # Loading takes 1.1 clocks a word (measured on the board); with the smaller copies a third more words.
+        self._worked(2 * size * size * (4 if levels else 3) // 3)
         if filter is not None:
             self.filter(filter)
+
+    def mip(self, on=True, bias=0):
+        """Whether a texture that has its smaller copies is drawn with them:
+        each pixel from the copy whose texels are about a pixel large there.
+        `bias` moves the choice: 1 is a level smaller (smoother), -0.5 half
+        a level larger (sharper, sparkles sooner)."""
+        self._mip = bias if on else None
 
     def filter(self, on=True):
         """Whether a pixel takes a mix of the four texels around it (smooth)
@@ -378,7 +480,8 @@ class Raster:
         if lit by light of its colour (white, the default, leaves the
         texture as it is). `ws` with `uvs` gives each corner's distance from
         the eye, and the texture is drawn in perspective; without it, as on
-        a triangle that faces the viewer."""
+        a triangle that faces the viewer. A texture loaded with its smaller
+        copies is drawn with them (see mip())."""
         corners = [(round(x * SUB), round(y * SUB), round(z)) for x, y, z in (a, b, c)]
         if colors is not None:
             colors = [tuple(round(part) for part in colour) for colour in colors]
@@ -386,12 +489,14 @@ class Raster:
             uvs = [tuple(Fraction(round(part * 256), 256) for part in uv) for uv in uvs]
         if uvs is None:
             ws = None
-        words = triangle_words(*corners, colors, uvs, self.height, ws, self._tex_size)
+        mip = self._mip if uvs is not None and self._tex_levels else None
+        words = triangle_words(*corners, colors, uvs, self.height, ws, self._tex_size, mip)
         if words is None:
             return
         if colors is None:
             self._set(RAST_COLOR, color & M16)
-        self._set_mode((MODE_SHADE, MODE_TEXTURE, MODE_PERSP), (colors is not None, uvs is not None, ws is not None))
+        self._set_mode((MODE_SHADE, MODE_TEXTURE, MODE_PERSP, MODE_MIP),
+                       (colors is not None, uvs is not None, ws is not None, mip is not None))
         self.send(words)
         self._worked(time_estimate(words, corners))
 
@@ -539,16 +644,17 @@ def project(p, width=320, height=240):
 LAMP = (-3.0, 4.0, 1.5)   # a lamp up and to the left, a little in front of the solids
 
 
-def draw_floor(r, texture, perspective=True, level=-2.6, near=5.2, far=20.0, repeat=4.0):
+def draw_floor(r, texture, perspective=True, level=-2.6, near=5.2, far=20.0, repeat=4.0, slide=0.0):
     """A floor under the solids: flat, from just below the screen's lower
     edge into the distance, showing the texture (of `texture` texels a side)
     once every `repeat` units. Two triangles; it is what perspective is for.
     It is as wide as the screen shows at each end and no wider (the FPGA
     steps through what is beyond the screen's sides pixel by pixel), so in
-    space it is a trapezoid. Returns the number of triangles drawn."""
+    space it is a trapezoid. `slide`: how far the floor has moved towards
+    the eye, in units. Returns the number of triangles drawn."""
     half = lambda z: 1.05 * z * r.width / (2 * FOCAL)  # noqa: E731
     corners = [(-half(near), level, near), (half(near), level, near), (half(far), level, far), (-half(far), level, far)]
-    uvs = [(x * texture / repeat, -z * texture / repeat) for x, _y, z in corners]
+    uvs = [(x * texture / repeat, -(z + slide % repeat) * texture / repeat) for x, _y, z in corners]
     for i, j, k in ((0, 1, 2), (0, 2, 3)):
         more = {"ws": [corners[m][2] for m in (i, j, k)]} if perspective else {}
         r.triangle(*(project(corners[m], r.width, r.height) for m in (i, j, k)), uvs=[uvs[m] for m in (i, j, k)], **more)
@@ -603,8 +709,10 @@ def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False
     return drawn
 
 
-def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, perspective=True, floor=True):
-    """Solids turning through each other over a tiled floor. The PC turns
+def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, perspective=True, floor=True, mip=True,
+         floor_bias=-1.0):
+    """Solids turning through each other over a tiled floor that slides
+    past below. The PC turns
     the corners, works out the light at each and sends triangles; the FPGA
     fills them, and which pixel of which triangle is in front it decides
     pixel by pixel, by the depth buffer. Two pages are drawn in turn and
@@ -612,10 +720,19 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     pages once, and the FPGA takes the one each solid needs from there.
     Without `perspective` the textures are filled in evenly across the
     screen: the floor's tiles then bend along the line where its two
-    triangles meet, and swim as nothing on a real floor does.
+    triangles meet, and swim as nothing on a real floor does. Without `mip`
+    every pixel is drawn from the texture at its full size: the far part of
+    the floor, where a pixel covers several texels, then sparkles.
+
+    `floor_bias` moves the floor's choice of level (see Raster.mip). The
+    floor is seen at a flat angle: far away a pixel covers many texels from
+    front to back but few from side to side, the level goes by the many,
+    and the tiles' joints that run away from the eye are blurred more than
+    they need be. A level sharper (-1) keeps them, and the far end still
+    does not sparkle; 0 is the rule as it stands.
 
     The serial line carries about 1600 bytes in a sixtieth of a second, and
-    a shaded, textured triangle in perspective is 127: two solids and the
+    a shaded, textured triangle in perspective is 129: two solids and the
     floor are more than that in most frames, which then take two sixtieths
     (about 50 frames a second on average). One solid with the floor, or two
     without it, make 60."""
@@ -639,32 +756,40 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
         (icosahedron(), (255, 255, 255) if textured else (130, 230, 100), 0.55, None, (0.03, 0.02, 0.01),
          True, texture_stripes(TEX)),
     ][:solids]
+    # Each texture with its smaller copies after it: a third more words.
+    room = 2 * TEX * TEX
+    floor_at = 2 * W * H + 3 * room
     if textured:
         for n, shape in enumerate(shapes):
-            link.mem_write(2 * W * H + n * TEX * TEX, [word for row in shape[-1] for word in row])
-        floor_at = 2 * W * H + 3 * TEX * TEX
-        link.mem_write(floor_at, [word for row in texture_tiles(TEX) for word in row])
+            link.mem_write(2 * W * H + n * room, with_levels(shape[-1]))
+        link.mem_write(floor_at, with_levels(texture_tiles(TEX)))
 
     first_frame = link.read(FRAMES)
     started = time.perf_counter()
     back, drawn, triangles = 0, 0, 0
     try:
         while frames is None or drawn < frames:
+            # Where everything is goes by the clock, in sixtieths of a second,
+            # and not by the number of frames drawn: a frame that takes two
+            # sixtieths then shows things two steps on, and nothing slows down.
+            tick = (time.perf_counter() - started) * 60
             g.target(pages[back])
             r.target(pages[back])
             g.clear(sky)
             r.clear_depth()
             for n, (shape, colour, size, centre, turn, round_, _texels) in enumerate(shapes):
                 if centre is None:    # the small one goes round and through the others
-                    centre = (2.6 * math.cos(drawn * 0.02), 0.8 * math.sin(drawn * 0.031),
-                              6.5 + 2.6 * math.sin(drawn * 0.02))
+                    centre = (2.6 * math.cos(tick * 0.02), 0.8 * math.sin(tick * 0.031),
+                              6.5 + 2.6 * math.sin(tick * 0.02))
                 if textured:
-                    r.texture(2 * W * H + n * TEX * TEX, TEX)
-                triangles += draw_solid(r, shape, colour, size, centre, tuple(drawn * t for t in turn),
+                    r.texture(2 * W * H + n * room, TEX, levels=mip)
+                triangles += draw_solid(r, shape, colour, size, centre, tuple(tick * t for t in turn),
                                         smooth, round_, TEX if textured else None, perspective)
             if textured and floor:
-                r.texture(floor_at, TEX)
-                triangles += draw_floor(r, TEX, perspective)
+                r.texture(floor_at, TEX, levels=mip)
+                r.mip(bias=floor_bias)
+                triangles += draw_floor(r, TEX, perspective, slide=tick * 0.02)
+                r.mip()
             g.show(pages[back])
             g.next_frame()
             r._work = 0
@@ -719,10 +844,12 @@ def check(link, rounds, seed=1):
         base = rng.randrange(0x100000, 0xF00000)
         mem = dict(enumerate([rng.getrandbits(16) for _ in range(width * height)], base))
         link.mem_write(base, [mem[base + i] for i in range(width * height)])
-        # A texture of 64 x 64 random words below the surface; smaller ones are its upper left part.
-        texture_at = base - 0x2000
-        mem.update(enumerate([rng.getrandbits(16) for _ in range(64 * 64)], texture_at))
-        link.mem_write(texture_at, [mem[texture_at + i] for i in range(64 * 64)])
+        # A texture of 64 x 64 random words below the surface, and as many
+        # random words after it as its smaller copies take; a smaller texture
+        # is the first words of that, and so are its copies.
+        texture_at, texture_words = base - 0x2000, 64 * 64 * 4 // 3 + 1
+        mem.update(enumerate([rng.getrandbits(16) for _ in range(texture_words)], texture_at))
+        link.mem_write(texture_at, [mem[texture_at + i] for i in range(texture_words)])
 
         both = Both((gfx.BLT, blit_model.BlitModel(mem)), (RAST, raster_model.RasterModel(mem)))
         g, r = gfx.Gfx(both, base, width, height), Raster(both, base, width, height)
@@ -731,7 +858,9 @@ def check(link, rounds, seed=1):
         for _ in range(120):
             kind = rng.random()
             if kind < 0.04:
-                r.texture(texture_at, rng.choice([1, 2, 4, 8, 16, 32, 64]), filter=rng.random() < 0.5)
+                r.texture(texture_at, rng.choice([1, 2, 4, 8, 16, 32, 64]), filter=rng.random() < 0.5,
+                          levels=rng.random() < 0.7)
+                r.mip(rng.random() < 0.9, bias=rng.choice([0, 0, 0, -1, 1.5]))
             elif kind < 0.08:
                 r.depth(test=rng.random() < 0.7, write=rng.random() < 0.7)
             elif kind < 0.16:   # a rectangle between the triangles: the two units take turns
@@ -748,7 +877,8 @@ def check(link, rounds, seed=1):
                         rng.choice([0, 65535, rng.randrange(65536)])) for _ in range(3)]
                 more = {}
                 if rng.random() < 0.5:
-                    more["uvs"] = [(rng.uniform(-100, 100), rng.uniform(-100, 100)) for _ in range(3)]
+                    reach = rng.choice([100, 100, 1500])     # the last: drawn small, from the smaller copies
+                    more["uvs"] = [(rng.uniform(-reach, reach), rng.uniform(-reach, reach)) for _ in range(3)]
                     if rng.random() < 0.6:     # in perspective: corners near and far
                         far = rng.choice([1.0, 1.3, 8.0, 300.0])
                         more["ws"] = [rng.uniform(1.0, far) for _ in range(3)]
@@ -787,6 +917,9 @@ def main():
     p.add_argument("--plain", action="store_true", help="no textures")
     p.add_argument("--blocky", action="store_true", help="textures without filtering")
     p.add_argument("--affine", action="store_true", help="textures without perspective")
+    p.add_argument("--no-mip", action="store_true", help="textures at full size only: far away they sparkle")
+    p.add_argument("--floor-bias", type=float, default=-1.0, metavar="LEVELS",
+                   help="added to the floor's MIP level: 0 is the rule, smoother; default -1, sharper")
     p.add_argument("--no-floor", action="store_true", help="the solids only")
     p = sub.add_parser("check", help="random triangles off screen, compared with the reference model")
     p.add_argument("--rounds", type=int, default=5)
@@ -796,7 +929,7 @@ def main():
     with HostLink(args.port) as link:
         if args.command == "demo":
             return demo(link, args.frames, args.solids, not args.flat, not args.plain, not args.blocky,
-                        not args.affine, not args.no_floor)
+                        not args.affine, not args.no_floor, not args.no_mip, args.floor_bias)
         return check(link, args.rounds, args.seed)
 
 

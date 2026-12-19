@@ -2,38 +2,42 @@
 title: Inside the rasteriser - a pixel's way from the parameter list to the memory (clk_sys, 83.3 MHz)
 ---
 flowchart TB
-    bus(["register bus"]) --> regs["rast_regs<br/>mode, surface, colour;<br/>parameter list, 61 words"]
+    bus(["register bus"]) --> regs["rast_regs<br/>mode, surface, colour;<br/>parameter list, 62 words"]
     regs --> rows["rows (in rast_engine)<br/>2 x rast_edge: the long edge and<br/>the short edge of the moment;<br/>4 clocks per row"]
     rows --> walk["the walk<br/>one pixel per clock along the row;<br/>waits while 64 pixels are between<br/>here and the memory"]
     walk --> attr["9 x rast_attr<br/>depth, red, green, blue,<br/>S = u/w, T = v/w, Q = 1/w:<br/>one addition each per pixel"]
     attr --> s0["stage 0<br/>the pixel leaves the walk;<br/>from here on nothing waits"]
 
-    subgraph persp["rast_persp: u = S / Q, v = T / Q"]
-        norm["stages 1, 2<br/>count Q's leading zeros;<br/>shift Q, S, T left by them"]
-        recip["stages 3 to 18: rast_recip<br/>2^31 / (upper 16 bits of Q),<br/>one digit per clock"]
-        mul["stage 19<br/>S and T times that:<br/>2 multiplier blocks"]
+    subgraph persp["rast_persp: u = S / Q, v = T / Q, and which copy of the texture"]
+        norm["stages 0, 1<br/>count Q's leading zeros;<br/>shift Q, S, T left by them"]
+        recip["stages 2 to 17: rast_recip<br/>2^31 / (upper 16 bits of Q),<br/>one digit per clock"]
+        lod["stages 2 to 4, then waiting<br/>MIP level: the triangle's number<br/>plus 2 x the zeros, less Q's<br/>next bits; 0 .. the last there is"]
+        mul["stage 18<br/>S and T times the reciprocal:<br/>2 multiplier blocks"]
+        shift["stage 19<br/>u, v shifted right by the level:<br/>now in that copy's texels"]
     end
 
-    s0 -->|"S, T, Q"| norm --> recip --> mul
-    mul --> s20["stage 20<br/>which four texels: less half a texel<br/>if filtered, wrapped at the<br/>texture's size"]
-    s20 -->|"4 addresses"| tex["stages 21 to 24: rast_tex<br/>texture store, 4 memories by<br/>even and odd u, v;<br/>64 block RAMs"]
-    tex -->|"4 texels"| mix["stages 25, 26<br/>mix them by the fractions<br/>of u and v"]
-    mix --> lit["stages 27 to 29<br/>times the pixel's colour;<br/>add the dither number;<br/>cut to 16 bits"]
-    lit --> cmp{{"stage 29<br/>nearer than the depth<br/>buffer's value?"}}
-    cmp -->|"yes: address and colour"| fifo["stage 30<br/>FIFO, 64 pixels"]
+    s0 -->|"S, T, Q"| norm --> recip --> mul --> shift
+    norm -->|"zeros, Q's bits"| lod -->|level| shift
+    shift --> s21["stages 20, 21<br/>which four texels: less half a texel<br/>if filtered, wrapped at the<br/>copy's size"]
+    s21 -->|"4 addresses,<br/>which copy"| tex["stages 22 to 26: rast_tex<br/>texture store: the texture and its<br/>smaller copies; 4 memories by<br/>even and odd u, v; 88 block RAMs"]
+    tex -->|"4 texels"| mix["stages 27, 28<br/>mix them by the fractions<br/>of u and v"]
+    mix --> lit["stages 29 to 31<br/>times the pixel's colour;<br/>add the dither number;<br/>cut to 16 bits"]
+    lit --> cmp{{"stage 31<br/>nearer than the depth<br/>buffer's value?"}}
+    cmp -->|"yes: address and colour"| fifo["stage 32<br/>FIFO, 64 pixels"]
     fifo ==> pipe["pipe_reg"] ==> mem(["memory writes:<br/>port 4 of mem_arbiter"])
 
-    s0 -->|"address, depth, colour,<br/>dither number"| wait["stages 1 to 29<br/>the rest of the pixel<br/>waits alongside"]
+    s0 -->|"address, depth, colour,<br/>dither number"| wait["stages 1 to 31<br/>the rest of the pixel<br/>waits alongside"]
     wait -->|colour| lit
-    wait -->|"place, at stage 26"| depth["stages 27 to 29: rast_depth<br/>depth buffer, 76,800 x 16 bits;<br/>75 block RAMs"]
+    wait -->|"place, at stage 28"| depth["stages 29 to 31: rast_depth<br/>depth buffer, 76,800 x 16 bits;<br/>75 block RAMs"]
     depth <-->|"stored depth;<br/>the new one, if nearer"| cmp
     wait -->|"depth, address"| cmp
 
     regs -->|"start values<br/>and steps"| attr
-    regs -->|"load command"| load["rast_texload<br/>reads a texture from the memory<br/>(through the same pipe_reg)"]
+    regs -->|"the triangle's number<br/>for the level"| lod
+    regs -->|"load command"| load["rast_texload<br/>reads a texture, and its smaller<br/>copies after it, from the memory<br/>(through the same pipe_reg)"]
     load -->|texels| tex
 
     classDef sysd fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
     classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
-    class regs,rows,walk,attr,s0,wait,norm,recip,mul,s20,mix,lit,cmp,fifo,tex,depth,load,pipe sysd
+    class regs,rows,walk,attr,s0,wait,norm,recip,lod,mul,shift,s21,mix,lit,cmp,fifo,tex,depth,load,pipe sysd
     class bus,mem ext
