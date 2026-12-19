@@ -1,8 +1,6 @@
-# vgafpga
+# Fpga3D
 
-A Voodoo-class 3D rasteriser for the Radiona ULX3S (Lattice ECP5-85F), written in SystemVerilog
-with an open-source toolchain. Plan and status: [docs/plan.md](docs/plan.md),
-[docs/worklog.md](docs/worklog.md). How it is put together: [docs/design.md](docs/design.md).
+This is playground for a 3d video 'card' approximately of Voodoo 3D era in SystemVerilog with an open-source toolchain. 
 
 ## Quick start
 

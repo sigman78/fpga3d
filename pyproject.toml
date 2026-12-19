@@ -1,7 +1,7 @@
 [project]
 name = "vgafpga"
 version = "0.1.0"
-description = "Voodoo-class 3D rasterizer gateware for the ULX3S (ECP5-85F): tests, golden model, host tools"
+description = "Basic 3d accelerator toy project"
 requires-python = ">=3.12"
 dependencies = [
     "numpy>=2.0",
