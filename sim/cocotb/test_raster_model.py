@@ -536,10 +536,12 @@ TEX_AT = 0x200000     # where the tests keep a texture in the memory
 
 
 def put_texture(mem, texels, base=TEX_AT):
-    """Put a texture's words into the memory without the memory counting
-    them as drawing. `texels` is a list of rows."""
-    for at, word in enumerate(word for row in texels for word in row):
-        dict.__setitem__(mem, base + at, word)
+    """Put a texture's words into the memory, where the rasteriser looks
+    for them (in Morton order), without the memory counting them as drawing.
+    `texels` is a list of rows."""
+    for v, row in enumerate(texels):
+        for u, word in enumerate(row):
+            dict.__setitem__(mem, base + rm.morton(u, v), word)
 
 
 def random_texture(rng, size):
@@ -586,7 +588,7 @@ def test_texture_pixel_for_texel():
                 put_texture(mem, texels)
                 r.depth(test=False, write=False)
                 r.texture(TEX_AT, size, filter=filtered)
-                assert link.read(raster.RAST_TEX_LOAD) == size.bit_length() - 1
+                assert link.read(raster.RAST_TEX_SIZE) == size.bit_length() - 1
                 assert link.read(raster.RAST_TEX_BASE) == TEX_AT
                 quad(r, 0, 0, size, size, 0, 0, size, size, w=w)
                 assert sorted(mem.log) == [(y * size + x, texels[y][x]) for y in range(size) for x in range(size)]
@@ -920,41 +922,50 @@ def test_texture_times_colour():
     assert mem[0] < mem[size - 2] and len({value for _at, value in mem.log}) >= 6
 
 
-def test_texture_loading():
-    """A texture stays as it was loaded when the memory it came from changes;
-    loading another replaces it; one drawn by the rasteriser itself works
-    like any other; and a size above the largest is taken as the largest."""
+def test_texture_in_the_memory():
+    """A texture is read from the memory as it is when a pixel is drawn;
+    another address is another texture; the lowest six bits of the address
+    are not kept; a picture drawn by the rasteriser itself is a texture
+    like any other, read in the order textures are kept in; and a size
+    above the largest is taken as the largest."""
     rng = random.Random(6)
     mem, model, link, r = setup(8, 8, tex_bits=5)
     r.depth(test=False, write=False)
     first, second = random_texture(rng, 8), random_texture(rng, 4)
     put_texture(mem, first)
     r.texture(TEX_AT, 8)
-    put_texture(mem, [[0] * 8] * 8)                       # the memory changes, the texture does not
     quad(r, 0, 0, 8, 8, 0, 0, 8, 8)
     assert [mem[at] for at in range(64)] == sum(first, [])
+    put_texture(mem, [[0x0F0F] * 8] * 8)                  # the memory changes, and so does what is drawn
+    quad(r, 0, 0, 8, 8, 0, 0, 8, 8)
+    assert [mem[at] for at in range(64)] == [0x0F0F] * 64
 
-    put_texture(mem, second, TEX_AT + 500)
-    r.texture(TEX_AT + 500, 4)
+    put_texture(mem, second, TEX_AT + 512)
+    r.texture(TEX_AT + 512, 4)
     quad(r, 0, 0, 8, 8, 0, 0, 8, 8)
     assert [mem[at] for at in range(64)] == [second[y % 4][x % 4] for y in range(8) for x in range(8)]
+    link.write(raster.RAST_TEX_BASE, TEX_AT + 512 + 63)
+    assert link.read(raster.RAST_TEX_BASE) == TEX_AT + 512
+    import pytest
+    with pytest.raises(ValueError):
+        r.texture(TEX_AT + 32, 4)
 
-    # A picture drawn at address 1000, used as a texture.
-    r.target(1000, 4, 4)
+    # A picture drawn at address 1024, used as a texture: its pixel number
+    # m (row after row) is the texel whose place in Morton order is m.
+    r.target(1024, 4, 4)
     r.triangle((0, 0, 0), (4, 0, 0), (0, 4, 0), color=0x1234)
     r.triangle((4, 0, 0), (4, 4, 0), (0, 4, 0), color=0x4321)
     r.target(0, 8, 8)
-    r.texture(1000, 4)
+    r.texture(1024, 4)
     quad(r, 0, 0, 8, 8, 0, 0, 4, 4)
-    assert [mem[at] for at in range(64)] == [0x1234 if x // 2 + y // 2 < 3 else 0x4321 for y in range(8) for x in range(8)]
+    drawn = lambda m: 0x1234 if m % 4 + m // 4 < 3 else 0x4321   # noqa: E731
+    assert [mem[at] for at in range(64)] == [drawn(rm.morton(x // 2, y // 2)) for y in range(8) for x in range(8)]
 
-    # This model's largest texture is 32 x 32: a load of 64 x 64 takes 32 x 32 words.
-    put_texture(mem, random_texture(rng, 64))
+    # This model's largest texture is 32 x 32.
     r.texture(TEX_AT, 64)
-    assert link.read(raster.RAST_TEX_LOAD) == 5
-    assert model.tex[5] == [mem[TEX_AT + at] for at in range(1024)]
-    link.write(raster.RAST_TEX_LOAD, 15)
-    assert link.read(raster.RAST_TEX_LOAD) == 5
+    assert link.read(raster.RAST_TEX_SIZE) == 5
+    link.write(raster.RAST_TEX_SIZE, 15)
+    assert link.read(raster.RAST_TEX_SIZE) == 5
 
 
 # ---- smaller copies of the texture ---------------------------------------------
@@ -977,57 +988,68 @@ def numbered_levels(size):
     return [[[level + 1] * (size >> level)] * (size >> level) for level in range(size.bit_length())]
 
 
-def test_levels_are_loaded():
-    """With bit 4 of TEX_LOAD the smaller copies are read too, from right
-    after the texture, each to the place of its size; without it only the
-    texture is. Every word is read once, in order."""
+def test_where_texels_are():
+    """Morton order, and the smaller copies after the texture: every texel
+    of every level is where texel_place says, each word of the texture's
+    part of the memory is one texel, and the library puts a picture's words
+    in the same places. A run of 64 words from a multiple of 64 is an 8 x 8
+    square of one level (or, at the end, the three smallest levels)."""
+    assert [rm.morton(u, v) for v in range(2) for u in range(4)] == [0, 1, 4, 5, 2, 3, 6, 7]
+    assert rm.morton(255, 0) == 0x5555 and rm.morton(0, 255) == 0xAAAA
     rng = random.Random(21)
     for size in (1, 2, 8, 32):
         n = size.bit_length() - 1
         mem, model, link, r = setup(8, 8, tex_bits=5)
         levels = random_levels(rng, size)
         put_levels(mem, levels)
-        assert sum(len(picture) ** 2 for picture in levels) == rm.pyramid_words(n)
-        r.texture(TEX_AT, size)
-        assert link.read(raster.RAST_TEX_LOAD) == n
-        assert mem.reads == list(range(TEX_AT, TEX_AT + size * size))
-        assert model.tex[n] == sum(levels[0], [])
-        assert all(not any(model.tex[k]) for k in range(6) if k != n)
-        del mem.reads[:]
-        r.texture(TEX_AT, size, levels=True)
-        assert link.read(raster.RAST_TEX_LOAD) == n | 16
-        assert mem.reads == list(range(TEX_AT, TEX_AT + rm.pyramid_words(n)))
+        places = {}
         for level, picture in enumerate(levels):
-            assert model.tex[n - level] == sum(picture, [])
-        assert all(not any(model.tex[k]) for k in range(n + 1, 6))
+            for v, row in enumerate(picture):
+                for u, word in enumerate(row):
+                    place = rm.texel_place(n, n - level, u, v)
+                    assert dict.__getitem__(mem, TEX_AT + place) == word
+                    places[place] = (level, u >> 3, v >> 3)
+        assert sorted(places) == list(range(rm.pyramid_words(n)))
+        for block in range(0, rm.pyramid_words(n), 64):
+            squares = {places[at] for at in range(block, min(block + 64, rm.pyramid_words(n)))}
+            assert len(squares) == 1 or {level for level, _u, _v in squares} <= {n - 2, n - 1, n}
+        r.texture(TEX_AT, size, levels=True)
+        assert link.read(raster.RAST_TEX_SIZE) == n | 16
     assert [rm.pyramid_words(n) for n in (0, 1, 2, 8)] == [1, 5, 21, 87381]
+    # The library's words for a picture are those places' words, in order.
+    picture = random_texture(rng, 16)
+    words = raster.texture_words(picture, levels=False)
+    assert words == [picture[v][u] for at in range(256) for v in range(16) for u in range(16) if rm.morton(u, v) == at]
+    assert raster.texture_words(picture)[:256] == words and len(raster.texture_words(picture)) == rm.pyramid_words(4)
+    assert raster.morton(5, 9) == rm.morton(5, 9)
 
 
-def test_with_levels():
+def test_texture_words_levels():
     """The library's smaller copies: each texel the mean of the four it
     covers. One colour stays that colour; a chessboard of single texels is
     grey from the first copy on; a picture of four quarters keeps them down
     to 2 x 2, and the last texel is their mean."""
-    words = raster.with_levels([[0x1234] * 8] * 8)
+    words = raster.texture_words([[0x1234] * 8] * 8)
     assert len(words) == 64 + 16 + 4 + 1 and set(words) == {0x1234}
-    board = raster.with_levels([[0xFFFF if (x + y) % 2 else 0 for x in range(16)] for y in range(16)])
+    board = raster.texture_words([[0xFFFF if (x + y) % 2 else 0 for x in range(16)] for y in range(16)])
     assert len(board) == rm.pyramid_words(4)
     for word in board[256:]:
         assert [abs(part - 128) <= 4 for part in parts(word)] == [True] * 3
     quarters = [stored(255, 0, 0), stored(0, 255, 0), stored(0, 0, 255), stored(255, 255, 255)]
     picture = [[quarters[(y >= 4) * 2 + (x >= 4)] for x in range(8)] for y in range(8)]
-    words = raster.with_levels(picture)
-    assert words[:64] == sum(picture, [])
-    assert words[64:80] == [quarters[(y >= 2) * 2 + (x >= 2)] for y in range(4) for x in range(4)]
+    words = raster.texture_words(picture)
+    # In Morton order a quarter of the picture is a quarter of the words.
+    assert words[:64] == [quarter for quarter in quarters for _ in range(16)]
+    assert words[64:80] == [quarter for quarter in quarters for _ in range(4)]
     assert words[80:84] == quarters
     assert [abs(part - 128) <= 4 for part in parts(words[84])] == [True] * 3
     # The same from a flat list; and what is not a square of the right size is refused.
-    assert raster.with_levels(sum(picture, []), 8) == words
-    assert raster.with_levels([[7]]) == [7]
+    assert raster.texture_words(sum(picture, []), 8) == words
+    assert raster.texture_words([[7]]) == [7]
     import pytest
     for wrong in ([[1, 2, 3]] * 3, [[1, 2]] * 4):
         with pytest.raises(ValueError):
-            raster.with_levels(wrong)
+            raster.texture_words(wrong)
 
 
 def test_mip_level_from_q():
@@ -1297,3 +1319,28 @@ def test_large_triangles_on_a_large_surface():
             want = {x for x in range(width) if inside(a, b, c, x, y)}
             got = {addr - y * width for addr in mem if addr // width == y}
             assert got == want, f"triangle {n} {tri}, row {y}"
+
+
+def test_texture_calls():
+    """The library's calls for the texture words that the FPGA keeps: an
+    address that is not a multiple of 64 is refused before anything is
+    sent; textures_changed() is one write, of the bit that makes the FPGA
+    forget; fetches() reads the count."""
+    import pytest
+    mem, model, link, r = setup()
+    before = list(link.sent)
+    for wrong in (1, 32, 0x40020, 63):
+        with pytest.raises(ValueError, match="multiple of 64"):
+            r.texture(wrong, 16)
+    assert link.sent == before
+    r.texture(0x40040, 16)
+    assert model.tex_base == 0x40040 and link.read(raster.RAST_TEX_BASE) == 0x40040
+    del link.sent[:]
+    r.textures_changed()
+    assert link.sent == [(raster.RAST_CTRL - raster.RAST, raster.CTRL_FLUSH_TEX)] and raster.CTRL_FLUSH_TEX == rm.CTRL_FLUSH_TEX == 2
+    asked = []
+    link.read = lambda addr: asked.append(addr) or 123
+    assert r.fetches() == 123 and asked == [raster.RAST + rm.TEX_FETCHES] and rm.TEX_FETCHES == 0x20
+    # The model itself keeps nothing: it reads the memory for every pixel,
+    # and the count is 0.
+    assert model.read(rm.TEX_FETCHES) == 0

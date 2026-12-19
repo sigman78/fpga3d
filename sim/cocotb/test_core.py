@@ -499,17 +499,21 @@ async def triangles_and_rectangles(dut):
     r.dither(False)
     r.sync()
 
-    # A texture: 16 x 16 words put into the memory beyond the framebuffer,
-    # loaded, and drawn enlarged and filtered, lit by a colour per corner.
+    # A texture: 16 x 16 words put into the memory beyond the framebuffer
+    # (in the order the rasteriser wants them), and drawn enlarged and
+    # filtered, lit by a colour per corner. The rasteriser fetches the
+    # texture's four blocks of 64 words when the first pixels need them.
     # (Each triangle is 115 bytes, more than this test bench's input buffer
     # holds: each must find the rasteriser idle, so that its words are taken
     # as they come.)
     await link.send(pc)
     rng = random.Random(11)
-    texture_at, texels = 0x030000, [rng.getrandbits(16) for _ in range(256)]
+    texture_at = 0x030000
+    texels = raster.texture_words([rng.getrandbits(16) for _ in range(256)], 16, levels=False)
     await mem_write(pc, texture_at, texels)
     for i, word in enumerate(texels):
         mem[texture_at + i] = word
+    r.textures_changed()
     r.texture(texture_at, 16, filter=True)
     r.sync()
     lights = [(255, 255, 255), (255, 128, 0), (0, 128, 255), (255, 255, 255)]
@@ -555,7 +559,8 @@ async def triangles_and_rectangles(dut):
     assert await pc.read(raster.RAST_PARAM) == 0
     assert await pc.read(raster.RAST_MODE) == raster.MODE_FILTER
     assert await pc.read(raster.RAST_COLOR) == 0x2104
-    assert await pc.read(raster.RAST_TEX_BASE) == texture_at and await pc.read(raster.RAST_TEX_LOAD) == 4
+    assert await pc.read(raster.RAST_TEX_BASE) == texture_at and await pc.read(raster.RAST_TEX_SIZE) == 4
+    assert await pc.read(raster.RAST_TEX_FETCHES) == 4
     assert await pc.read(raster.RAST_CTRL) == 0
     assert await pc.read(STATUS) == 0, "bytes were lost: the PC sent faster than the drawing went"
     assert await pc.read(FB_STATUS) == 0, "a line arrived too late"
@@ -602,9 +607,9 @@ def test_core():
             rtl / "rast" / "rast_attr.sv",
             rtl / "rast" / "rast_persp.sv",
             rtl / "rast" / "rast_recip.sv",
-            rtl / "rast" / "rast_tex.sv",
+            rtl / "rast" / "rast_cache.sv",
+            rtl / "rast" / "rast_queue.sv",
             rtl / "rast" / "rast_texram.sv",
-            rtl / "rast" / "rast_texload.sv",
             rtl / "rast" / "rast_depth.sv",
         ],
         hdl_toplevel="tb_core",

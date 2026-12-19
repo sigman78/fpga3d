@@ -66,17 +66,31 @@ a colour between two of the memory's colours comes out as a mix of both.
 
 The texture
 -----------
-A square picture of 1, 2, 4, ... up to 256 pixels ("texels") a side, kept in
-a store of its own. A write to TEX_LOAD with the size's logarithm (0 to 8)
-copies it from the memory, row after row from address TEX_BASE; in the memory
-a texel is a word like a pixel of the framebuffer.
+A square picture of 1, 2, 4, ... up to 256 pixels ("texels") a side, in the
+memory at address TEX_BASE, which is a multiple of 64 (the lowest six bits
+written are not kept). TEX_SIZE says how large: the size's logarithm, 0 to 8.
+A texel is a word like a pixel of the framebuffer.
 
-With bit 4 of TEX_LOAD set, the texture's smaller copies ("MIP levels") are
-loaded too. They follow it in the memory, each half as wide and half as high
-as the one before, down to a single texel: level 0 is the texture itself,
-level 1 has a quarter of its texels, and so on to level n. What is in them
-is the PC's business (normally each texel is the mean of the four that it
-covers in the level before).
+The texels are not stored row after row but in "Morton order": the bits of a
+texel's place are those of u and v in turn, u's lowest bit lowest. So texels
+(0,0) (1,0) (0,1) (1,1) come first, then the same square to the right of
+it, then the two squares below: every run of 4, 16, 64 ... words from a
+multiple of its length is a square of the picture. (The hardware fetches 64
+words at a time and keeps them: an 8 x 8 square, which the pixels around
+will want too.)
+
+With bit 4 of TEX_SIZE set, the texture has smaller copies ("MIP levels").
+They follow it in the memory, each half as wide and half as high as the one
+before and each in Morton order, down to a single texel: level 0 is the
+texture itself, level 1 has a quarter of its texels, and so on to level n.
+What is in them is the PC's business (normally each texel is the mean of
+the four that it covers in the level before).
+
+The model reads the memory for every pixel. The hardware keeps what it has
+read (rtl/rast/rast_cache.sv) and does not notice when the memory changes:
+whoever writes texture words must then write CTRL with bit 1 set, which
+makes it forget what it keeps. Without that, what is drawn is the old or
+the new, and the model does not say which.
 
 u and v are counted in texels, u to the right and v down, with texel (0, 0)
 covering 0..1 in both. They wrap around at the texture's size, so that the
@@ -143,7 +157,7 @@ adds minus twice the log2 of its Q, in sixteenths of a level (`mip_level`
 below):
 
     lod   = base + 32 * n - f
-    level = lod // 16, but at least 0 and at most the last level loaded
+    level = lod // 16, but at least 0 and at most the texture's last level
 
 n is the number of Q's leading zeros, which the division has counted
 already, and f the 5 bits below the first 1 of Q: Q is m * 2**(31 - n)
@@ -152,7 +166,7 @@ log2(m) is taken as m - 1, and the 62 is the PC's to put into `base`. That
 m - 1 is right at both ends and 0.086 too small in between, so a level can
 begin up to a sixth of a level early. `base` is a signed 16-bit word.
 Without perspective Q is 2**28 for every pixel and the level is the same
-for the whole triangle: (base + 96) // 16. If the texture was loaded
+for the whole triangle: (base + 96) // 16. If the texture is there
 without its levels, the level is 0 whatever the mode.
 
 u and v then count in texels of that level: both are shifted right by the
@@ -189,10 +203,13 @@ DEPTH_WORDS = 320 * 240
 FAR = 0xFFFF             # what a cleared depth buffer holds
 
 # Register offsets within the rasteriser's block. Keep in step with rtl/rast/rast_regs.sv.
-CTRL, DST_BASE, DST_SIZE, MODE, PARAM, COLOR, TEX_BASE, TEX_LOAD = 0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C
+CTRL, DST_BASE, DST_SIZE, MODE, PARAM, COLOR, TEX_BASE, TEX_SIZE = 0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C
+TEX_FETCHES = 0x20       # hardware only: blocks of texture fetched from the memory since the last flush
 
 CTRL_CLEAR_DEPTH = 1
-TEX_LEVELS = 16          # TEX_LOAD: the texture's smaller copies are loaded too
+CTRL_FLUSH_TEX = 2       # the hardware forgets the texture words it keeps: nothing to do here
+TEX_LEVELS = 16          # TEX_SIZE: the texture's smaller copies follow it
+TEX_BLOCK = 64           # words the hardware fetches at a time; TEX_BASE is a multiple of it
 MODE_DEPTH_TEST = 1
 MODE_DEPTH_WRITE = 2
 MODE_SHADE = 4
@@ -291,6 +308,23 @@ def mip_level(q, base, last):
     return min(max(mip_lod(q, base) >> 4, 0), last)
 
 
+def morton(u, v):
+    """The place of texel u, v in a picture kept in Morton order: the bits
+    of u and v in turn, u's lowest bit lowest."""
+    at = 0
+    for bit in range(12):
+        at |= ((u >> bit) & 1) << (2 * bit) | ((v >> bit) & 1) << (2 * bit + 1)
+    return at
+
+
+def texel_place(n, k, u, v):
+    """Where texel u, v of the picture of 1 << k texels a side is, counted
+    from the address of a texture of 1 << n texels a side: after all the
+    larger pictures, 4**n + 4**(n-1) + ... + 4**(k+1) words. (In bits: a 1
+    in every other place from 2k+2 to 2n, and u and v in turn below 2k.)"""
+    return sum(1 << 2 * j for j in range(k + 1, n + 1)) + morton(u, v)
+
+
 def pyramid_words(n):
     """How many words a texture of 2**n texels a side has with all its
     levels: 4**n + 4**(n - 1) + ... + 1."""
@@ -318,14 +352,10 @@ class RasterModel:
         reading textures (a word that is not there reads as 0)."""
         self.mem = mem
         self.depth = [0] * depth_words   # as a block RAM is after configuration
-        self.tex_bits = tex_bits
-        # The store has a place for a picture of each size, 1 << k texels a
-        # side: texel u, v of it is tex[k][v << k | u]. A texture's level 0
-        # is in the place of its size, level 1 in the next smaller one.
-        self.tex = [[0] * (1 << 2 * k) for k in range(tex_bits + 1)]
+        self.tex_bits = tex_bits         # the largest texture is 1 << tex_bits texels a side
         self.tex_base = 0
         self.tex_n = 0                   # the texture is 1 << tex_n texels a side
-        self.tex_levels = False          # its smaller copies are in the store too
+        self.tex_levels = False          # its smaller copies follow it
         self.dst_base = 0
         self.dst_w, self.dst_h = 320, 240
         self.mode = MODE_DEPTH_TEST | MODE_DEPTH_WRITE
@@ -350,15 +380,10 @@ class RasterModel:
         elif addr == COLOR:
             self.color = value & M16
         elif addr == TEX_BASE:
-            self.tex_base = value & MASK
-        elif addr == TEX_LOAD:
+            self.tex_base = value & MASK & -TEX_BLOCK
+        elif addr == TEX_SIZE:
             self.tex_n = min(value & 0xF, self.tex_bits)
             self.tex_levels = bool(value & TEX_LEVELS)
-            at = self.tex_base
-            for k in range(self.tex_n, -1 if self.tex_levels else self.tex_n - 1, -1):
-                for texel in range(1 << 2 * k):          # row after row
-                    self.tex[k][texel] = self._mem_read(at & MASK)
-                    at += 1
         elif addr == PARAM:
             self.params[self.count] = value & M16
             # (>= and not ==: the mode may have been changed within a list.)
@@ -387,7 +412,7 @@ class RasterModel:
             PARAM: self.count,
             COLOR: self.color,
             TEX_BASE: self.tex_base,
-            TEX_LOAD: self.tex_n | (TEX_LEVELS if self.tex_levels else 0),
+            TEX_SIZE: self.tex_n | (TEX_LEVELS if self.tex_levels else 0),
         }.get(addr, 0)
 
     # ---- drawing -----------------------------------------------------------
@@ -441,16 +466,23 @@ class RasterModel:
             self.depth[at] = depth
         parts = [(v >> 16) & 0xFF for v in here[1:4]] if shade else expand565(self.color)
         if texture:
-            q = here[-1] if self.mode & MODE_PERSP else Q_ONE
-            last = self.tex_n if self.mode & MODE_MIP and self.tex_levels else 0
-            texel = self.texel(*perspective(here[-3], here[-2], q), mip_level(q, self.params[P_LOD], last))
+            texel = self.texel(*self.texture_point(here))
             parts = [(t * (c + 1)) >> 8 for t, c in zip(texel, parts)]
         self.mem[(self.dst_base + at) & MASK] = to565(*parts, x, row, bool(self.mode & MODE_DITHER))
 
-    def texel(self, u, v, level=0):
-        """The texture's red, green and blue (8 bits each) at u, v, which
-        are 12 bits each and count in sixteenths of a texel of level 0,
-        taken from the given level."""
+    def texture_point(self, here):
+        """Where in the texture a pixel is, from its stepped values: u, v
+        and the level, as texel() takes them."""
+        q = here[-1] if self.mode & MODE_PERSP else Q_ONE
+        last = self.tex_n if self.mode & MODE_MIP and self.tex_levels else 0
+        return (*perspective(here[-3], here[-2], q), mip_level(q, self.params[P_LOD], last))
+
+    def texels_around(self, u, v, level=0):
+        """The memory addresses of the texels that make the texture's colour
+        at u, v (which are 12 bits each and count in sixteenths of a texel
+        of level 0) in the given level: upper left, upper right, lower left,
+        lower right; and the fractions to mix them by. Without filtering
+        only the upper left one counts, and the others are not given."""
         k = self.tex_n - level                     # the level is 1 << k texels a side
         mask = (1 << k) - 1
         u, v = u >> level, v >> level              # in sixteenths of this level's texels
@@ -460,8 +492,17 @@ class RasterModel:
             fu, fv = u & 15, v & 15
         u0, v0 = (u >> 4) & mask, (v >> 4) & mask
         u1, v1 = (u0 + 1) & mask, (v0 + 1) & mask
-        t00, t01, t10, t11 = (expand565(self.tex[k][y << k | x])
-                              for y, x in ((v0, u0), (v0, u1), (v1, u0), (v1, u1)))
+        around = ((v0, u0), (v0, u1), (v1, u0), (v1, u1)) if self.mode & MODE_FILTER else ((v0, u0),)
+        return [(self.tex_base + texel_place(self.tex_n, k, x, y)) & MASK for y, x in around], fu, fv
+
+    def texel(self, u, v, level=0):
+        """The texture's red, green and blue (8 bits each) at u, v, which
+        are 12 bits each and count in sixteenths of a texel of level 0,
+        taken from the given level."""
+        where, fu, fv = self.texels_around(u, v, level)
+        if len(where) == 1:
+            return expand565(self._mem_read(where[0]))
+        t00, t01, t10, t11 = (expand565(self._mem_read(addr)) for addr in where)
         out = []
         for part in range(3):
             upper = t00[part] * 16 + (t01[part] - t00[part]) * fu     # sixteenths

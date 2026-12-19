@@ -2,7 +2,7 @@
 
     from hostlink import HostLink
     from gfx import Gfx, rgb
-    from raster import Raster
+    from raster import Raster, texture_words
 
     with HostLink() as link:
         g, r = Gfx(link), Raster(link)
@@ -11,8 +11,9 @@
         r.triangle((160, 20, 100), (300, 200, 100), (20, 220, 100), rgb(255, 160, 0))
         r.triangle((10, 10, 50), (90, 20, 50), (40, 90, 50),
                    colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)])     # a colour per corner
-        link.mem_write(0x40000, picture)                               # 64 x 64 words, somewhere off screen
-        r.texture(0x40000, 64)
+        link.mem_write(0x40000, texture_words(picture))                # 64 x 64 words, somewhere off screen
+        r.textures_changed()
+        r.texture(0x40000, 64, levels=True)
         r.triangle((200, 10, 50), (300, 10, 50), (200, 110, 50),
                    uvs=[(0, 0), (64, 0), (0, 64)])                     # a place in the texture per corner
         r.triangle((10, 120, 50), (150, 120, 50), (60, 230, 30),
@@ -61,10 +62,15 @@ Textures
 --------
 A texture is a square picture, 1 to 256 pixels a side (a power of two), of
 16-bit colours like the framebuffer's, anywhere in the FPGA's memory: put
-there with link.mem_write, or drawn there. Raster.texture(address, size)
-makes it the one triangles are drawn with (the FPGA copies it into a store of
-its own, in about a millisecond for the largest). uvs gives each corner its
-place in the texture, in texels; places beyond the texture repeat it.
+there with link.mem_write, at an address that is a multiple of 64, as
+texture_words gives it: not row after row but square within square ("Morton
+order"), so that 64 words in a row are an 8 x 8 square of it.
+Raster.texture(address, size) makes it the one triangles are drawn with. That
+costs nothing: the FPGA fetches the squares a triangle needs when it needs
+them, and keeps them (of all textures together, 32,768 texels). So after
+writing texture words that it may have, tell it: textures_changed(). uvs
+gives each corner its place in the texture, in texels; places beyond the
+texture repeat it.
 
 Perspective
 -----------
@@ -96,7 +102,7 @@ quarter, and so on down to one texel, each texel the mean of four of the
 level before, and to take each pixel's colour from the level whose texels
 are about a pixel large on the screen.
 
-    words = with_levels(picture, 64)       # the texture's rows, then its smaller copies
+    words = texture_words(picture, 64)     # the texture, then its smaller copies
     link.mem_write(0x40000, words)
     r.texture(0x40000, 64, levels=True)
 
@@ -132,9 +138,12 @@ RAST_MODE = RAST + 0x0C
 RAST_PARAM = RAST + 0x10
 RAST_COLOR = RAST + 0x14
 RAST_TEX_BASE = RAST + 0x18
-RAST_TEX_LOAD = RAST + 0x1C
+RAST_TEX_SIZE = RAST + 0x1C
+RAST_TEX_FETCHES = RAST + 0x20
 
 CTRL_CLEAR_DEPTH = 1
+CTRL_FLUSH_TEX = 2
+TEX_BLOCK = 64       # the FPGA fetches a texture 64 words at a time; a texture's address is a multiple
 MODE_DEPTH_TEST = 1
 MODE_DEPTH_WRITE = 2
 MODE_SHADE = 4
@@ -143,7 +152,7 @@ MODE_TEXTURE = 16
 MODE_FILTER = 32
 MODE_PERSP = 64
 MODE_MIP = 128
-TEX_LEVELS = 16      # RAST_TEX_LOAD: the texture's smaller copies follow it in the memory
+TEX_LEVELS = 16      # RAST_TEX_SIZE: the texture's smaller copies follow it in the memory
 FLAG_DIR = 1         # first parameter word: the long edge is the right one
 
 SUB = 16             # vertex positions are in 1/SUB of a pixel
@@ -152,15 +161,12 @@ MAX_COORD = 32767    # in sub-pixels: 2047 pixels either way
 M16 = 0xFFFF
 M32 = 0xFFFFFFFF
 
-# See gfx.py: after about this many clocks' worth of drawing with no reply,
-# wait for the FPGA to catch up, so that its input buffer cannot overflow.
 MAX_UV = 16384       # texels: the 16.16 values keep some room above
 MAX_UV_PERSP = 2048  # with perspective, after moving u and v towards 0: S and T keep a bit of room
 MAX_W_RATIO = 4096   # farthest corner's w by the nearest's: Q keeps 19 bits at least
 Q_NEAR = 1 << 31     # Q at the corner nearest the eye
 Q_ONE = 1 << 28      # the Q that the FPGA takes for a triangle without perspective
 LOG_ERROR = 0.086    # the FPGA's log2 is too small by 0 to this much (of a doubling)
-SYNC_CLOCKS = 300_000
 
 
 def first_row(y):
@@ -305,25 +311,45 @@ def mip_base(a, b, c, stepped, bias=0):
     return min(max(word, -32768), 32767) & M16
 
 
-def with_levels(rows, size=None):
-    """A texture's words followed by its smaller copies, as Raster.texture
-    takes them with levels=True: half the size, a quarter, ... down to one
-    texel. `rows` are rows of 16-bit colours, or all the words in one list
-    with `size`. A texel of a smaller copy is the mean of the four it
-    covers, worked out with fractions and rounded for each level alone, so
-    the rounding does not add up from level to level."""
+def morton(u, v):
+    """The place of texel u, v in a picture as the FPGA wants it in the
+    memory: the bits of u and v in turn, u's lowest bit lowest. Every 4, 16,
+    64 ... words in a row are then a square of the picture."""
+    at = 0
+    for bit in range(12):
+        at |= ((u >> bit) & 1) << (2 * bit) | ((v >> bit) & 1) << (2 * bit + 1)
+    return at
+
+
+def texture_words(rows, size=None, levels=True):
+    """A texture's words as the FPGA wants them in the memory, to be written
+    at an address that is a multiple of 64: the picture in Morton order (see
+    morton), followed, with `levels`, by its smaller copies, each in that
+    order too: half the size, a quarter, ... down to one texel, as
+    Raster.texture takes them with levels=True. `rows` are rows of 16-bit
+    colours, or all the words in one list, row after row, with `size`. A
+    texel of a smaller copy is the mean of the four it covers, worked out
+    with fractions and rounded for each level alone, so the rounding does
+    not add up from level to level."""
     words = [word for row in rows for word in row] if size is None else list(rows)
     size = len(rows) if size is None else size
     if size & (size - 1) or len(words) != size * size:
         raise ValueError("a texture is square, and 1, 2, 4, ... texels a side")
+    def in_order(picture, side):
+        out = [0] * (side * side)
+        for v in range(side):
+            for u in range(side):
+                out[morton(u, v)] = picture[v * side + u]
+        return out
+
     level = [((word >> 11) / 31, ((word >> 5) & 63) / 63, (word & 31) / 31) for word in words]
-    out = list(words)
-    while size > 1:
+    out = in_order(words, size)
+    while levels and size > 1:
         half = size // 2
         level = [tuple(sum(level[(2 * y + dy) * size + 2 * x + dx][part] for dy in (0, 1) for dx in (0, 1)) / 4
                        for part in range(3))
                  for y in range(half) for x in range(half)]
-        out += [round(r * 31) << 11 | round(g * 63) << 5 | round(b * 31) for r, g, b in level]
+        out += in_order([round(r * 31) << 11 | round(g * 63) << 5 | round(b * 31) for r, g, b in level], half)
         size = half
     return out
 
@@ -387,14 +413,6 @@ def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=No
     return words
 
 
-def time_estimate(words, corners):
-    """Roughly how many clocks a triangle takes: its rows times the width of
-    the box around it (the FPGA steps through what is outside the surface
-    too), plus a few clocks per row."""
-    xs = [v[0] // SUB for v in corners]
-    return (words[2] + words[3]) * (max(xs) - min(xs) + 6) + 30
-
-
 class Raster:
     def __init__(self, link, base=0, width=320, height=240):
         """Draws triangles into the surface of `width` x `height` pixels at
@@ -402,7 +420,6 @@ class Raster:
         value) and read(addr); write_block(addr, values) is used if there."""
         self.link = link
         self._sent = {}
-        self._work = 0
         self._mode = MODE_DEPTH_TEST | MODE_DEPTH_WRITE
         self._tex_size = None
         self._tex_levels = False
@@ -438,18 +455,30 @@ class Raster:
 
     def texture(self, base, size, filter=None, levels=False):
         """Draw textured triangles with the square picture of `size` x `size`
-        words at memory address `base`. `filter`: see filter(). `levels`:
-        its smaller copies follow it there (with_levels makes them), and
-        triangles are drawn with them: see mip()."""
+        words at memory address `base`, a multiple of 64, where it is as
+        texture_words makes it. `filter`: see filter(). `levels`: its
+        smaller copies follow it there, and triangles are drawn with them:
+        see mip(). Going from one texture to another costs nothing."""
         if size & (size - 1) or not 1 <= size <= 256:
             raise ValueError("a texture is 1, 2, 4, ... 256 texels a side")
+        if base % TEX_BLOCK:
+            raise ValueError(f"a texture's address is a multiple of {TEX_BLOCK}")
         self._set(RAST_TEX_BASE, base)
         self._tex_size, self._tex_levels = size, bool(levels)
-        self.link.write(RAST_TEX_LOAD, size.bit_length() - 1 | (TEX_LEVELS if levels else 0))
-        # Loading takes 1.1 clocks a word (measured on the board); with the smaller copies a third more words.
-        self._worked(2 * size * size * (4 if levels else 3) // 3)
+        self._set(RAST_TEX_SIZE, size.bit_length() - 1 | (TEX_LEVELS if levels else 0))
         if filter is not None:
             self.filter(filter)
+
+    def textures_changed(self):
+        """Say that texture words in the memory have been written since the
+        FPGA may have fetched them: it forgets all that it keeps, and
+        fetches again what the next triangles need."""
+        self.link.write(RAST_CTRL, CTRL_FLUSH_TEX)
+
+    def fetches(self):
+        """How many blocks of 64 texture words the FPGA has fetched from the
+        memory since textures_changed() was last called (or since reset)."""
+        return self.link.read(RAST_TEX_FETCHES)
 
     def mip(self, on=True, bias=0):
         """Whether a texture that has its smaller copies is drawn with them:
@@ -472,7 +501,6 @@ class Raster:
     def clear_depth(self):
         """Set the whole depth buffer to "far"."""
         self.link.write(RAST_CTRL, CTRL_CLEAR_DEPTH)
-        self._worked(1100)
 
     def triangle(self, a, b, c, color=0xFFFF, colors=None, uvs=None, ws=None):
         """A triangle. Vertices are (x, y, z), see the top of this file.
@@ -483,7 +511,7 @@ class Raster:
         if lit by light of its colour (white, the default, leaves the
         texture as it is). `ws` with `uvs` gives each corner's distance from
         the eye, and the texture is drawn in perspective; without it, as on
-        a triangle that faces the viewer. A texture loaded with its smaller
+        a triangle that faces the viewer. A texture that has its smaller
         copies is drawn with them (see mip())."""
         corners = [(round(x * SUB), round(y * SUB), round(z)) for x, y, z in (a, b, c)]
         if colors is not None:
@@ -501,7 +529,6 @@ class Raster:
         self._set_mode((MODE_SHADE, MODE_TEXTURE, MODE_PERSP, MODE_MIP),
                        (colors is not None, uvs is not None, ws is not None, mip is not None))
         self.send(words)
-        self._worked(time_estimate(words, corners))
         if self._pause:
             self.sync()
             time.sleep(self._pause)
@@ -522,16 +549,10 @@ class Raster:
                 self.link.write(RAST_PARAM, word)
         self.triangles += 1
 
-    def _worked(self, clocks):
-        self._work += clocks
-        if self._work > SYNC_CLOCKS:
-            self.sync()
-
     def sync(self):
         """Wait until everything sent so far has been drawn."""
         self.link.write(RAST_CTRL, 0)   # a write waits for the drawing before it
         self.link.read(RAST_CTRL)       # and the reply shows that it has been done
-        self._work = 0
 
 
 # ---- the demo and the on-board check -----------------------------------------
@@ -684,7 +705,7 @@ def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False
     to point away from the solid's centre, as on a ball, and not as the flat
     face does: the faces' edges then all but disappear.
 
-    `texture`: the size of the texture that has been loaded, if the solid is
+    `texture`: the size of the texture that is in use, if the solid is
     to show it; the light's colour then multiplies the texture's. With
     `perspective` each corner's distance from the eye goes along, and the
     texture lies on the faces as on a real solid."""
@@ -778,8 +799,9 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     floor_at = 2 * W * H + 3 * room
     if textured:
         for n, shape in enumerate(shapes):
-            link.mem_write(2 * W * H + n * room, with_levels(shape[-1]))
-        link.mem_write(floor_at, with_levels(texture_tiles(TEX)))
+            link.mem_write(2 * W * H + n * room, texture_words(shape[-1]))
+        link.mem_write(floor_at, texture_words(texture_tiles(TEX)))
+        r.textures_changed()
 
     if slow:
         g.show(pages[0])
@@ -819,7 +841,6 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
                 continue
             g.show(pages[back])
             g.next_frame()
-            r._work = 0
             back ^= 1
     except KeyboardInterrupt:
         pass
@@ -879,16 +900,16 @@ def check(link, rounds, seed=1, screen=False, slow=None):
         else:
             width, height = rng.randint(8, 250), rng.randint(8, 150)
             base = rng.randrange(0x100000, 0xF00000)
-            texture_at = base - 0x2000
+            texture_at = (base - 0x2000) & -TEX_BLOCK
             mem = dict(enumerate([rng.getrandbits(16) for _ in range(width * height)], base))
             link.mem_write(base, [mem[base + i] for i in range(width * height)])
         # A texture of 64 x 64 random words, below the surface when that is
         # off screen, and as many random words after it as its smaller copies
         # take; a smaller texture is the first words of that, and so are its
         # copies.
-        texture_words = 64 * 64 * 4 // 3 + 1
-        mem.update(enumerate([rng.getrandbits(16) for _ in range(texture_words)], texture_at))
-        link.mem_write(texture_at, [mem[texture_at + i] for i in range(texture_words)])
+        texture_len = 64 * 64 * 4 // 3 + 1
+        mem.update(enumerate([rng.getrandbits(16) for _ in range(texture_len)], texture_at))
+        link.mem_write(texture_at, [mem[texture_at + i] for i in range(texture_len)])
 
         both = Both((gfx.BLT, blit_model.BlitModel(mem)), (RAST, raster_model.RasterModel(mem)))
         g, r = gfx.Gfx(both, base, width, height), Raster(both, base, width, height)
@@ -896,6 +917,7 @@ def check(link, rounds, seed=1, screen=False, slow=None):
             g.clear(gfx.rgb(24, 24, 32))          # on the board and in the model: every word is known
             g.show(base)
         r.slow(slow or 0)
+        r.textures_changed()                      # new words where the texture is
         r.clear_depth()
         r.texture(texture_at, 64)
         for _ in range(120):

@@ -55,7 +55,8 @@ on its own; the PC only says where (`rtl/blit/`). It also fills triangles, in on
 shaded smoothly between a colour at each corner, with a texture if wanted (filtered or not,
 in perspective or not, from smaller copies of itself where it is small on the screen), and
 with a depth buffer that decides pixel by pixel which triangle is
-in front (`rtl/rast/`).
+in front (`rtl/rast/`). Textures are in the SDRAM, and the rasteriser fetches the parts it needs
+when it needs them.
 Both are described in `docs/design.md`.
 
 ```
@@ -84,7 +85,7 @@ with HostLink() as link:
 ```
 
 ```python
-from raster import Raster, with_levels
+from raster import Raster, texture_words
 
     r = Raster(link)
     r.clear_depth()
@@ -93,15 +94,17 @@ from raster import Raster, with_levels
     r.dither()                                     # mix neighbouring 16-bit colours on slopes
     r.triangle((10, 10, 50), (90, 20, 50), (40, 90, 50),
                colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)])   # a colour per corner
-    link.mem_write(0x40000, picture)               # a 64x64 texture, anywhere in the memory
-    r.texture(0x40000, 64, filter=True)
+    link.mem_write(0x40000, texture_words(picture, 64, levels=False))  # a 64x64 texture in the memory,
+    r.textures_changed()                           #   and a word to the FPGA that texture words have changed
+    r.texture(0x40000, 64, filter=True)            # (the FPGA fetches the parts that the pixels need)
     r.triangle((200, 10, 50), (300, 10, 50), (200, 110, 50),
                uvs=[(0, 0), (64, 0), (0, 64)])     # a place in the texture per corner
     r.triangle((10, 120, 50), (150, 120, 50), (60, 230, 30),
                uvs=[(0, 0), (64, 0), (32, 64)],
                ws=[9, 9, 3])                       # and its distance from the eye: perspective
-    link.mem_write(0x50000, with_levels(picture, 64))  # the texture, then its smaller copies (MIP levels)
-    r.texture(0x50000, 64, filter=True, levels=True)   # triangles are drawn from the copy that fits
+    link.mem_write(0x50000, texture_words(picture, 64))  # the texture, then its smaller copies (MIP levels)
+    r.textures_changed()
+    r.texture(0x50000, 64, filter=True, levels=True)     # triangles are drawn from the copy that fits
 ```
 
 ## Licence

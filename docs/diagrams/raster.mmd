@@ -6,7 +6,7 @@ flowchart TB
     regs --> rows["rows (in rast_engine)<br/>2 x rast_edge: the long edge and<br/>the short edge of the moment;<br/>4 clocks per row"]
     rows --> walk["the walk<br/>one pixel per clock along the row;<br/>waits while 64 pixels are between<br/>here and the memory"]
     walk --> attr["9 x rast_attr<br/>depth, red, green, blue,<br/>S = u/w, T = v/w, Q = 1/w:<br/>one addition each per pixel"]
-    attr --> s0["stage 0<br/>the pixel leaves the walk;<br/>from here on nothing waits"]
+    attr --> s0["stage 0<br/>the pixel leaves the walk;<br/>the stages never wait"]
 
     subgraph persp["rast_persp: u = S / Q, v = T / Q, and which copy of the texture"]
         norm["stages 0, 1<br/>count Q's leading zeros;<br/>shift Q, S, T left by them"]
@@ -18,26 +18,31 @@ flowchart TB
 
     s0 -->|"S, T, Q"| norm --> recip --> mul --> shift
     norm -->|"zeros, Q's bits"| lod -->|level| shift
-    shift --> s21["stages 20, 21<br/>which four texels: less half a texel<br/>if filtered, wrapped at the<br/>copy's size"]
-    s21 -->|"4 addresses,<br/>which copy"| tex["stages 22 to 26: rast_tex<br/>texture store: the texture and its<br/>smaller copies; 4 memories by<br/>even and odd u, v; 88 block RAMs"]
-    tex -->|"4 texels"| mix["stages 27, 28<br/>mix them by the fractions<br/>of u and v"]
-    mix --> lit["stages 29 to 31<br/>times the pixel's colour;<br/>add the dither number;<br/>cut to 16 bits"]
-    lit --> cmp{{"stage 31<br/>nearer than the depth<br/>buffer's value?"}}
-    cmp -->|"yes: address and colour"| fifo["stage 32<br/>FIFO, 64 pixels"]
-    fifo ==> pipe["pipe_reg"] ==> mem(["memory writes:<br/>port 4 of mem_arbiter"])
+    shift --> s21["stages 20, 21<br/>which texel: less half a texel<br/>if filtered, wrapped at the<br/>copy's size"]
+    s21 --> queue["stages 22 to 24: rast_queue<br/>64 pixels; the one place where<br/>pixels wait. Keeps each until the<br/>cache has answered it"]
+    queue --> where["stages 25, 26<br/>the 4 texels' places in the memory<br/>(Morton order: wiring):<br/>block of 64 words, word in it"]
+    where -->|"4 blocks, 4 words"| cache["stages 27 to 29: rast_cache<br/>512 blocks of 64 words;<br/>4 memories by the address's<br/>lowest 2 bits; 36 block RAMs"]
+    cache -->|"4 texels"| mix["stages 30 to 32<br/>put in order; mix them by the<br/>fractions of u and v"]
+    cache -.->|"not here: these pixels again,<br/>when the block is fetched"| queue
+    mix --> lit["stages 33 to 35<br/>times the pixel's colour;<br/>add the dither number;<br/>cut to 16 bits"]
+    lit --> cmp{{"stage 35<br/>nearer than the depth<br/>buffer's value?"}}
+    cmp -->|"yes: address and colour"| fifo["stage 36<br/>FIFO, 64 pixels"]
+    fifo ==> pipe["pipe_reg"] ==> mem(["memory:<br/>port 4 of mem_arbiter"])
+    cache ==>|"fetch: 64 reads, which<br/>go before the writes"| pipe
+    mem ==>|"the block's words"| cache
 
-    s0 -->|"address, depth, colour,<br/>dither number"| wait["stages 1 to 31<br/>the rest of the pixel<br/>waits alongside"]
-    wait -->|colour| lit
-    wait -->|"place, at stage 28"| depth["stages 29 to 31: rast_depth<br/>depth buffer, 76,800 x 16 bits;<br/>75 block RAMs"]
+    s0 -->|"address, depth, colour,<br/>dither number"| wait["stages 1 to 21<br/>the rest of the pixel<br/>waits alongside"]
+    wait --> queue
+    queue -->|"colour, at stage 32"| lit
+    queue -->|"place, at stage 32"| depth["stages 33 to 35: rast_depth<br/>depth buffer, 76,800 x 16 bits;<br/>75 block RAMs"]
     depth <-->|"stored depth;<br/>the new one, if nearer"| cmp
-    wait -->|"depth, address"| cmp
+    queue -->|"depth, address"| cmp
 
     regs -->|"start values<br/>and steps"| attr
     regs -->|"the triangle's number<br/>for the level"| lod
-    regs -->|"load command"| load["rast_texload<br/>reads a texture, and its smaller<br/>copies after it, from the memory<br/>(through the same pipe_reg)"]
-    load -->|texels| tex
+    regs -->|"where the texture is, its size;<br/>'forget everything'"| cache
 
     classDef sysd fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
     classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
-    class regs,rows,walk,attr,s0,wait,norm,recip,lod,mul,shift,s21,mix,lit,cmp,fifo,tex,depth,load,pipe sysd
+    class regs,rows,walk,attr,s0,wait,norm,recip,lod,mul,shift,s21,queue,where,cache,mix,lit,cmp,fifo,depth,pipe sysd
     class bus,mem ext

@@ -5,19 +5,20 @@
 // screen. The PC works the parameters out (sw/host/raster.py).
 //
 //   register bus --> rast_regs --> rast_engine --> pipe_reg --> memory
-//                        |           |  ^    ^        ^           |
-//                        |           v  |    |        |           |
-//                        |    rast_depth    rast_tex  |           |
-//                        |    (depth buffer)   ^      | reads     | answers
-//                        |                     |      |           |
-//                        +-----------------> rast_texload <-------+
+//                                    |  ^   | ^       ^           |
+//                                    v  |   v |       | reads     | answers
+//                             rast_depth    rast_cache -----------+
+//                             (depth buffer)    ^
+//                                               +---- (keeps what it has read)
 //
-// The depth buffer and the texture store are block RAM. The texture store
-// holds one texture, with its smaller copies if it has them, which
-// rast_texload copies from the memory when told to. Inside the engine,
-// rast_edge follows a triangle's edges, a rast_attr steps each value that
-// changes across it, and rast_persp (with rast_recip) divides for the place
-// in the texture and chooses among the copies.
+// The depth buffer is block RAM. Textures are in the memory, and the engine
+// asks rast_cache for the words it needs: that keeps 2**CACHE_SETS blocks
+// of 64 words in block RAM and reads a block from the memory when a pixel
+// needs one that it does not have. Inside the engine, rast_edge follows a
+// triangle's edges, a rast_attr steps each value that changes across it,
+// rast_persp (with rast_recip) divides for the place in the texture and
+// chooses among the copies, and rast_queue is where pixels wait when the
+// cache has to fetch.
 //
 // The registers and the parameter list are in rtl/rast/rast_regs.sv, how a
 // triangle becomes pixels is described in rtl/rast/rast_engine.sv, and what
@@ -31,7 +32,8 @@ module rasteriser #(
     parameter int unsigned HEIGHT      = 240,
     parameter int unsigned AW          = 24,
     parameter int unsigned DEPTH_WORDS = 320 * 240,
-    parameter int unsigned TEX_BITS    = 8      // the largest texture is 2**TEX_BITS texels a side
+    parameter int unsigned TEX_BITS    = 8,     // the largest texture is 2**TEX_BITS texels a side
+    parameter int unsigned CACHE_SETS  = 9      // the texture cache keeps 2**CACHE_SETS blocks of 64 words
 ) (
     input  logic          clk,
     input  logic          rst,        // synchronous, active high
@@ -55,10 +57,11 @@ module rasteriser #(
 );
     localparam int unsigned PARAMS = 62;
     localparam int unsigned TB     = TEX_BITS;
+    localparam int unsigned BLOCK  = 6;
     localparam int unsigned BANKS  = (DEPTH_WORDS + 1023) / 1024;
     localparam int unsigned DAW    = ((BANKS > 1) ? $clog2(BANKS) : 1) + 10;
 
-    logic                 start, clear, clearing, working, tex_load, loading;
+    logic                 start, clear, clearing, working, tex_flush, cache_busy;
     logic [16*PARAMS-1:0] params;
     logic [AW-1:0]        dst_base;
     logic [10:0]          dst_w, dst_h;
@@ -67,17 +70,16 @@ module rasteriser #(
     logic [AW-1:0]        tex_base;
     logic [3:0]           tex_n;
     logic                 tex_levels;
+    logic [31:0]          fetches;
 
-    logic [3:0]           tex_k;
-    logic [TB-1:0]        tex_u0, tex_v0, tex_u1, tex_v1;
-    logic [15:0]          tex_t00, tex_t01, tex_t10, tex_t11;
-    logic                 tex_wr;
-    logic [3:0]           tex_wr_k;
-    logic [TB-1:0]        tex_wr_u, tex_wr_v;
-    logic [15:0]          tex_wr_data;
+    logic                      lk_valid, lk_hit, lk_miss;
+    logic [3:0]                lk_need;
+    logic [3:0][AW-BLOCK-1:0]  lk_block;
+    logic [3:0][BLOCK-3:0]     lk_word;
+    logic [3:0][15:0]          lk_data;
 
-    logic                 load_valid, load_ready;
-    logic [AW-1:0]        load_addr;
+    logic                 fetch_valid, fetch_ready;
+    logic [AW-1:0]        fetch_addr;
 
     logic [DAW-1:0]       depth_raddr, depth_waddr;
     logic [15:0]          depth_rdata, depth_wdata;
@@ -87,12 +89,12 @@ module rasteriser #(
     logic [AW-1:0]        eng_addr;
     logic [15:0]          eng_color;
 
-    rast_regs #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .AW(AW), .TB(TB), .PARAMS(PARAMS)) u_regs (
-        .working(working || clearing || loading || tex_wr || req_valid),
+    rast_regs #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .AW(AW), .TB(TB), .BLOCK(BLOCK), .PARAMS(PARAMS)) u_regs (
+        .working(working || clearing || cache_busy || req_valid),
         .*
     );
 
-    rast_engine #(.AW(AW), .DEPTH_WORDS(DEPTH_WORDS), .DAW(DAW), .TB(TB), .PARAMS(PARAMS)) u_engine (
+    rast_engine #(.AW(AW), .DEPTH_WORDS(DEPTH_WORDS), .DAW(DAW), .TB(TB), .BLOCK(BLOCK), .PARAMS(PARAMS)) u_engine (
         .req_valid(eng_valid),
         .req_ready(eng_ready),
         .req_addr (eng_addr),
@@ -112,56 +114,40 @@ module rasteriser #(
         .wr_data (depth_wdata)
     );
 
-    rast_tex #(.TB(TB)) u_tex (
-        .clk    (clk),
-        .wr_en  (tex_wr),
-        .wr_k   (tex_wr_k),
-        .wr_u   (tex_wr_u),
-        .wr_v   (tex_wr_v),
-        .wr_data(tex_wr_data),
-        .k      (tex_k),
-        .u0     (tex_u0),
-        .v0     (tex_v0),
-        .u1     (tex_u1),
-        .v1     (tex_v1),
-        .t00    (tex_t00),
-        .t01    (tex_t01),
-        .t10    (tex_t10),
-        .t11    (tex_t11)
-    );
-
-    rast_texload #(.AW(AW), .TB(TB)) u_texload (
+    rast_cache #(.AW(AW), .BLOCK(BLOCK), .SETS(CACHE_SETS)) u_cache (
         .clk      (clk),
         .rst      (rst),
-        .load     (tex_load),
-        .n        (tex_n),
-        .levels   (tex_levels),
-        .base     (tex_base),
-        .loading  (loading),
-        .req_valid(load_valid),
-        .req_ready(load_ready),
-        .req_addr (load_addr),
+        .flush    (tex_flush),
+        .busy     (cache_busy),
+        .fetches  (fetches),
+        .lk_valid (lk_valid),
+        .lk_need  (lk_need),
+        .lk_block (lk_block),
+        .lk_word  (lk_word),
+        .lk_hit   (lk_hit),
+        .lk_data  (lk_data),
+        .lk_miss  (lk_miss),
+        .req_valid(fetch_valid),
+        .req_ready(fetch_ready),
+        .req_addr (fetch_addr),
         .rsp_valid(rsp_valid),
-        .rsp_rdata(rsp_rdata),
-        .wr_en    (tex_wr),
-        .wr_k     (tex_wr_k),
-        .wr_u     (tex_wr_u),
-        .wr_v     (tex_wr_v),
-        .wr_data  (tex_wr_data)
+        .rsp_rdata(rsp_rdata)
     );
 
-    // Loading and drawing never happen at the same time (each is a command,
-    // and a command waits for the one before), so the two share the way to
-    // the memory: the loader's reads while it is loading, else the pixels.
+    // The cache's reads and the engine's pixels share the way to the
+    // memory, and while the cache has reads to ask for, they go first: a
+    // block is 64 words next to each other, which the memory reads in one
+    // go if nothing comes in between. The pixels meanwhile collect in the
+    // engine's FIFO and then leave in one go as well.
     wire pipe_ready;
-    assign load_ready = loading && pipe_ready;
-    assign eng_ready  = !loading && pipe_ready;
+    assign fetch_ready = pipe_ready;
+    assign eng_ready   = !fetch_valid && pipe_ready;
 
     pipe_reg #(.WIDTH(1 + AW + 16), .REGISTER_READY(1'b1)) u_pipe (
         .clk      (clk),
         .rst      (rst),
-        .in_data  (loading ? {1'b0, load_addr, 16'd0} : {1'b1, eng_addr, eng_color}),
-        .in_valid (loading ? load_valid : eng_valid),
+        .in_data  (fetch_valid ? {1'b0, fetch_addr, 16'd0} : {1'b1, eng_addr, eng_color}),
+        .in_valid (fetch_valid || eng_valid),
         .in_ready (pipe_ready),
         .out_data ({req_write, req_addr, req_wdata}),
         .out_valid(req_valid),

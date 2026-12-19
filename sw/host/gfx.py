@@ -49,12 +49,9 @@ FB_CTRL = 0x0300
 FB_BASE = 0x0304
 FRAMES = 0x0010
 
-# Commands are sent without waiting for the one before. The FPGA holds what
-# arrives meanwhile in a 4096-byte FIFO, which takes the serial line 14 ms to
-# fill at 3 Mbaud: over 1,100,000 clocks. After about this many clocks' worth
-# of drawing with no reply in between, the library waits for the FPGA to catch
-# up. (Gfx and Raster each count their own, so it can be twice this.)
-SYNC_CLOCKS = 300_000
+# Commands are sent without waiting for the one before: the FPGA holds what
+# arrives meanwhile, and the link sees to it that this never becomes more
+# than it can hold (hostlink.py, UNANSWERED_MAX).
 
 
 def rgb(r, g, b):
@@ -73,7 +70,6 @@ class Gfx:
         with target() and source()."""
         self.link = link
         self._sent = {}   # register values as the FPGA has them, to skip repeats
-        self._work = 0    # clocks of drawing sent since the FPGA was last known to be idle
         self.width, self.height = width, height
         self.target(base, width, height)
         self.source(base, width)
@@ -102,13 +98,13 @@ class Gfx:
         """A filled rectangle. Parts outside the surface are left out."""
         self._rect(x, y, w, h)
         self._set(BLT_COLOR, color)
-        self._command(OP_FILL, rows=h, per_row=w + 12)
+        self._command(OP_FILL)
 
     def box(self, x, y, w, h, color):
         """The outline of a rectangle, one pixel thick."""
         self._rect(x, y, w, h)
         self._set(BLT_COLOR, color)
-        self._command(OP_BOX, rows=h + 1, per_row=24, extra=2 * w)
+        self._command(OP_BOX)
 
     def clear(self, color=0):
         self.fill(0, 0, self.width, self.height, color)
@@ -120,7 +116,7 @@ class Gfx:
         self._set(BLT_SRC_XY, xy(src_x, src_y))
         if key is not None:
             self._set(BLT_KEY, key)
-        self._command(OP_COPY | (CTRL_KEY if key is not None else 0), rows=h, per_row=5 * w // 2 + 40)
+        self._command(OP_COPY | (CTRL_KEY if key is not None else 0))
 
     def _rect(self, x, y, w, h):
         if not (-32768 <= x <= 32767 and -32768 <= y <= 32767 and 0 <= w <= 65535 and 0 <= h <= 65535):
@@ -128,20 +124,14 @@ class Gfx:
         self._set(BLT_XY, xy(x, y))
         self._set(BLT_SIZE, h << 16 | w)
 
-    def _command(self, ctrl, rows, per_row, extra=0):
-        """Send a command, and keep count of the time it may take: `rows`
-        rows of `per_row` clocks, generously, for what is left after clipping."""
+    def _command(self, ctrl):
         self.link.write(BLT_CTRL, ctrl)
-        self._work += min(rows, self.height) * min(per_row, 3 * self.width + 40) + min(extra, 2 * self.width) + 30
-        if self._work > SYNC_CLOCKS:
-            self.sync()
 
     def sync(self):
         """Return when the FPGA has finished everything sent so far. (The
         write waits for the drawing, and the reply to the read comes after it.)"""
         self.link.write(BLT_CTRL, 0)
         self.link.read(BLT_CTRL)
-        self._work = 0
 
     # ---- display -----------------------------------------------------------
     def wait(self):
@@ -162,7 +152,6 @@ class Gfx:
         frame = self.link.read(FRAMES)
         while self.link.read(FRAMES) == frame:
             pass
-        self._work = 0
 
 
 # ---- the demo and the on-board check -----------------------------------------

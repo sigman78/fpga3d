@@ -182,19 +182,40 @@ from a 4x4 pattern. An area whose colour lies between two of the memory's colour
 out as a fine mix of the two, in the right proportion.
 
 **Texture.** A square picture of up to 256×256 texels, 16 bits each like the framebuffer's
-pixels. Textures live in the SDRAM, anywhere: the PC puts them there, or they are drawn there.
-The one in use is copied into a **texture store** in block RAM on command
-(`rtl/rast/rast_texload.sv`; a millisecond for the largest), because a pixel needs its texels
-within a few clocks, every clock, and the SDRAM has other customers. u and v count in texels
-and wrap around at the texture's size, so a texture repeats.
+pixels. Textures live in the SDRAM, at any address that is a multiple of 64, as many as fit;
+the PC puts them there. u and v count in texels and wrap around at the texture's size, so a
+texture repeats.
+
+A pixel needs its texels within a few clocks, every clock, and the SDRAM takes several clocks
+for a word and has other customers. So the rasteriser keeps copies of the parts of the textures
+that it has used in block RAM, a **texture cache** (`rtl/rast/rast_cache.sv`), and fetches a
+part from the SDRAM when a pixel needs one that is not there. A part is a block of 64 words,
+which the SDRAM reads in one go (they are in one of its rows). The cache keeps 512 blocks, half
+of what the largest texture has; which block is where is decided by the lowest 9 bits of the
+block's number, so each block has one place it can be in, and two blocks that want the same
+place push each other out (a "direct-mapped" cache, the simplest kind). Going from one texture
+to another costs nothing: blocks of all of them are in the cache side by side.
+
+For a block to be worth fetching, its 64 words should be texels that are needed together. So a
+texture is not stored row after row but in **Morton order**: a texel's place is made of the bits
+of u and v in turn (u's lowest bit, v's lowest, u's next, ...). Every run of 4 words is then a
+2×2 square of the picture, every run of 16 a 4×4 square, and every block of 64 an 8×8 square.
+The PC puts the words in that order (`texture_words` in `raster.py`), and for the FPGA the
+place is wiring. A patch of 16×16 texels then touches 9 blocks, where row after row it would
+touch 17 to 21. The price: a picture that the rasteriser has drawn is row after row, and so
+cannot be used as a texture as it is.
+
+The cache does not know when the SDRAM changes. Whoever writes texture words there says so
+afterwards (`Raster.textures_changed()`, one register bit), and the cache forgets everything.
 
 Without **filtering** a pixel gets the texel it lies in, which shows as blocks when the texture
 is enlarged. With it, the pixel gets a mix of the four texels whose centres surround it,
 weighted by how near each is (bilinear filtering; 4 bits of u's and v's fraction are used). All
-four are needed in the same clock, so the store is four memories, one for each combination of
-even and odd u and v: of any four neighbouring texels, each memory holds exactly one
-(`rtl/rast/rast_tex.sv`). The texture's colour is then multiplied by the triangle's, part by
-part, so a texture can be lit; white leaves it as it is.
+four are needed in the same clock, so the cache is four memories, one for each combination of
+even and odd u and v, which in Morton order are an address's lowest two bits: of any four
+neighbouring texels, each memory holds exactly one. The four may be in up to four different
+blocks. The texture's colour is then multiplied by the triangle's, part by part, so a texture
+can be lit; white leaves it as it is.
 
 **Perspective.** Stepping u and v evenly across the screen, like the colours, is exact for a
 triangle facing the viewer and wrong for one seen at an angle: its far end takes fewer pixels
@@ -220,7 +241,7 @@ makes S and T plain u and v and the division one by 1: exact, and one path for b
 pixels for them. Each pixel then shows whichever texel its centre hits, another one in the next
 frame, and the surface sparkles. So a texture can come with smaller copies of itself: half as
 wide and high (level 1), a quarter (level 2), down to a single texel, each texel the mean of
-four of the level before (the PC makes them: `with_levels` in `raster.py`). They follow the
+four of the level before (the PC makes them: `texture_words` in `raster.py`). They follow the
 texture in the SDRAM and take a third more room. Each pixel is drawn from the level whose
 texels are about a pixel large on the screen, and filtered within that level.
 
@@ -235,10 +256,11 @@ reciprocal is being divided out, and a shift of u and v by the level at the end.
 the triangle's number at the triangle's middle; on a floor that fills the view the level is
 then within half a level of the exact one for each pixel.
 
-In the store every size of picture has a place of its own, whichever texture it belongs to,
-laid out so that a texel's address is wires and no addition (`rtl/rast/rast_tex.sv`). All
-levels of the texture in use are in the store, so the level can change from one pixel to the
-next at no cost.
+Each copy is in Morton order too, and since the sizes of the larger copies before it add up to
+a number with a 1 in every other bit, the place of a texel of any level is still wiring. The
+levels are what makes the cache work: without them a texture drawn small is read all over, a
+new block for nearly every pixel; with them, neighbouring pixels are neighbouring texels of
+some level, and a block serves about 64 pixels.
 
 The level goes by the direction in which the texture is squeezed most. On a floor that is
 front to back, and the tiles' joints that run away from the eye are blurred more than they
@@ -246,16 +268,29 @@ would need: the price of one level for both directions. The library can move the
 (`Raster.mip(bias=...)`), and the demo draws its floor one level sharper than the rule.
 
 **Inside** (`rtl/rast/rast_engine.sv`). Per row, four clocks of preparation, in which the edges
-step on. Then one pixel per clock goes into a pipeline of 33 stages that never stops: divide for
-u and v and choose the level (20 clocks), split them into texel numbers and fractions, ask the
-texture store (five clocks), mix the four texels, multiply by the pixel's colour, add the dithering pattern, cut to
-16 bits; meanwhile ask the depth buffer (three clocks), compare, and if the pixel is nearer,
-write the new depth and put the pixel's memory address and colour into a small FIFO, from which
-the memory writes go out as fast as the SDRAM takes them. Because the pipeline cannot wait, the
-engine counts the pixels between the start of the pipeline and the exit of the FIFO, and stops
-walking while that count equals the FIFO's size (64: more than the pipeline is long, or the
-walk would stop with the FIFO empty). A pixel that fails the depth test costs one clock and no
-memory access. A pixel without a texture goes the same way with the texture left out.
+step on. Then one pixel per clock goes into a pipeline of 37 stages: divide for u and v and
+choose the level (20 clocks), split them into texel numbers and fractions, work out where the
+four texels are in the memory, ask the cache (three clocks), mix the four texels, multiply by
+the pixel's colour, add the dithering pattern, cut to 16 bits; meanwhile ask the depth buffer
+(three clocks), compare, and if the pixel is nearer, write the new depth and put the pixel's
+memory address and colour into a small FIFO, from which the memory writes go out as fast as the
+SDRAM takes them. The stages cannot wait, so the engine counts the pixels between the start of
+the pipeline and the exit of the FIFO, and stops walking while that count equals the FIFO's
+size (64: more than the pipeline is long, or the walk would stop with the FIFO empty). A pixel
+that fails the depth test costs one clock and no memory access. A pixel without a texture goes
+the same way and asks the cache for nothing.
+
+**When a texel is not in the cache**, the pixels behind it must wait, and they must stay in
+order (two triangles' pixels at the same place must be written in the order they were drawn).
+There is one place in the pipeline where pixels can wait: a queue between the division and the
+cache (`rtl/rast/rast_queue.sv`). It gives a pixel out to the cache but keeps it until the
+cache has answered; if the answer is "not here", the pixel and the few behind it that are
+already on their way are dropped from the stages, the cache fetches the block, and the queue
+gives the same pixels again, from the one that missed. Nothing overtakes anything, so nothing
+has to be put back in order afterwards. Meanwhile the walk and the division go on and fill the
+queue (it has room for the same 64 pixels), and the pixels drawn before the miss wait in the
+FIFO: the fetch has the memory to itself for its 64 reads, and the writes then leave in one go.
+A fetch takes about 77 clocks, less than a microsecond.
 
 As for the 2D accelerator, a Python model defines what is drawn (`sim/models/raster_model.py`),
 the tests compare every memory write of the hardware with it (`sim/cocotb/test_rasteriser.py`),
@@ -266,9 +301,16 @@ perspective, MIP levels), so the FPGA could fill some 70 million pixels a second
 the number of triangles is the serial line and the PC: a shaded, textured triangle in
 perspective with MIP levels is 129 bytes, which at 3 Mbaud allows about 2300 triangles a
 second, or 38 per frame at 60 frames a second, and the Python that works one out takes about a
-third of a millisecond. (At 1 Mbaud, where the line started, it was 12 per frame.) Loading a
-texture into the store takes 1.1 clocks a word: under a millisecond for the largest, a third
-more with its smaller copies.
+third of a millisecond. (At 1 Mbaud, where the line started, it was 12 per frame.) A texture
+costs its fetches the first time it is drawn: 77 clocks for each block of 64 texels that is
+needed, 79 microseconds for a whole 64×64 texture with its smaller copies, and nothing after
+that while it stays in the cache. The demo's three or four textures are fetched in its first
+frames and never again.
 
-Block RAM: 75 for the depth buffer and 88 for the texture store (64 for the largest texture,
-24 for its smaller copies), of the chip's 208.
+How long a drawing takes is no longer something the PC can work out beforehand, so the PC
+library no longer estimates it to keep the FPGA's input FIFO from running over. It goes by
+bytes instead (`sw/host/hostlink.py`): the FIFO cannot hold more than has been sent since the
+last reply, so before more than 4000 bytes would be out without one, the link asks for one.
+
+Block RAM: 75 for the depth buffer, 36 for the texture cache (32 for the words, 4 for which
+block is where) and 3 for the queue, of the chip's 208.

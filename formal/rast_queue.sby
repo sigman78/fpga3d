@@ -1,0 +1,30 @@
+# SymbiYosys job for rtl/rast/rast_queue.sv, at 4 entries of 4 bits.
+#   prove - entries are shown in the order they came in, each with the word
+#           that was written, however often the reader goes back; for all time
+#   bmc   - the same for the first 30 clocks, with a real trace on failure
+#   cover - the queue fills; an entry is shown, sent back and shown again;
+#           the places wrap around
+
+[tasks]
+prove
+bmc
+cover
+
+[options]
+prove: mode prove
+bmc:   mode bmc
+cover: mode cover
+prove: depth 5
+bmc:   depth 30
+cover: depth 40
+
+[engines]
+smtbmc yices
+
+[script]
+read_slang --top rast_queue -D FORMAL -G WIDTH=4 -G DEPTH=4 rast_queue.sv ram_dual_clock.sv
+prep -top rast_queue
+
+[files]
+rtl/rast/rast_queue.sv
+rtl/common/ram_dual_clock.sv

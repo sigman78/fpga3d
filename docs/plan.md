@@ -254,11 +254,50 @@ Phase 6:
    3 Mbaud too. With it, for debugging: `raster.py demo --slow`
    draws into the page on the screen, with a pause after each triangle (`Raster.slow`).
 
-Next, in this order (see "Changes from the original outline", 8):
+6. Done: the texture cache (`docs/hist/2026-12-19-texture-cache.md`). Textures are in the
+   SDRAM only, at any multiple of 64 words, in Morton order (u's and v's bits in turn, so that
+   64 words in a row are an 8x8 square of texels; `texture_words` in `raster.py`), each
+   followed by its smaller copies. `rtl/rast/rast_cache.sv` keeps 512 blocks of 64 words in 36
+   block RAMs, direct-mapped, in four memories by the address's lowest two bits (which are the
+   parities of u and v, so the four texels of a filtered pixel come from the four), and
+   fetches a block when a pixel needs one that is not there: 64 reads in one go, about 77
+   clocks. `TEX_LOAD` is gone (`TEX_SIZE` is a plain register); `CTRL` bit 1 makes the cache
+   forget, to be written after texture words have changed; `TEX_FETCHES` counts fetches.
+   Pixels wait for a fetch in a queue between the division and the cache
+   (`rtl/rast/rast_queue.sv`, proven) that gives a pixel out again when the cache did not have
+   its texels, so pixels stay in order and no reorder buffer is needed; the walk and the
+   division go on meanwhile. The pipeline is 37 stages, 1.155 clocks a pixel; a block's first
+   use costs 49 to 74 clocks in simulation, and nothing after that. The PC no longer estimates
+   drawing times to keep the input FIFO from overflowing: the link counts bytes sent since the
+   last reply and asks for one before 4000 (`sw/host/hostlink.py`). On the board every check
+   passes, and the demo is at 59.5 frames a second with every frame on time as before; in 900
+   frames it fetches 244 blocks (two solids and the floor: nearly each block of the three
+   textures once). Block RAM: 118 of 208, from 167. Timing: 97.5 MHz on the build's seed, and
+   all eight seeds meet 83.3 (85.4 to 97.5; seven of eight before).
 
-1. **A texture cache that loads on demand**, so that textures live in the SDRAM only. Tiles of
-   several textures, fetched when a pixel needs one that is not there: the first thing in the
-   rasteriser that has to make pixels wait. Sketch: tiles stored one after the other in the
-   SDRAM so that a miss is one run of reads, and one place in the pipeline where pixels can
-   queue, between the division and the texels.
-2. Alpha blend and fog, which complete Phase 6's list.
+Next (see "Changes from the original outline", 8):
+
+1. Alpha blend and fog, which complete Phase 6's list.
+2. Asked about by the user on 2026-12-19, not yet asked for: **the model as a stand-in for the
+   board**, for trying out demos and for debugging without it. The model already draws what
+   the FPGA draws, and the library already runs on it in the tests; missing are a `--sim`
+   switch (a link with the board's registers and memory), a window or picture files to look
+   at, and what only software can show: stop after any triangle, which triangle wrote a pixel,
+   overdraw, the cache's fetches. One demo frame takes the model 0.44 s. (For something nearer
+   real time: the Verilator build of the RTL behind a window.)
+
+Later, not now (the user's note of 2026-12-19): **a simplification round.** Review the design
+as a whole for what could be done better or more simply, and drop what is in the way or costs
+resources that something else needs: the 2D accelerator, for one, if it turns out to be that.
+
+To try (the user's note of 2026-12-19, with the texture cache): **walking a triangle block by
+block instead of row by row**, so that pixels that follow each other are near each other in
+both directions and their texels with them. Row by row, a block of texels is used along one
+row, left, and needed again on the next; that costs nothing while the block stays in the
+cache (the demo: 244 fetches in 900 frames), and a fetch each time once textures are larger
+than the cache or several are in use. Blocks of 8x8 pixels, or the screen in Morton order as
+the textures are. What it touches: which pixels are drawn stays, but their order is part of
+what the model defines and the tests compare, and the edges would be tested per pixel or per
+block rather than stepped per row. Before any hardware: the tests' model that predicts fetches
+(`Fetching` in `sim/cocotb/test_rasteriser.py`) can replay a scene's pixels in another order
+and count the fetches for each cache size, which says what there is to gain.

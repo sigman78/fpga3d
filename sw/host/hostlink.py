@@ -73,6 +73,17 @@ QUIET_S = 0.15
 # built in (UART_BAUD in the Makefile); both ends must agree.
 BAUD = 3_000_000
 
+# The FPGA cannot tell the PC to wait. What it has not got to yet (a write to
+# one of the drawing units waits for the drawing before it, for as long as
+# that takes) is kept in a FIFO of this many bytes, and a byte that finds it
+# full is lost. But the FIFO cannot hold more than has been sent since the
+# last reply came back: a reply means that the FPGA has taken everything
+# before it. So the link never has more than UNANSWERED_MAX bytes out without
+# one, and asks for one when it would (HostLink._send). No guess of how long
+# anything takes is needed.
+FIFO_BYTES = 4096
+UNANSWERED_MAX = FIFO_BYTES - 96
+
 # Reads sent without waiting for replies pile up in the FPGA's FIFO at about
 # one byte per read. One batch of this many fits in it whole.
 READ_BATCH = 256
@@ -89,7 +100,9 @@ class HostLinkError(Exception):
 class HostLink:
     def __init__(self, port="/dev/ttyUSB0", baud=BAUD):
         self.ser = serial.Serial(port, baud, timeout=1.0)
-        self.sent = 0        # bytes sent so far
+        self.sent = 0        # bytes sent so far,
+        self._answered = 0   #   and when the last reply had come back
+        self.catch_ups = 0   # times the link has had to stop and ask
         try:
             # Without this the USB serial chip holds replies back for up to
             # 16 ms waiting for more bytes to send in the same USB packet.
@@ -120,11 +133,25 @@ class HostLink:
         self.write_many([(addr, value)])
 
     def _send(self, data):
+        """Send whole commands. If that would make more bytes without a
+        reply than the FPGA can hold, ask for a reply first and wait for it.
+        (One command longer than that goes out whole all the same: such are
+        blocks of memory words, which the FPGA takes as fast as they come.)"""
+        if self.sent - self._answered + len(data) > UNANSWERED_MAX:
+            self.catch_ups += 1
+            self.ser.write(_read_cmd(ID))
+            self.sent += 3
+            if len(self.ser.read(4)) != 4:
+                raise HostLinkError("no reply: the FPGA is not taking what was sent")
+            self._answered = self.sent
         self.sent += len(data)
         self.ser.write(data)
 
     def write_many(self, pairs):
-        self._send(b"".join(_write_cmd(addr, value) for addr, value in pairs))
+        commands = [_write_cmd(addr, value) for addr, value in pairs]
+        per_send = UNANSWERED_MAX // 7
+        for i in range(0, len(commands), per_send):
+            self._send(b"".join(commands[i : i + per_send]))
 
     def read(self, addr):
         return self.read_many([addr])[0]
@@ -137,6 +164,7 @@ class HostLink:
             reply = self.ser.read(4 * len(batch))
             if len(reply) != 4 * len(batch):
                 raise HostLinkError(f"expected {4 * len(batch)} reply bytes, got {len(reply)}")
+            self._answered = self.sent
             values += [int.from_bytes(reply[j : j + 4], "little") for j in range(0, len(reply), 4)]
         return values
 
@@ -159,6 +187,7 @@ class HostLink:
             reply = self.ser.read(2 * n)
             if len(reply) != 2 * n:
                 raise HostLinkError(f"expected {2 * n} reply bytes, got {len(reply)}")
+            self._answered = self.sent
             values += struct.unpack(f"<{n}H", reply)
         return values
 

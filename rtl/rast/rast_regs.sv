@@ -1,6 +1,9 @@
 // Registers of the rasteriser, a target on the register bus.
 //
 //   +0x00 RAST_CTRL      write  [0] set the whole depth buffer to "far";
+//                               [1] forget the texture words that are kept
+//                               (rtl/rast/rast_cache.sv): after writing to
+//                               where a texture is;
 //                               any write also starts the parameter list afresh
 //                        read   [0] busy
 //   +0x04 RAST_DST_BASE  [23:0] memory word address of the destination surface
@@ -22,14 +25,17 @@
 //                               the last one starts the drawing
 //                        read   [5:0] how many words of the list are there
 //   +0x14 RAST_COLOR     [15:0] the colour of triangles drawn without shading
-//   +0x18 RAST_TEX_BASE  [23:0] memory word address of a texture
-//   +0x1C RAST_TEX_LOAD  write  [3:0] n: copy the texture of 2**n x 2**n words at
-//                               RAST_TEX_BASE into the texture store (n above the
-//                               store's largest is taken as the largest)
-//                               [4] and its smaller copies ("MIP levels"), which
-//                               follow it in the memory: 2**(n-1) x 2**(n-1)
-//                               words, and so on down to one
-//                        read   [4:0] the same, of the texture in the store
+//   +0x18 RAST_TEX_BASE  [23:6] memory word address of the texture that
+//                               triangles are drawn with: a multiple of 64
+//                               (bits 5:0 are not kept)
+//   +0x1C RAST_TEX_SIZE  [3:0] n: it is 2**n x 2**n words (n above the largest
+//                              there is, is taken as the largest)
+//                        [4] and has its smaller copies ("MIP levels"), which
+//                            follow it in the memory: 2**(n-1) x 2**(n-1)
+//                            words, and so on down to one
+//   +0x20 RAST_TEX_FETCHES read  how many blocks of 64 texture words have been
+//                               fetched from the memory since the last
+//                               "forget" (or reset)
 //
 // The parameter words, in order (sim/models/raster_model.py says what the
 // rasteriser does with them, and has the same list as P_ names):
@@ -56,7 +62,7 @@
 // Keep this in step with sw/host/raster.py and sim/models/raster_model.py.
 //
 // A write to any of these registers waits until the drawing, clearing or
-// loading before it has finished (bus_ready stays low meanwhile), so
+// forgetting before it has finished (bus_ready stays low meanwhile), so
 // triangles can be sent one after another without asking. Reads never wait. After reset: 320x240 at
 // address 0, depth test and depth write on.
 module rast_regs #(
@@ -64,6 +70,7 @@ module rast_regs #(
     parameter int unsigned HEIGHT = 240,
     parameter int unsigned AW     = 24,
     parameter int unsigned TB     = 8,     // the largest texture is 2**TB texels a side
+    parameter int unsigned BLOCK  = 6,     // a texture's address is a multiple of 2**BLOCK
     parameter int unsigned PARAMS = 62
 ) (
     input  logic                   clk,
@@ -78,13 +85,14 @@ module rast_regs #(
     output logic                   bus_ready,
     output logic [31:0]            bus_rdata,
 
-    input  logic                   working,    // drawing, clearing or loading
+    input  logic                   working,    // drawing, clearing or forgetting
+    input  logic [31:0]            fetches,    // blocks of texture fetched
     output logic                   busy,       // from the clock after the write that started it,
                                                //   until the clock after `working` has ended
 
     output logic                   start,      // one clock: draw the triangle in `params`
     output logic                   clear,      // one clock: clear the depth buffer
-    output logic                   tex_load,   // one clock: load the texture
+    output logic                   tex_flush,  // one clock: forget the texture words that are kept
     output logic [16*PARAMS-1:0]   params,     // word k is params[16*k +: 16]
 
     output logic [AW-1:0]          dst_base,
@@ -101,7 +109,7 @@ module rast_regs #(
     output logic [15:0]            color,
     output logic [AW-1:0]          tex_base,
     output logic [3:0]             tex_n,      // the texture is 2**tex_n texels a side
-    output logic                   tex_levels  // and its smaller copies are (to be) loaded too
+    output logic                   tex_levels  // and its smaller copies follow it
 );
     localparam logic [7:0] A_CTRL     = 8'h00;
     localparam logic [7:0] A_DST_BASE = 8'h04;
@@ -110,7 +118,8 @@ module rast_regs #(
     localparam logic [7:0] A_PARAM    = 8'h10;
     localparam logic [7:0] A_COLOR    = 8'h14;
     localparam logic [7:0] A_TEX_BASE = 8'h18;
-    localparam logic [7:0] A_TEX_LOAD = 8'h1C;
+    localparam logic [7:0] A_TEX_SIZE = 8'h1C;
+    localparam logic [7:0] A_FETCHES  = 8'h20;
 
     // The last word of the depth, of the colours, of the texture
     // coordinates and of Q, the first of the texture coordinates, and the
@@ -140,23 +149,23 @@ module rast_regs #(
     logic [15:0] param_word;
     logic        start_next;   // the last word has been taken: `start` in the next clock
 
-    // `start`, `clear` and `tex_load` are registers, so the rest sees them
+    // `start`, `clear` and `tex_flush` are registers, so the rest sees them
     // one clock after the write (`start` two); `busy` covers those clocks too. `working` is gathered
     // from all over the rasteriser (the depth buffer's part of it sits among
     // 75 block RAMs), so it goes through a flip-flop of its own here before
     // it travels on to the bus and to the rest of the system.
     logic working_q;
 
-    assign busy      = working_q || start_next || start || clear || tex_load;
+    assign busy      = working_q || start_next || start || clear || tex_flush;
     assign bus_ready = !(bus_write && busy);
 
-    always_ff @(posedge clk) working_q <= !rst && (working || start_next || start || clear || tex_load);
+    always_ff @(posedge clk) working_q <= !rst && (working || start_next || start || clear || tex_flush);
 
     always_ff @(posedge clk) begin
         start_next <= 1'b0;
         start      <= start_next && !rst;
         clear      <= 1'b0;
-        tex_load   <= 1'b0;
+        tex_flush  <= 1'b0;
         param_we   <= 1'b0;
         if (param_we) params[16*param_at +: 16] <= param_word;
         if (rst) begin
@@ -179,8 +188,9 @@ module rast_regs #(
         end else if (bus_valid && bus_write && !busy) begin
             unique case (bus_addr)
                 A_CTRL: begin
-                    clear <= bus_wdata[0];
-                    count <= '0;
+                    clear     <= bus_wdata[0];
+                    tex_flush <= bus_wdata[1];
+                    count     <= '0;
                 end
                 A_DST_BASE: dst_base <= bus_wdata[AW-1:0];
                 A_DST_SIZE: begin
@@ -189,11 +199,10 @@ module rast_regs #(
                 end
                 A_MODE:  {mip, persp, filter, texture, dither, shade, depth_write, depth_test} <= bus_wdata[7:0];
                 A_COLOR: color <= bus_wdata[15:0];
-                A_TEX_BASE: tex_base <= bus_wdata[AW-1:0];
-                A_TEX_LOAD: begin
+                A_TEX_BASE: tex_base <= {bus_wdata[AW-1:BLOCK], BLOCK'(0)};
+                A_TEX_SIZE: begin
                     tex_n      <= (bus_wdata[3:0] > 4'(TB)) ? 4'(TB) : bus_wdata[3:0];
                     tex_levels <= bus_wdata[4];
-                    tex_load   <= 1'b1;
                 end
                 A_PARAM: begin
                     param_we   <= 1'b1;
@@ -224,7 +233,8 @@ module rast_regs #(
             A_PARAM:    bus_rdata = {26'd0, count};
             A_COLOR:    bus_rdata = {16'd0, color};
             A_TEX_BASE: bus_rdata = 32'(tex_base);
-            A_TEX_LOAD: bus_rdata = {27'd0, tex_levels, tex_n};
+            A_TEX_SIZE: bus_rdata = {27'd0, tex_levels, tex_n};
+            A_FETCHES:  bus_rdata = fetches;
             default:    bus_rdata = '0;
         endcase
     end
