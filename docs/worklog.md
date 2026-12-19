@@ -10,3 +10,5 @@ Append-only, one line per completed step, newest last. Add entries with `scripts
 - 2026-12-18 21:58 — Wrote docs/plan.md (scope, roadmap, changes from handoff.md, immediate steps), docs/README.md (doc index, board quick facts), README.md; initial commit
 - 2026-12-18 22:02 — udev rule installed by user; make prog loaded build/top_ulx3s.bit into the ULX3S over JTAG (SRAM, volatile) without errors
 - 2026-12-18 22:02 — Board identified over USB/JTAG: ULX3S 85K v3.0.8, LFE5U-85 (idcode 0x41113043); SDRAM marking still to be read off the chip (v3.0.8 production batch lists IS42S16160G-7TL, 32 MB)
+- 2026-12-18 22:04 — Phase 0 closed: user confirmed LEDs counting on the board. Working mode agreed: Claude writes the RTL and walks the user through it
+- 2026-12-18 22:09 — Phase 1 step 1: added rtl/video/video_timing.sv (640x480@60) with formal proof (induction at real parameters, bmc + cover on a tiny frame) and a cocotb frame-measurement test; make lint/formal now cover every module

@@ -72,22 +72,17 @@ Each phase ends with something visible on the board and a set of tests that stay
 
 ## Immediate steps
 
-One-time setup that needs sudo or the board:
+Phase 0 is closed: the blinky bitstream runs on the board (ULX3S 85K v3.0.8).
+
+Still needed from the host side:
 
 1. `sudo apt install libsdl2-dev` for the Phase 1 simulation window.
-2. Install the udev rule so the board can be programmed without sudo, then replug it:
-   ```bash
-   echo 'ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6015", MODE="0666"' | \
-     sudo tee /etc/udev/rules.d/80-ulx3s.rules
-   sudo udevadm control --reload-rules && sudo udevadm trigger
-   ```
-3. `make prog` and confirm the LEDs count and FIRE1 holds them at zero. This closes Phase 0.
-4. Note the board revision (silkscreen) and SDRAM marking in the worklog.
+2. Read the SDRAM marking off the chip and note it in the worklog (before Phase 3).
 
 Phase 1, in order:
 
-1. `rtl/video/video_timing.sv`: 640×480 @ 60 Hz counters (800×525 total), with a formal proof of
-   sync widths and blanking and a cocotb test that measures one frame.
+1. Done: `rtl/video/video_timing.sv`, 640x480 @ 60 Hz counters (800x525 total), with a formal proof
+   of sync width and blanking and a cocotb test that measures one frame.
 2. `sim/verilator/main_sdl.cpp`: draw the RGB output into an SDL2 window; add a test pattern generator.
 3. `boards/ulx3s`: PLL from `ecppll` (25 MHz in, 25 MHz pixel and 125 MHz serialiser clocks out).
 4. `rtl/video/tmds_encoder.sv` from the DVI 1.0 spec, tested against a Python reference encoder.

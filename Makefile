@@ -38,8 +38,14 @@ docs:
 
 # --- host-side checks ---------------------------------------------------------
 
+# Lints the board top, then every rtl/ module on its own, with and without the
+# formal properties. Relies on one module per file, named after the file.
 lint:
 	verilator --lint-only -Wall --top-module $(TOP) $(BOARD_RTL) $(RTL)
+	@set -e; for f in $(RTL); do for d in "" "-DFORMAL"; do \
+	    echo "lint $$f $$d"; \
+	    verilator --lint-only -Wall $$d --top-module $$(basename $$f .sv) $(RTL); \
+	done; done
 
 sim:
 	@mkdir -p $(BUILD)/sim/blinky
@@ -53,7 +59,11 @@ test:
 
 formal:
 	@mkdir -p $(BUILD)/formal
-	sby -f --prefix $(BUILD)/formal/blinky formal/blinky.sby
+	@set -e; for f in formal/*.sby; do \
+	    sby -f --prefix $(BUILD)/formal/$$(basename $$f .sby) $$f \
+	        | grep -E "DONE|reached cover|failed assertion|ERROR"; \
+	    test $${PIPESTATUS[0]} -eq 0; \
+	done
 
 check: lint sim test formal
 

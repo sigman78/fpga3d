@@ -1,0 +1,29 @@
+# SymbiYosys job for rtl/video/video_timing.sv.
+#   prove      - real 640x480 parameters. Proof by induction: it holds for all
+#                time without unrolling a 420,000-clock frame.
+#   bmc, cover - tiny frame (16 x 8 = 128 clocks) so `depth` spans more than a
+#                whole frame from reset. A failure here comes with a real trace.
+
+[tasks]
+prove
+bmc
+cover
+
+[options]
+prove: mode prove
+bmc:   mode bmc
+cover: mode cover
+prove: depth 5
+bmc:   depth 140
+cover: depth 140
+
+[engines]
+smtbmc yices
+
+[script]
+prove:  read_slang --top video_timing -D FORMAL video_timing.sv
+~prove: read_slang --top video_timing -D FORMAL -G H_ACTIVE=8 -G H_FP=2 -G H_SYNC=3 -G H_BP=3 -G V_ACTIVE=4 -G V_FP=1 -G V_SYNC=2 -G V_BP=1 video_timing.sv
+prep -top video_timing
+
+[files]
+rtl/video/video_timing.sv
