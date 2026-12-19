@@ -24,6 +24,56 @@ The interface was left open ("you decide a surface"). What was chosen:
 - **No polling.** A register write that arrives during a command waits for it. The PC sends
   commands back to back; a read of memory waits too, so "draw, then read back" just works.
 
+## The order it was built in
+
+The whole stage was one working session. This is the sequence, with what each step produced and
+what it ran into; the sections after it go into the parts worth more words.
+
+1. **A change of plan, mid-sentence.** The session started as "Phase 4, first triangles". Two
+   messages later it was "programmable rectangle rendering": clear to a colour, filled
+   rectangle, box, copy rectangle to rectangle, "you decide a surface". Nothing had been written
+   yet, so nothing was lost.
+2. **The interface, on paper.** Surfaces, three commands, ten registers at bus address `0x04..`,
+   signed coordinates, clipping to the destination, "writes wait while busy". Decided before any
+   code, because the model, the library and the hardware all have to agree on it.
+3. **The reference model** (`sim/models/blit_model.py`): registers in, memory accesses out, in a
+   defined order. Then its own tests (`test_blit_model.py`, no simulator involved), which state
+   each command pixel by pixel on a picture kept as a list of rows and compare.
+4. **The PC library** (`sw/host/gfx.py`), written against the model through a stand-in for the
+   serial link. So before any hardware existed, `g.fill(...)`, `g.copy(...)` already drew
+   pictures, and the register protocol had been used end to end.
+5. **Clipping, the first RTL** (`rtl/blit/blit_clip.sv`): one axis, used twice. Small enough to
+   prove completely, so it got a proof before it got a test bench. This is where the reserved
+   words and the three attempts at a free value happened (below).
+6. **Registers, engine, top** (`blit_regs.sv`, `blit_engine.sv`, `blitter.sv`). The engine is a
+   state machine of ten states: load, clip, per-row address, then either a run of writes (fill)
+   or a run of reads into the line buffer followed by a run of writes (copy). A box is the same
+   machine run four times with thin rectangles. A pipeline register on the way out gives the
+   memory side clean signals.
+7. **The test bench** (`test_blitter.py`): cocotb plays the register bus on one side and the
+   memory on the other, with adjustable stalls and read delays. Every test draws with the real
+   library on the model, replays the same register writes into the hardware, and compares the
+   two lists of memory accesses. First run: every test failed, all at the same place, all for
+   the one bug described below (`busy` after command 0). After that fix, and one in the bench
+   itself (it started a second clock and a second memory for every test), they passed.
+8. **Into the system** (`rtl/vgafpga_core.sv`): bus target `0x04`, fourth port on the memory
+   arbiter, and the PC's own memory accesses held back while a command runs. A whole-system test
+   draws through the simulated serial line, reads memory back and captures display lines.
+9. **Mutation tests.** 52 deliberate bugs, each in its own copy of the tree. One survived and
+   bought a new test.
+10. **Synthesis, and the timing work.** By far the longest step; its own section below.
+11. **The board.** `gfx.py check` (random commands on the FPGA and the model, memory compared)
+    passed on the first load. The demo keeps two pages, a background surface and a sprite sheet
+    in the SDRAM, redraws a page per frame with one full-screen copy and twelve keyed sprite
+    copies, and flips pages on the frame boundary: 600 frames in 10.1 s, none dropped. One thing
+    had to be added for the real link: the FPGA buffers 1024 incoming bytes, and commands that
+    wait for drawing would overflow it, so the library keeps a rough count of the drawing time
+    it has sent and asks for a reply (which waits for the drawing) before the buffer could fill.
+12. **Documents**: the design description, the diagrams, the plan (rectangles became Phase 4,
+    triangles Phase 5), and this entry.
+
+Step 10 alone took longer than steps 3 to 9 together.
+
 ## The model came first
 
 `sim/models/blit_model.py` is the specification, written before any RTL: a short Python file
