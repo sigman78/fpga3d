@@ -13,6 +13,8 @@ UA="Mozilla/5.0 (compatible; docs-fetch)"
 ULX3S="https://raw.githubusercontent.com/emard/ulx3s/master"
 LATTICE="https://www.latticesemi.com/view_document?document_id"
 
+# Not in the list because the vendor blocks scripted downloads; save by hand:
+#   docs/vendor/sdram-45S83200G-16160G.pdf   https://www.issi.com/WW/pdf/42-45S83200G-16160G.pdf
 # destination (relative to repo root) | url
 MANIFEST="
 boards/ulx3s/ulx3s_v20.lpf|$ULX3S/doc/constraints/ulx3s_v20.lpf

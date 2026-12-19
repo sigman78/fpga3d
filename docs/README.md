@@ -25,7 +25,8 @@
 | `vendor/ecp5-power-FPGA-TN-02210.pdf` | Power estimates |
 | `vendor/dvi-1.0-spec.pdf` | TMDS encoding algorithm and video timing (Phase 1) |
 | `vendor/sdram-micron-256mb-sdr-MT48LC16M16A2.pdf` | SDR SDRAM commands and timing (Phase 3) |
-| `vendor/sdram-issi-IS42S16160J.pdf` | ISSI 256 Mbit SDRAM, the successor revision of the IS42S16160G on this board: timing table used by `rtl/mem/sdram_ctrl.sv` |
+| `vendor/sdram-45S83200G-16160G.pdf` | ISSI IS42S16160G, the SDRAM on this board (Rev. F, Dec 2013). Not fetched by the script: ISSI blocks scripted downloads, so save it here by hand |
+| `vendor/sdram-issi-IS42S16160J.pdf` | Successor revision of the same part, fetched by the script; its -7 timing column is identical to the G's |
 | `vendor/flash-winbond-W25Q128JV.pdf` | Config flash |
 
 Not downloadable by script: the ISSI IS42S16160G datasheet (the SDRAM on most boards) from
