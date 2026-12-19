@@ -12,6 +12,7 @@ Host needs `curl`, `g++` and `make`. Everything else is downloaded into the repo
 make bootstrap   # pinned OSS CAD Suite + uv + Python env into .tools/ and .venv/ (~2.5 GB)
 make docs        # vendor PDFs into docs/vendor/
 make check       # lint, Verilator sim, cocotb tests, formal proofs
+make view        # live window with the simulated video output (needs libsdl2-dev)
 make bit         # build/top_ulx3s.bit
 make prog        # load it into the board (volatile); `make flash` writes the SPI flash
 ```

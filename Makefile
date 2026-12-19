@@ -21,11 +21,12 @@ RTL       := $(shell find rtl -name '*.sv' | sort)
 # ULX3S 85F: LFE5U-85F-6BG381C
 NEXTPNR_DEVICE := --85k --package CABGA381 --speed 6
 
-.PHONY: help bootstrap docs lint synth pnr bit prog flash sim test formal check clean
+.PHONY: help bootstrap docs lint synth pnr bit prog flash sim view test formal check clean
 
 help:
 	@echo "setup:   bootstrap  docs"
 	@echo "checks:  lint  sim  test  formal  check (= all four)"
+	@echo "view:    live window showing the simulated video output (needs libsdl2-dev)"
 	@echo "build:   synth  pnr  bit"
 	@echo "board:   prog (load into SRAM, lost at power-off)  flash (write SPI flash)"
 	@echo "other:   clean"
@@ -46,13 +47,30 @@ lint:
 	    echo "lint $$f $$d"; \
 	    verilator --lint-only -Wall $$d --top-module $$(basename $$f .sv) $(RTL); \
 	done; done
+	verilator --lint-only -Wall --top-module top_sim sim/verilator/top_sim.sv $(RTL)
+
+# The video simulator is built twice from the same sources: headless for
+# `make sim`, and with the SDL2 window for `make view`.
+SIM_VIDEO_SRC  := sim/verilator/top_sim.sv $(RTL) sim/verilator/main_sdl.cpp
+VERILATE_VIDEO := verilator --cc --exe --build -j 0 -Wall -O3 --top-module top_sim -o sim_video
 
 sim:
-	@mkdir -p $(BUILD)/sim/blinky
+	@mkdir -p $(BUILD)/sim/blinky $(BUILD)/sim/video
 	verilator --cc --exe --build -j 0 -Wall --trace-fst -GWIDTH=12 \
 	    --top-module blinky -Mdir $(BUILD)/sim/blinky -o tb_blinky \
 	    rtl/blinky.sv sim/verilator/tb_blinky.cpp
 	$(BUILD)/sim/blinky/tb_blinky
+	$(VERILATE_VIDEO) -Mdir $(BUILD)/sim/video -CFLAGS "-O2" $(SIM_VIDEO_SRC)
+	$(BUILD)/sim/video/sim_video --headless --frames 2 --dump $(BUILD)/sim/video/frame.ppm
+
+view:
+	@pkg-config --exists sdl2 || \
+	    { echo "SDL2 development files not found: sudo apt install libsdl2-dev"; exit 1; }
+	@mkdir -p $(BUILD)/sim/view
+	$(VERILATE_VIDEO) -Mdir $(BUILD)/sim/view \
+	    -CFLAGS "-O2 -DHAVE_SDL $$(pkg-config --cflags sdl2)" \
+	    -LDFLAGS "$$(pkg-config --libs sdl2)" $(SIM_VIDEO_SRC)
+	$(BUILD)/sim/view/sim_video
 
 test:
 	pytest
