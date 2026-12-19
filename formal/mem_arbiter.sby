@@ -5,7 +5,8 @@
 #           answer goes to the port whose read it answers; for all time
 #   bmc   - the same for the first 25 clocks, with a real trace on failure
 #   cover - port 0 served ahead of the last port, the last port served, answers
-#           to the first and last port, requests held back by a full queue
+#           to the first and last port, requests held back by a full queue,
+#           three requests passed on in three clocks
 
 [tasks]
 prove

@@ -21,7 +21,7 @@ The picture is either the built-in test pattern or the framebuffer: 320x240 pixe
 (RGB565) in the SDRAM, each shown as 2x2 pixels on the 640x480 display. The display side
 (`rtl/video/fb_display.sv`) says which framebuffer line it will need next, two display lines
 ahead; the system side (`rtl/video/fb_fetch.sv`) reads that line from the SDRAM into one half of
-a two-line buffer while the display shows the other half. 320 reads take about 2600 system
+a two-line buffer while the display shows the other half. 320 reads take about 350 system
 clocks of the 6400 there are in two display lines, so a line is never late unless the memory is
 kept from the display; if one ever is, `FB_STATUS` says so.
 
@@ -60,11 +60,19 @@ arbiter remembers which port each read came from, so every answer goes back to w
 While a self-test runs, the PC's accesses wait, so that nothing changes the memory between the
 test's two passes.
 
-The two `pipe_reg` stages and the register inside the arbiter add nothing to what the design
-does. They are there so that the logic between two flip-flops fits in a 10 ns clock: the first
-after the FIFO's block RAM, whose output arrives late; the second after the PC's memory
-requests, which come out of the bus address decode late; and the arbiter's, so that no user's
-"ready" depends on the controller's.
+The controller (`rtl/mem/sdram_ctrl.sv`) takes one request per word and leaves the row it used
+open. A request for the same row (512 words) goes straight onto the pins, so a run of nearby
+addresses moves a word per clock, reads and writes mixed; a request for another row costs
+8 clocks while one row is closed and the other opened. The arbiter suits this: a user that
+keeps asking keeps the controller until a lower port asks. The in-FPGA self-test now passes
+over all 32 MB in 0.36 s, 94 million words a second.
+
+The three `pipe_reg` stages add nothing to what the design does. They are there so that the
+logic between two flip-flops fits in a 10 ns clock: the first after the FIFO's block RAM, whose
+output arrives late; the second after the PC's memory requests, which come out of the bus
+address decode late; the third in front of the controller, whose "ready" depends on which row
+the request is for. Each has two words of storage, so it still passes a word per clock although
+neither side sees the other's signals within a clock.
 
 Register addresses are listed at the top of `rtl/host/sys_regs.sv`, `rtl/mem/mem_regs.sv`,
 `rtl/mem/mem_bist.sv` and `rtl/video/fb_regs.sv`, and the wire format of the host link in

@@ -1,7 +1,9 @@
 # SymbiYosys job for rtl/common/pipe_reg.sv, in both of its forms.
-#   prove - a word taken in is offered next, unchanged, and held until taken
-#   cover - words pass at the full rate when neither side pauses: one per
-#           clock, or one every two clocks with REGISTER_READY
+#   prove - what comes out is what went in, in order, nothing lost or twice
+#           (checked against a queue kept by the proof); a word offered stays
+#           until taken; with REGISTER_READY, in_ready comes from a flip-flop
+#   cover - words pass at one per clock when neither side pauses; with
+#           REGISTER_READY, the spare register is used and emptied again
 
 [tasks]
 prove     fwd

@@ -180,7 +180,7 @@ async def memory_in_blocks(dut):
 @cocotb.test()
 async def self_test_passes(dut):
     pc = await start(dut)
-    end, seed = 1500, 0xBEEF
+    end, seed = 12000, 0xBEEF   # about 0.25 ms: long enough to be seen running
     ctrl = await run_bist(pc, end, seed)
     assert ctrl == FINISHED
     assert await pc.read(BIST_ERRORS) == 0
@@ -200,7 +200,7 @@ async def self_test_passes(dut):
 @cocotb.test()
 async def self_test_finds_a_broken_data_line(dut):
     pc = await start(dut)
-    end, seed, line = 1200, 0xACE1, 5
+    end, seed, line = 12000, 0xACE1, 5
     dut.fault_stuck0.value = 1 << line
     ctrl = await run_bist(pc, end, seed)
     assert ctrl == FINISHED | FAILED
@@ -223,7 +223,7 @@ async def self_test_finds_a_broken_data_line(dut):
 @cocotb.test()
 async def pc_access_waits_for_self_test(dut):
     pc = await start(dut)
-    end = 12000  # about 2 ms: 12000 words written and read at 8 clocks each
+    end = 96000  # about 2 ms: 96000 words written and read at a little over a clock each
     await pc.write(BIST_END, end)
     await pc.write(BIST_CTRL, 1)
 
@@ -305,11 +305,12 @@ async def framebuffer_on_screen(dut):
     assert await mem_read(pc, 0x200000, 2) == [0x1357, 0x2468]
 
     # So does the self-test, for a whole frame: started right after a vsync,
-    # the same run as before (which writes the same values again) is still
-    # going when the last line is shown; its writing pass covers the upper
-    # part of the picture and its reading pass the lower part. Display and
-    # self-test each get their own answers: the picture is right and the
-    # self-test finds no error.
+    # a run with the same seed over 880,000 words (18 ms; it writes the same
+    # values over the picture again) is still going when the last line is
+    # shown; its writing pass covers the upper part of the picture and its
+    # reading pass the lower part. Display and self-test each get their own
+    # answers: the picture is right and the self-test finds no error.
+    await pc.write(BIST_END, 880_000)
     await RisingEdge(dut.video_vsync)
     await pc.write(BIST_CTRL, 1)
     got = await capture_lines(dut, lines, wait_for_vsync=False)

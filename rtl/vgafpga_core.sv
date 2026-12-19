@@ -146,12 +146,14 @@ module vgafpga_core #(
     //   0  the display, which must have each line in time
     //   1  the self-test
     //   2  the PC
-    // A pipeline register, registered in both directions, sits between the
-    // PC's requests and the arbiter: those come out of the bus address decode
-    // late in the clock, and inside the arbiter every user's "ready" depends
-    // on every user's "valid". The arbiter's own output is a register too.
-    // Neither costs speed: the controller takes 8 clocks per access, and the
-    // next request waits in a register meanwhile.
+    // Two pipeline registers, each registered in both directions, keep the
+    // logic between flip-flops short enough for a 10 ns clock. One sits
+    // between the PC's requests and the arbiter: those come out of the bus
+    // address decode late in the clock. The other sits between the arbiter
+    // and the controller, whose "ready" depends on whether the request is for
+    // the row it has open, and would otherwise reach back through the arbiter
+    // to every user within the clock. Both pass a word per clock, so the
+    // display and the self-test still get the controller's full speed.
     //
     // While a self-test runs, the PC's accesses are held back altogether, so
     // that it cannot change memory between the test's two passes. They are
@@ -173,6 +175,10 @@ module vgafpga_core #(
     logic [23:0] pc_req_addr;
     logic [15:0] pc_req_wdata;
     logic        mem_pipe_ready;
+
+    logic        sel_req_valid, sel_req_ready, sel_req_write;
+    logic [23:0] sel_req_addr;
+    logic [15:0] sel_req_wdata;
 
     logic        req_valid, req_ready, req_write, rsp_valid, init_done;
     logic [23:0] req_addr;
@@ -209,13 +215,24 @@ module vgafpga_core #(
         .req_wdata   ({pc_req_wdata, bist_req_wdata, 16'h0000}),
         .rsp_valid   (arb_rsp_valid),
         .rsp_rdata   (user_rdata),
-        .out_valid   (req_valid),
-        .out_ready   (req_ready),
-        .out_write   (req_write),
-        .out_addr    (req_addr),
-        .out_wdata   (req_wdata),
+        .out_valid   (sel_req_valid),
+        .out_ready   (sel_req_ready),
+        .out_write   (sel_req_write),
+        .out_addr    (sel_req_addr),
+        .out_wdata   (sel_req_wdata),
         .in_rsp_valid(rsp_valid),
         .in_rsp_rdata(rsp_rdata)
+    );
+
+    pipe_reg #(.WIDTH(1 + 24 + 16), .REGISTER_READY(1'b1)) u_req_pipe (
+        .clk      (clk),
+        .rst      (rst),
+        .in_data  ({sel_req_write, sel_req_addr, sel_req_wdata}),
+        .in_valid (sel_req_valid),
+        .in_ready (sel_req_ready),
+        .out_data ({req_write, req_addr, req_wdata}),
+        .out_valid(req_valid),
+        .out_ready(req_ready)
     );
 
     mem_regs u_mem_regs (

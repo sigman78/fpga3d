@@ -3,11 +3,17 @@
 #   fast - 100 MHz, CAS latency 3, read data sampled 6 clocks after READ: the
 #          datasheet times are several clocks each, several reads in flight
 #   slow -  25 MHz, CAS latency 2: nearly every wait is a single clock
+#   pads -  25 MHz, CAS latency 2, read data sampled 5 clocks after READ (pin
+#          registers at a slow clock): a row's first WRITE waits longer for
+#          the data pins to be free than for anything else
 # For each:
-#   prove - every datasheet rule, the refresh interval, and "the access on the
-#           pins is the request that was taken", for all time
+#   prove - every datasheet rule, the refresh interval, and "each request taken
+#           is exactly one READ or WRITE on the pins, at its address", for all time
 #   bmc   - the same from reset for a bounded number of clocks
-#   cover - a read answered, a write, a routine refresh, back-to-back accesses
+#   cover - a read answered, a write, a routine refresh; words without a gap
+#           between them (read-read, write-write, write-read) and a write as
+#           soon as possible after a read; row after row as closely as the
+#           rules allow; a refresh that closes a row in use
 
 [tasks]
 fast_prove fast prove
@@ -16,6 +22,9 @@ fast_cover fast cover
 slow_prove slow prove
 slow_bmc   slow bmc
 slow_cover slow cover
+pads_prove pads prove
+pads_bmc   pads bmc
+pads_cover pads cover
 
 [options]
 prove: mode prove
@@ -23,6 +32,7 @@ bmc:   mode bmc
 cover: mode cover
 fast_prove: depth 30
 slow_prove: depth 20
+pads_prove: depth 20
 bmc:   depth 100
 cover: depth 100
 
@@ -32,6 +42,7 @@ smtbmc yices
 [script]
 fast: read_slang --top sdram_ctrl -D FORMAL -G CLK_HZ=100000000 -G CAS_LATENCY=3 -G READ_DELAY=6 -G T_INIT_NS=100 -G T_REFI_NS=400 -G INIT_REFRESHES=2 sdram_ctrl.sv
 slow: read_slang --top sdram_ctrl -D FORMAL -G CLK_HZ=25000000 -G CAS_LATENCY=2 -G T_INIT_NS=200 -G T_REFI_NS=1000 -G INIT_REFRESHES=2 sdram_ctrl.sv
+pads: read_slang --top sdram_ctrl -D FORMAL -G CLK_HZ=25000000 -G CAS_LATENCY=2 -G READ_DELAY=5 -G T_INIT_NS=200 -G T_REFI_NS=1000 -G INIT_REFRESHES=2 sdram_ctrl.sv
 prep -top sdram_ctrl
 
 [files]

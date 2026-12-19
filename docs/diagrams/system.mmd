@@ -21,7 +21,7 @@ flowchart TB
             fbregs["fb_regs<br/>on/off, address<br/>of the picture"]
             fetch["fb_fetch<br/>reads one line<br/>of 320 pixels"]
             arb["mem_arbiter<br/>display first"]
-            ctrl["sdram_ctrl<br/>one word<br/>per request"]
+            ctrl["sdram_ctrl<br/>a word per clock<br/>within a row"]
             sync["sync_ff<br/>synchronisers"]
         end
 

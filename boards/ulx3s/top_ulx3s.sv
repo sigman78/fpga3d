@@ -3,7 +3,7 @@
 // Port names must match boards/ulx3s/ulx3s_v20.lpf.
 module top_ulx3s #(
     parameter int unsigned UART_BAUD        = 1_000_000,  // 100 clocks per bit
-    parameter int unsigned SDRAM_PHASE_DEG  = 198,        // delay of the SDRAM clock pin, see sdram_pads.sv
+    parameter int unsigned SDRAM_PHASE_DEG  = 234,        // delay of the SDRAM clock pin, see sdram_pads.sv
     parameter int unsigned SDRAM_READ_DELAY = 6           // see sdram_pads.sv
 ) (
     input  logic       clk_25mhz,

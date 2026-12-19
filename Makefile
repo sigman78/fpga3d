@@ -27,7 +27,7 @@ NEXTPNR_DEVICE := --85k --package CABGA381 --speed 6
 # Baud rate of the USB serial link. To try another: make -B bit UART_BAUD=115200
 UART_BAUD ?= 1000000
 # SDRAM pin timing, see boards/ulx3s/sdram_pads.sv and scripts/sdram_scan.py.
-SDRAM_PHASE_DEG  ?= 198
+SDRAM_PHASE_DEG  ?= 234
 SDRAM_READ_DELAY ?= 6
 
 # How many lint runs, test files and formal jobs to run side by side.

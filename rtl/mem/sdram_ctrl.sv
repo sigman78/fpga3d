@@ -1,20 +1,35 @@
 // SDRAM controller for a 16-bit single-data-rate SDRAM (256 Mbit, 4 banks x
-// 8192 rows x 512 columns), one word per request.
+// 8192 rows x 512 columns).
 //
 // What an SDRAM needs from its controller:
 //   - a start-up sequence after power-on (wait, precharge, refreshes, mode
 //     register) before it stores anything;
-//   - for every access: ACTIVATE a row, wait, READ or WRITE a column in that
-//     row, wait, PRECHARGE (close the row), wait;
+//   - for an access: ACTIVATE a row, wait, then READ or WRITE columns of that
+//     row, one per clock if wanted, and in the end PRECHARGE (close the row)
+//     and wait, before another row can be opened;
 //   - an AUTO REFRESH command about every 7.8 microseconds, for ever, or the
-//     stored charge leaks away;
+//     stored charge leaks away; all rows must be closed for it;
 //   - minimum times between all of these, given in the datasheet in
 //     nanoseconds. The parameters below take those figures and the clock
 //     frequency, and the controller works out the waits in clocks.
 //
-// User side: a request is taken when req_valid && req_ready. A write is
-// complete at that moment as far as the user is concerned. A read answers
-// later with rsp_valid for one clock; answers come in request order.
+// User side: one request per word; a request is taken when req_valid &&
+// req_ready. A write is complete at that moment as far as the user is
+// concerned. A read answers later with rsp_valid for one clock; answers come
+// in request order, and several reads can be on their way at once.
+//
+// Speed: the controller leaves a row open after an access. A request for the
+// same row (address bits 23:9 equal) is then taken at once and is on the pins
+// in the next clock, so a run of requests within a row moves one word per
+// clock, reads and writes mixed. A request for another row waits while the
+// open row is closed and the new one opened: 8 clocks at 100 MHz. An open row
+// is also closed when a refresh falls due. The user does nothing special for
+// any of this; sequential addresses are simply fast. (The chip is left in its
+// "burst length 1" mode: every word has its own READ or WRITE command.)
+//
+// Going from reading to writing costs a pause: the chip is still driving read
+// data onto the data pins for some clocks after a READ, and a WRITE must wait
+// until they are free. Going from writing to reading costs nothing.
 //
 // Pin side: every output is a register, so the board wrapper can connect them
 // straight to pads. A command the state machine decides on in one clock is on
@@ -34,7 +49,8 @@ module sdram_ctrl #(
     // IS42S16160-7 and Alliance AS4C16M16-7 / AS4C32M16-7 parts on ULX3S boards.
     parameter int unsigned T_INIT_NS      = 200_000,  // power-on to first command
     parameter int unsigned T_RC_NS        = 63,       // ACTIVATE or REFRESH to the next one
-    parameter int unsigned T_RAS_NS       = 49,       // ACTIVATE to PRECHARGE
+    parameter int unsigned T_RAS_NS       = 49,       // ACTIVATE to PRECHARGE, at least
+    parameter int unsigned T_RAS_MAX_NS   = 100_000,  // ACTIVATE to PRECHARGE, at most
     parameter int unsigned T_RCD_NS       = 21,       // ACTIVATE to READ or WRITE
     parameter int unsigned T_RP_NS        = 21,       // PRECHARGE to the next command
     parameter int unsigned T_WR_NS        = 14,       // written data to PRECHARGE (2 clocks at least)
@@ -82,16 +98,25 @@ module sdram_ctrl #(
     localparam int unsigned C_WR   = at_least(ns_to_clocks(T_WR_NS), 2);
     localparam int unsigned C_MRD  = at_least(ns_to_clocks(T_MRD_NS), 2);
 
-    // READ or WRITE to PRECHARGE: whatever is left of the ACTIVATE-to-PRECHARGE
-    // time, and for a write also the write recovery time.
-    localparam int unsigned C_RAS_LEFT = (C_RAS > C_RCD) ? C_RAS - C_RCD : 0;
-    localparam int unsigned C_RD_PRE   = at_least(C_RAS_LEFT, 1);
-    localparam int unsigned C_WR_PRE   = at_least(C_RAS_LEFT, C_WR);
+    // READ to the next WRITE. The chip drives the data pins for one clock per
+    // READ, and the controller samples them READ_DELAY clocks after the READ
+    // left its outputs. Two clocks more, and the chip has let go of the pins
+    // before a WRITE drives them, with a clock to spare, whether the chip is
+    // wired directly or through pin registers.
+    localparam int unsigned C_TURN = READ_DELAY + 2;
 
-    // Longest time from the ACTIVATE of one access until the next command may
-    // start. A refresh that falls due during an access waits this long at most,
-    // so the refresh timer is set that much short of the datasheet interval.
-    localparam int unsigned C_ACCESS     = at_least(C_RCD + C_WR_PRE + C_RP, C_RC);
+    // ACTIVATE to the first READ or WRITE of the row: tRCD, or longer if that
+    // access is a WRITE which must still wait for the READs of the row before.
+    // The last of those was at least one clock before the PRECHARGE, which was
+    // C_RP before this ACTIVATE.
+    localparam int unsigned C_FIRST = at_least(C_RCD, (C_TURN > C_RP + 1) ? C_TURN - C_RP - 1 : 0);
+
+    // Longest time from an ACTIVATE until a REFRESH can follow, if nothing but
+    // that row's first access is done: the access, then tRAS and the write
+    // recovery time, the PRECHARGE and tRP; and tRC in any case. A refresh
+    // that falls due waits this long at most, so the refresh timer is set
+    // that much short of the datasheet interval.
+    localparam int unsigned C_ACCESS     = at_least(at_least(C_FIRST + C_WR, C_RAS) + C_RP, C_RC);
     localparam int unsigned C_REFI       = int'(longint'(T_REFI_NS) * longint'(CLK_HZ) / 64'sd1_000_000_000);
     localparam int unsigned C_REF_PERIOD = C_REFI - C_ACCESS;
 
@@ -106,6 +131,10 @@ module sdram_ctrl #(
     end
     if (C_REFI < C_ACCESS + 2) begin : g_check_refresh
         $error("sdram_ctrl: clock too slow to keep up the refresh interval");
+    end
+    // A row stays open from one refresh to the next at most.
+    if (T_REFI_NS > T_RAS_MAX_NS) begin : g_check_ras_max
+        $error("sdram_ctrl: refresh interval longer than a row may stay open");
     end
 
     // ---- commands: {CS#, RAS#, CAS#, WE#} --------------------------------------
@@ -128,12 +157,11 @@ module sdram_ctrl #(
     assign {sdram_csn, sdram_rasn, sdram_casn, sdram_wen} = cmd;
 
     // ---- state ---------------------------------------------------------------
-    typedef enum logic [2:0] {
+    typedef enum logic [1:0] {
         S_INIT,      // power-on wait, then PRECHARGE all
         S_INIT_REF,  // start-up refreshes, then the mode register
-        S_IDLE,      // all rows closed: refresh, or start an access
-        S_RW,        // row open, waiting to issue READ or WRITE
-        S_PRE        // waiting to issue PRECHARGE
+        S_IDLE,      // all rows closed: refresh, or open a row for a request
+        S_OPEN       // a row is open: READ and WRITE in it, then PRECHARGE
     } state_t;
 
     localparam int unsigned WW = $clog2(C_INIT + 1);
@@ -141,15 +169,23 @@ module sdram_ctrl #(
     localparam int unsigned GW = $clog2(at_least(C_RP, C_MRD) + 1);
     localparam int unsigned FW = $clog2(C_REF_PERIOD + 1);
     localparam int unsigned IW = $clog2(INIT_REFRESHES + 1);
+    localparam int unsigned AW = $clog2(C_RAS + 1);
+    localparam int unsigned DW = $clog2(C_WR + 1);
+    localparam int unsigned TW = $clog2(C_TURN + 1);
 
     state_t        state;
-    logic [WW-1:0] wait_cnt;   // clocks until this state issues its command
+    logic [WW-1:0] wait_cnt;   // clocks until the power-on wait, or tRCD, is over
     logic [RW-1:0] rc_cnt;     // clocks until another ACTIVATE or REFRESH is allowed
     logic [GW-1:0] gap_cnt;    // clocks until the PRECHARGE or mode register has settled
+    logic [AW-1:0] ras_cnt;    // clocks until the open row may be closed (tRAS)
+    logic [DW-1:0] wr_cnt;     // clocks until the last WRITE allows a PRECHARGE
+    logic [TW-1:0] turn_cnt;   // clocks until the last READ allows a WRITE
     logic [FW-1:0] ref_cnt;    // clocks since the last REFRESH, stops at C_REF_PERIOD
     logic [IW-1:0] init_refs;  // start-up refreshes still to do
 
-    logic          is_write;   // the access in progress
+    logic [14:0]   open_row;   // {bank, row} of the open row
+    logic          pend;       // the request the row was opened for has yet to be done
+    logic          is_write;   // that request
     logic [8:0]    col;
     logic [15:0]   wdata;
 
@@ -158,8 +194,30 @@ module sdram_ctrl #(
 
     wire refresh_due = (ref_cnt == FW'(C_REF_PERIOD));
     wire may_start   = (rc_cnt == '0) && (gap_cnt == '0);
+    wire turn_ok     = (turn_cnt == '0);
 
-    assign req_ready = (state == S_IDLE) && may_start && !refresh_due;
+    // A request for the open row is taken at once, unless the row's first
+    // access is still waiting, a refresh is due, or it is a write and read
+    // data is still on its way.
+    wire hit      = (req_addr[23:9] == open_row);
+    wire take_hit = (state == S_OPEN) && !pend && hit && !refresh_due && (!req_write || turn_ok);
+
+    assign req_ready = ((state == S_IDLE) && may_start && !refresh_due) || take_hit;
+
+    // The READ or WRITE to issue in this clock, if any: the access the row was
+    // opened for, once tRCD is over, or a request just taken.
+    wire        go_pend  = pend && (wait_cnt == '0) && (!is_write || turn_ok);
+    wire        go       = (state == S_OPEN) && (go_pend || (req_valid && take_hit));
+    wire        go_write = pend ? is_write : req_write;
+    wire [8:0]  go_col   = pend ? col      : req_addr[8:0];
+    wire [15:0] go_wdata = pend ? wdata    : req_wdata;
+
+    // The open row is in the way: a refresh is due, or a request is waiting
+    // for another row. It can be closed once tRAS and the write recovery time
+    // are over. (After a READ, one clock is enough, and that much has always
+    // passed: a READ decided in the last clock is on the pins in this one.)
+    wire close    = !pend && (refresh_due || (req_valid && !hit));
+    wire close_ok = (ras_cnt == '0) && (wr_cnt == '0);
 
     always_ff @(posedge clk) begin
         // Unless a state says otherwise below: no command, data pins released,
@@ -170,6 +228,9 @@ module sdram_ctrl #(
         if (wait_cnt != '0) wait_cnt <= wait_cnt - 1'b1;
         if (rc_cnt   != '0) rc_cnt   <= rc_cnt - 1'b1;
         if (gap_cnt  != '0) gap_cnt  <= gap_cnt - 1'b1;
+        if (ras_cnt  != '0) ras_cnt  <= ras_cnt - 1'b1;
+        if (wr_cnt   != '0) wr_cnt   <= wr_cnt - 1'b1;
+        if (turn_cnt != '0) turn_cnt <= turn_cnt - 1'b1;
         if (!refresh_due)   ref_cnt  <= ref_cnt + 1'b1;
 
         rd_pipe <= {rd_pipe[READ_DELAY-2:0], 1'b0};
@@ -183,9 +244,13 @@ module sdram_ctrl #(
             wait_cnt  <= WW'(C_INIT - 1);
             rc_cnt    <= '0;
             gap_cnt   <= '0;
+            ras_cnt   <= '0;
+            wr_cnt    <= '0;
+            turn_cnt  <= '0;
             ref_cnt   <= '0;
             init_refs <= IW'(INIT_REFRESHES);
             init_done <= 1'b0;
+            pend      <= 1'b0;
             rd_pipe   <= '0;
             rsp_valid <= 1'b0;  // a read cut off by reset is not answered
             sdram_dqm <= 2'b11;
@@ -224,26 +289,28 @@ module sdram_ctrl #(
                         cmd      <= CMD_ACT;
                         sdram_ba <= req_addr[23:22];
                         sdram_a  <= req_addr[21:9];
+                        open_row <= req_addr[23:9];
+                        pend     <= 1'b1;
                         is_write <= req_write;
                         col      <= req_addr[8:0];
                         wdata    <= req_wdata;
                         rc_cnt   <= RW'(C_RC - 1);
+                        ras_cnt  <= AW'(C_RAS - 1);
                         wait_cnt <= WW'(C_RCD - 1);
-                        state    <= S_RW;
+                        state    <= S_OPEN;
                     end
                 end
 
-                S_RW: if (wait_cnt == '0) begin
-                    cmd          <= is_write ? CMD_WRITE : CMD_READ;
-                    sdram_a      <= {4'b0000, col};  // A10 low: no automatic precharge
-                    sdram_dq_out <= wdata;
-                    sdram_dq_oe  <= is_write;
-                    rd_pipe[0]   <= !is_write;
-                    wait_cnt     <= is_write ? WW'(C_WR_PRE - 1) : WW'(C_RD_PRE - 1);
-                    state        <= S_PRE;
-                end
-
-                S_PRE: if (wait_cnt == '0) begin
+                S_OPEN: if (go) begin
+                    cmd          <= go_write ? CMD_WRITE : CMD_READ;
+                    sdram_a      <= {4'b0000, go_col};  // A10 low: no automatic precharge
+                    sdram_dq_out <= go_wdata;
+                    sdram_dq_oe  <= go_write;
+                    rd_pipe[0]   <= !go_write;
+                    pend         <= 1'b0;
+                    if (go_write) wr_cnt   <= DW'(C_WR - 1);
+                    else          turn_cnt <= TW'(C_TURN - 1);
+                end else if (close && close_ok) begin
                     cmd         <= CMD_PRE;
                     sdram_a[10] <= 1'b1;  // all banks
                     gap_cnt     <= GW'(C_RP - 1);
@@ -266,6 +333,9 @@ module sdram_ctrl #(
     /* verilator lint_on PROCASSINIT */
     always_ff @(posedge clk) f_past_valid <= 1'b1;
 
+    // Shortest time from one ACTIVATE to the next: a READ, then another row.
+    localparam int unsigned C_CYCLE = at_least(at_least(C_RCD + 1, C_RAS) + C_RP, C_RC);
+
     localparam int unsigned F_SAT = at_least(C_REFI, C_INIT) + 1;  // "long ago"
     localparam int unsigned FCW   = $clog2(F_SAT + 1);
     typedef logic [FCW-1:0] f_cnt_t;
@@ -276,10 +346,11 @@ module sdram_ctrl #(
 
     // Clocks since: reset ended, and each command was last on the pins
     // (1 = in the previous clock). All stop counting at F_SAT.
-    f_cnt_t f_age, f_act, f_pre, f_ref, f_lmr, f_wr;
+    f_cnt_t f_age, f_act, f_pre, f_ref, f_lmr, f_wr, f_rd;
 
     logic        f_open;        // a row is open
-    logic        f_rw_done;     // the open row has had its READ or WRITE
+    logic [14:0] f_row;         // which: {bank, row} of the last ACTIVATE
+    logic        f_pend;        // the open row has not had its first READ or WRITE yet
     logic        f_pre_seen;    // start-up PRECHARGE has happened
     logic        f_ref_seen;    // at least one REFRESH has happened
     logic [1:0]  f_init_refs;   // REFRESH commands so far, counting up to 2
@@ -291,6 +362,9 @@ module sdram_ctrl #(
     wire [23:0] f_req_addr  = f_req[39:16];
     wire [15:0] f_req_wdata = f_req[15:0];
 
+    wire f_taken = req_valid && req_ready && !rst;
+    wire f_rw    = (cmd == CMD_READ) || (cmd == CMD_WRITE);
+
     always_ff @(posedge clk) begin
         f_age <= f_next(f_age);
         f_act <= f_next(f_act);
@@ -298,18 +372,23 @@ module sdram_ctrl #(
         f_ref <= f_next(f_ref);
         f_lmr <= f_next(f_lmr);
         f_wr  <= f_next(f_wr);
+        f_rd  <= f_next(f_rd);
         f_rd_hist <= {f_rd_hist[READ_DELAY-2:0], cmd == CMD_READ};
 
         unique case (cmd)
             CMD_ACT: begin
-                f_act     <= f_cnt_t'(1);
-                f_open    <= 1'b1;
-                f_rw_done <= 1'b0;
+                f_act  <= f_cnt_t'(1);
+                f_open <= 1'b1;
+                f_row  <= {sdram_ba, sdram_a};
+                f_pend <= 1'b1;
             end
-            CMD_READ: f_rw_done <= 1'b1;
+            CMD_READ: begin
+                f_rd   <= f_cnt_t'(1);
+                f_pend <= 1'b0;
+            end
             CMD_WRITE: begin
-                f_wr      <= f_cnt_t'(1);
-                f_rw_done <= 1'b1;
+                f_wr   <= f_cnt_t'(1);
+                f_pend <= 1'b0;
             end
             CMD_PRE: begin
                 f_pre      <= f_cnt_t'(1);
@@ -328,7 +407,7 @@ module sdram_ctrl #(
             default: ;
         endcase
 
-        if (req_valid && req_ready) f_req <= {req_write, req_addr, req_wdata};
+        if (f_taken) f_req <= {req_write, req_addr, req_wdata};
 
         // Reset stands for a power cycle of the chip: the record starts afresh.
         if (rst) begin
@@ -338,8 +417,9 @@ module sdram_ctrl #(
             f_ref       <= f_cnt_t'(F_SAT);
             f_lmr       <= f_cnt_t'(F_SAT);
             f_wr        <= f_cnt_t'(F_SAT);
+            f_rd        <= f_cnt_t'(F_SAT);
             f_open      <= 1'b0;
-            f_rw_done   <= 1'b0;
+            f_pend      <= 1'b0;
             f_pre_seen  <= 1'b0;
             f_ref_seen  <= 1'b0;
             f_init_refs <= 2'd0;
@@ -369,14 +449,16 @@ module sdram_ctrl #(
                     assert (f_ref >= f_cnt_t'(C_RC));
                 end
                 CMD_READ, CMD_WRITE: begin
-                    assert (f_open && !f_rw_done);
+                    assert (f_open);
                     assert (f_act >= f_cnt_t'(C_RCD));
+                    assert (sdram_ba == f_row[14:13]);  // the bank whose row is open
                     assert (!sdram_a[10]);
+                    // The data pins are free of read data before a WRITE drives them.
+                    if (cmd == CMD_WRITE) assert (f_rd >= f_cnt_t'(C_TURN));
                 end
                 CMD_PRE: begin
                     assert (sdram_a[10]);
                     if (f_open) begin
-                        assert (f_rw_done);
                         assert (f_act >= f_cnt_t'(C_RAS));
                         assert (f_wr >= f_cnt_t'(C_WR));
                     end
@@ -400,38 +482,62 @@ module sdram_ctrl #(
             assert (sdram_dq_oe == (cmd == CMD_WRITE));
 
             // Refresh: once started up, never more than the datasheet interval
-            // since the last one. A row is never left open for long either.
+            // since the last one. A row is opened after a refresh and closed
+            // before the next, so it is never open for longer than that either.
             if (f_mode_set) assert (f_ref <= f_cnt_t'(C_REFI));
-            if (f_open) assert (f_act <= f_cnt_t'(C_RCD + C_WR_PRE));
+            if (f_open) assert (f_act < f_ref);
 
-            // ---- the request that was taken is the access that happens ---------
-            if (cmd == CMD_ACT) assert ({sdram_ba, sdram_a} == f_req_addr[23:9]);
-            if (cmd == CMD_READ || cmd == CMD_WRITE) begin
-                assert ((cmd == CMD_WRITE) == f_req_write);
-                assert (sdram_ba == f_req_addr[23:22]);
-                assert (sdram_a[8:0] == f_req_addr[8:0]);
+            // ---- each request taken is one access, and nothing else is ----------
+            // In the clock after a request is taken it is on the pins: as its
+            // READ or WRITE if its row is open, as the ACTIVATE of its row if not.
+            if ($past(f_taken)) begin
+                assert (cmd == CMD_ACT || f_rw);
+                if (cmd == CMD_ACT) begin
+                    assert ({sdram_ba, sdram_a} == $past(req_addr[23:9]));
+                end else begin
+                    assert ((cmd == CMD_WRITE) == $past(req_write));
+                    assert (f_row == $past(req_addr[23:9]));
+                    assert (sdram_a[8:0] == $past(req_addr[8:0]));
+                    if (cmd == CMD_WRITE) assert (sdram_dq_out == $past(req_wdata));
+                end
             end
-            if (cmd == CMD_WRITE) assert (sdram_dq_out == f_req_wdata);
+            if (cmd == CMD_ACT) assert ($past(f_taken));
 
-            // Every request taken starts exactly one access, and nothing else does.
-            assert ((cmd == CMD_ACT) == $past(req_valid && req_ready && !rst));
+            // The request a row was opened for gets its READ or WRITE as soon
+            // as the rules allow, and no other request is taken before that.
+            if (f_pend) begin
+                assert (f_open);
+                assert (!$past(f_taken));
+                assert (f_act <= f_cnt_t'(C_FIRST));
+                assert (cmd != CMD_PRE);
+            end
+            if (f_rw && f_pend) begin
+                assert ((cmd == CMD_WRITE) == f_req_write);
+                assert (f_row == f_req_addr[23:9]);
+                assert (sdram_a[8:0] == f_req_addr[8:0]);
+                if (cmd == CMD_WRITE) assert (sdram_dq_out == f_req_wdata);
+            end
+            // Every READ or WRITE is one of these two kinds.
+            if (f_rw) assert (f_pend || $past(f_taken));
 
             // A read is answered READ_DELAY clocks after READ was on the pins,
             // with what the data pins carried in the clock before the answer.
             assert (rsp_valid == f_rd_hist[READ_DELAY-1]);
             if (rsp_valid) assert (rsp_rdata == $past(sdram_dq_in));
 
-            // ---- invariants: tie the controller's own timers to the record ------
-            assert (state <= S_PRE);
-            assert (rc_cnt  <= RW'(C_RC - 1));
-            assert (gap_cnt <= GW'(at_least(C_RP, C_MRD) - 1));
-            assert (ref_cnt <= FW'(C_REF_PERIOD));
+            // ---- invariants: tie the controller's own state to the record -------
+            assert (rc_cnt   <= RW'(C_RC - 1));
+            assert (gap_cnt  <= GW'(at_least(C_RP, C_MRD) - 1));
+            assert (ras_cnt  <= AW'(C_RAS - 1));
+            assert (wr_cnt   <= DW'(C_WR - 1));
+            assert (turn_cnt <= TW'(C_TURN - 1));
+            assert (ref_cnt  <= FW'(C_REF_PERIOD));
             assert (init_refs <= IW'(INIT_REFRESHES));
             if (state == S_INIT) assert (wait_cnt <= WW'(C_INIT - 1));
-            if (state == S_RW)   assert (wait_cnt <= WW'(C_RCD - 1));
-            if (state == S_PRE)  assert (wait_cnt <= WW'(C_WR_PRE - 1));
+            if (pend) assert (state == S_OPEN && wait_cnt <= WW'(C_RCD - 1));
             assert (f_age <= f_cnt_t'(F_SAT) && f_act <= f_cnt_t'(F_SAT) && f_pre <= f_cnt_t'(F_SAT));
             assert (f_ref <= f_cnt_t'(F_SAT) && f_lmr <= f_cnt_t'(F_SAT) && f_wr <= f_cnt_t'(F_SAT));
+            assert (f_rd <= f_cnt_t'(F_SAT));
             if (f_mode_set) assert (f_ref_seen);
 
             // Where the state machine is in the start-up sequence matches what
@@ -446,22 +552,37 @@ module sdram_ctrl #(
             if (state == S_INIT_REF)
                 assert (int'(f_init_refs) + int'(cmd == CMD_REF) >=
                         ((INIT_REFRESHES - int'(init_refs) < 2) ? INIT_REFRESHES - int'(init_refs) : 2));
-            if (state == S_IDLE || state == S_RW || state == S_PRE) begin
+            if (state == S_IDLE || state == S_OPEN) begin
                 assert (f_init_refs == 2'd2);
                 assert (f_mode_set || cmd == CMD_LMR);
             end
 
-            // "A row is open" means the same to the state machine and the record.
-            assert ((state == S_RW || state == S_PRE) == (f_open ? (cmd != CMD_PRE) : (cmd == CMD_ACT)));
+            // "A row is open", which row, and "its first access is still to
+            // come" mean the same to the state machine and the record.
+            assert ((state == S_OPEN) == (f_open ? (cmd != CMD_PRE) : (cmd == CMD_ACT)));
+            if (state == S_OPEN) begin
+                assert (sdram_ba == open_row[14:13]);
+                assert (open_row == ((cmd == CMD_ACT) ? {sdram_ba, sdram_a} : f_row));
+            end
+            assert (pend == (f_pend ? !f_rw : (cmd == CMD_ACT)));
+            if (pend && cmd != CMD_ACT) assert ({is_write, open_row, col, wdata} == f_req);
             if (f_ref_seen && cmd != CMD_REF && !refresh_due) assert (f_ref == f_cnt_t'(ref_cnt));
         end
 
-        // A read is answered; a write and a routine refresh happen; two
-        // accesses follow each other as closely as the rules allow.
+        // A read is answered; a write and a routine refresh happen.
         cover (f_past_valid && rsp_valid);
         cover (f_past_valid && cmd == CMD_WRITE);
         cover (f_past_valid && f_mode_set && cmd == CMD_REF);
-        cover (f_past_valid && f_mode_set && cmd == CMD_ACT && f_act == f_cnt_t'(C_ACCESS));
+        // Words follow each other without a gap: two READs, two WRITEs, a READ
+        // after a WRITE; and a WRITE after a READ as soon as the pins are free.
+        cover (f_past_valid && cmd == CMD_READ && f_rd == f_cnt_t'(1));
+        cover (f_past_valid && cmd == CMD_WRITE && f_wr == f_cnt_t'(1));
+        cover (f_past_valid && cmd == CMD_READ && f_wr == f_cnt_t'(1));
+        cover (f_past_valid && cmd == CMD_WRITE && f_rd == f_cnt_t'(C_TURN));
+        // One row after another as closely as the rules allow, and a refresh
+        // that closes a row which was in use.
+        cover (f_past_valid && cmd == CMD_ACT && f_act == f_cnt_t'(C_CYCLE));
+        cover (f_past_valid && f_mode_set && cmd == CMD_REF && f_act < f_ref && f_rd < f_act);
     end
 `endif
 endmodule

@@ -128,7 +128,11 @@ Phase 3:
    shares the controller between display, self-test and PC. Single-word reads turned out to be
    enough: a line takes 2600 of the 6400 clocks available. On the board a picture loads in 1.5 s,
    and a full self-test or PC traffic while it is shown makes no line late.
-5. Next: several words per access (bursts) in the SDRAM controller. Not needed for 320x240, but
-   needed for 640x480 and for the rasteriser's fill rate. Then repeat the phase scan: with
-   single-word reads the old value lingers on the data pins, which hides the late edge of the
-   read window.
+5. Done: the SDRAM controller keeps a row open and issues one READ or WRITE per clock while
+   requests stay in that row (512 words), instead of one access per 8 clocks; the chip stays in
+   burst-length-1 mode, so runs can be any length and mix reads and writes. Proven as before,
+   plus "the data pins are free before a write". `pipe_reg` with `REGISTER_READY` became a
+   two-word buffer that passes a word per clock; the arbiter passes a request per clock. On the
+   board the self-test covers 32 MB in 0.36 s (was 2.7 s). The phase scan repeated with a read
+   in every clock shows the real window, 126 to 342 degrees at a read delay of 6 (the earlier
+   54 to 342 was an effect of single reads); the default moved from 198 to 234 degrees.

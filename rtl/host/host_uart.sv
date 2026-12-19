@@ -11,7 +11,9 @@
 //
 // The FIFO's storage is a block RAM, whose output arrives late in the clock.
 // The pipeline register after it lets the bridge decode each byte from a
-// flip-flop instead, which is what makes this path fit in 10 ns.
+// flip-flop instead, which is what makes this path fit in 10 ns. It is
+// registered in the other direction too, so that the bridge's "ready" does
+// not reach back into the FIFO's read address within the clock.
 module host_uart #(
     parameter int unsigned CLK_HZ         = 25_000_000,
     parameter int unsigned BAUD           = 1_000_000,
@@ -52,7 +54,7 @@ module host_uart #(
         .out_ready(fifo_pop)
     );
 
-    pipe_reg #(.WIDTH(8)) u_pipe (
+    pipe_reg #(.WIDTH(8), .REGISTER_READY(1'b1)) u_pipe (
         .clk      (clk),
         .rst      (rst),
         .in_data  (fifo_data),

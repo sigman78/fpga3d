@@ -10,28 +10,31 @@
 // tool freedom to bring the signals across the chip.
 //
 // Timing, with T = 0 the clock edge at which the I/O registers put a command
-// on the pins, and d the delay through an output buffer (a few ns):
-//   - The chip's clock is clk_sdram, later than ours by SDRAM_PHASE_DEG, about
-//     half a period, so it rises near T = 5 ns + d. Command and data pins
-//     changed at T = 0 + d: about 5 ns of setup against the 1.5 ns the chip
-//     needs, and they stay for 5 ns after, against 0.8 ns of hold.
+// on the pins, and d the delay through an I/O buffer (about 2 ns):
+//   - The chip's clock is clk_sdram, later than ours by SDRAM_PHASE_DEG: at
+//     234 degrees it rises near T = 6.5 ns + d. Command and data pins changed
+//     at T = 0 + d: about 6.5 ns of setup against the 1.5 ns the chip needs,
+//     and they stay for 3.5 ns after, against 0.8 ns of hold.
 //   - With CAS latency 2 the chip puts read data out 5.4 ns after its clock
-//     edge at T = 15 ns + d and holds it until 2.7 ns after the edge at
-//     T = 25 ns + d. Seen at our input register, after the input buffer as
-//     well, that is roughly T = 23 .. 31 ns: the edge at T = 30 ns is the one
+//     edge at T = 16.5 ns + d and holds it until 2.7 ns after the edge at
+//     T = 26.5 ns + d. Seen at our input register, after the input buffer as
+//     well, that is roughly T = 26 .. 33 ns: the edge at T = 30 ns is the one
 //     that falls inside, three clocks after the command went out.
 //   So from a READ on the controller's outputs to valid data on dq_in:
 //   2 (output registers) + 3 + 1 (input register) = 6 clocks at 100 MHz.
 //
 // Measured on the board with scripts/sdram_scan.py (IS42S16160G, 100 MHz, the
-// self-test over all 32 MB): with a read delay of 6 the memory is error-free
-// for clock phases from 54 to 342 degrees and fails below 36 and at 351, which
-// matches the setup and hold figures above. The default phase, 198 degrees, is
-// the middle of that range. A read delay of 5 works at 45 degrees only.
-// A read delay of 7 also passes, but only because nothing else drives the data
-// pins after a single-word read, so the old value lingers on them; do not rely
-// on it. For the same reason this scan cannot see the late edge of the read
-// window: repeat it once reads follow each other without a gap.
+// self-test over all 32 MB, which reads a word in every clock): with a read
+// delay of 6 the memory is error-free for clock phases from 126 to 342
+// degrees and fails at 108 and below and at 0 (360). The default phase, 234
+// degrees, is the middle of that range, with 3 ns to spare on either side. A
+// read delay of 5 works from 36 to 90 degrees only; a read delay of 7 never.
+//
+// An earlier scan, made when the controller read one word at a time, showed a
+// much wider range (from 54 degrees, and any phase at a read delay of 7).
+// That was misleading: after a single read nothing drives the data pins, so
+// the value lingers on them and can be sampled far too late. Measure with
+// reads that follow each other without a gap.
 module sdram_pads (
     input  logic        clk,          // system clock
     input  logic        clk_sdram,    // delayed copy, for the chip's clock pin only

@@ -2,24 +2,30 @@
 //
 // Each user has the controller's own request/response interface. The arbiter
 // keeps one request in a register on its way to the controller. Whenever that
-// register is free it takes the request of the lowest-numbered port that is
-// asking, so port 0 is for whoever has a deadline (the display). A request
-// already in the register is not swapped for a more urgent one: the urgent
-// user waits for at most one access.
+// register is free, or is being emptied in this very clock, it takes the
+// request of the lowest-numbered port that is asking, so port 0 is for whoever
+// has a deadline (the display). A request already in the register is not
+// swapped for a more urgent one: the urgent user waits for at most one access.
 //
-// Because of the register, nothing passes through this module within a clock:
-// what the controller sees comes from flip-flops, and the users' "ready" does
-// not depend on the controller's. The price is one request every two clocks at
-// most, which the controller (several clocks per access) never notices.
+// So requests can pass at one per clock, which the controller can keep up
+// with inside a row. A user that keeps asking keeps the controller until a
+// lower-numbered port asks: the display reads a whole line without the
+// others getting a word in, which also keeps its row of the memory open.
+//
+// What the controller sees comes from flip-flops. The users' "ready" does
+// depend on the controller's (through "is being emptied"), so the controller's
+// should come from a flip-flop: rtl/vgafpga_core.sv puts a pipe_reg with
+// REGISTER_READY between the two.
 //
 // Only reads are answered, and answers come back in the order the reads went
 // out. So the arbiter keeps a short queue of port numbers, one per read on its
 // way, and uses the oldest to tell whose answer has arrived. While the queue
-// is full, no request is taken.
+// is full, no request is taken; TAG_DEPTH must be at least the number of reads
+// the controller can have on their way, or it slows reading down.
 module mem_arbiter #(
     parameter int unsigned PORTS     = 3,
     parameter int unsigned AW        = 24,
-    parameter int unsigned TAG_DEPTH = 4    // reads on their way at once; a power of two
+    parameter int unsigned TAG_DEPTH = 16    // reads on their way at once; a power of two
 ) (
     input  logic                     clk,
     input  logic                     rst,        // synchronous, active high
@@ -66,8 +72,9 @@ module mem_arbiter #(
         end
     end
 
-    // A request is taken when the output register is free and the queue has room.
-    wire take = (req_valid != '0) && !out_valid && !tag_full;
+    // A request is taken when the output register is free, or will be at the
+    // end of this clock, and the queue has room.
+    wire take = (req_valid != '0) && (!out_valid || out_ready) && !tag_full;
 
     always_comb begin
         req_ready = '0;
@@ -165,11 +172,11 @@ module mem_arbiter #(
                 end
             end
 
-            // Nobody waits for no reason: with the register free and room in
-            // the queue, a request is taken.
-            if (req_valid != '0 && !out_valid && !tag_full) assert (req_ready != '0);
-            // And none is taken while the register is occupied: nothing is overwritten.
-            if (out_valid) assert (req_ready == '0);
+            // Nobody waits for no reason: with the register free or being
+            // emptied, and room in the queue, a request is taken.
+            if (req_valid != '0 && (!out_valid || out_ready) && !tag_full) assert (req_ready != '0);
+            // And none is taken while the register stays occupied: nothing is overwritten.
+            if (out_valid && !out_ready) assert (req_ready == '0);
 
             // An answer goes to exactly one port: the one whose read it answers.
             // (Shown for the watched slot, which stands for any slot.)
@@ -200,7 +207,7 @@ module mem_arbiter #(
                 assert (out_valid);
                 assert ({out_write, out_addr, out_wdata} == $past({out_write, out_addr, out_wdata}));
             end
-            if ($past(out_valid) && $past(out_ready)) assert (!out_valid);
+            if ($past(out_valid) && $past(out_ready)) assert (out_valid == ($past(req_ready) != '0));
         end
 
         // Port 0 is served while the last port also asks, and the last port
@@ -210,6 +217,9 @@ module mem_arbiter #(
         cover (f_past_valid && !rst && rsp_valid[0]);
         cover (f_past_valid && !rst && rsp_valid[PORTS-1]);
         cover (f_past_valid && !rst && tag_full && req_valid[0]);
+        // Three requests in three clocks.
+        cover (f_past_valid && !rst && out_valid && out_ready
+               && $past(out_valid && out_ready) && $past(out_valid && out_ready, 2));
     end
 `endif
 endmodule

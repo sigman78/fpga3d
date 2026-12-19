@@ -15,7 +15,7 @@
 // CPHASE counts whole VCO periods and FPHASE the eighths. Every output starts
 // from CPHASE 2 (ecppll's convention for an undelayed output of this divider).
 module pll_sys #(
-    parameter int unsigned SDRAM_PHASE_DEG = 198  // multiples of 9 degrees (0.25 ns)
+    parameter int unsigned SDRAM_PHASE_DEG = 234  // multiples of 9 degrees (0.25 ns)
 ) (
     input  logic clk_25mhz,
     output logic clk_sys,
