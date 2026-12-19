@@ -1,8 +1,8 @@
 # Plan
 
 A Voodoo-class 3D rasteriser for the ULX3S (ECP5-85F), built step by step as a way to learn
-SystemVerilog, simulation and formal verification. `handoff.md` is the original vision; this file
-is the working plan and replaces it where the two differ. Progress is logged in `worklog.md`.
+SystemVerilog, simulation and formal verification. This file is the working plan; it grew out of
+an earlier outline and replaces it. Progress is logged in `worklog.md`.
 
 ## Scope
 
@@ -42,9 +42,9 @@ Each phase ends with something visible on the board and a set of tests that stay
 | 5 | Voodoo-era features | Gouraud, perspective-correct textures, bilinear filter, alpha blend, fog, dithering |
 | 6 | Scale-up | 640×480 native, textures in SDRAM with a block-RAM cache, faster host link, more pixels per clock |
 
-### Changes from `handoff.md`
+### Changes from the original outline
 
-1. **Host link moved ahead of SDRAM** (handoff phases 2 and 4 merged into Phase 2). A register
+1. **Host link moved ahead of SDRAM** (phases 2 and 4 of the outline merged into Phase 2). A register
    peek/poke channel is the debug port for everything after it, and UART plus FIFO are the natural
    first formal targets anyway.
 2. **Formal starts in Phase 1** on `video_timing`, which is a pair of counters and a good first proof,

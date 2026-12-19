@@ -24,7 +24,7 @@ serial port:
 python sw/host/hostlink.py info      # show the system registers
 python sw/host/hostlink.py test      # exercise the link
 python sw/host/hostlink.py memtest   # test the SDRAM word by word from the PC
-python sw/host/hostlink.py bist      # in-FPGA self-test of all 32 MB, about 3 s a pass
+python sw/host/hostlink.py bist      # in-FPGA self-test of all 32 MB, 0.4 s a pass
 python sw/host/hostlink.py fb pattern          # test picture in the 320x240 framebuffer
 python sw/host/hostlink.py fb image cat.png    # any picture, scaled to fit
 python sw/host/hostlink.py fb scroll           # roll the picture by moving its address
@@ -47,3 +47,9 @@ sw/host/          PC-side Python tools
 scripts/          bootstrap, docs fetch, worklog helper, SDRAM timing scan
 docs/             plan, design overview with block diagrams, worklog, board and vendor reference
 ```
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The files in `docs/board/` and the pin constraints
+`boards/ulx3s/ulx3s_v20.lpf` come from [emard/ulx3s](https://github.com/emard/ulx3s) and keep
+their own licence, `docs/board/LICENSE-ulx3s.md`.
