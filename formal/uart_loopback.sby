@@ -1,0 +1,30 @@
+# SymbiYosys job for the UART pair: uart_tx wired into uart_rx, checked by the
+# testbench formal/uart_loopback.sv.
+#   bmc   - for every byte value and every choice of when to send, across more
+#           than two full frames from reset, each byte arrives once, unchanged
+#           and on time
+#   cover - two bytes in a row can be delivered
+# There is no induction task: an unbounded proof would need invariants tying
+# the two state machines together bit by bit. The bounded check already covers
+# every frame the pair can produce from reset within its depth.
+
+[tasks]
+bmc
+cover
+
+[options]
+bmc:   mode bmc
+cover: mode cover
+depth 200
+
+[engines]
+smtbmc yices
+
+[script]
+read_slang --top uart_loopback -D FORMAL uart_tx.sv uart_rx.sv uart_loopback.sv
+prep -top uart_loopback
+
+[files]
+rtl/uart/uart_tx.sv
+rtl/uart/uart_rx.sv
+formal/uart_loopback.sv

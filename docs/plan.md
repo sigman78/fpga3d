@@ -76,8 +76,7 @@ Phase 0 is closed: the blinky bitstream runs on the board (ULX3S 85K v3.0.8).
 
 Still needed from the host side:
 
-1. Confirm the test pattern on a real monitor. This closes Phase 1.
-2. Read the SDRAM marking off the chip and note it in the worklog (before Phase 3).
+1. Read the SDRAM marking off the chip and note it in the worklog (before Phase 3).
 
 Phase 1:
 
@@ -90,8 +89,13 @@ Phase 1:
 4. Done: `rtl/video/tmds_encoder.sv` with a formal round-trip and DC-balance proof and a cocotb
    test against a Python reference; `tmds_serializer.sv` and `dvi_out.sv` tested against a Python
    DVI receiver at several clock phases.
-5. Built and loaded: `boards/ulx3s/gpdi_out.sv` with ECP5 `ODDRX1F` cells. Timing passes
-   (125 MHz domain at 221 MHz, 25 MHz domain at 64 MHz). Picture on the monitor not yet confirmed.
+5. Done: `boards/ulx3s/gpdi_out.sv` with ECP5 `ODDRX1F` cells. Timing passes (125 MHz domain at
+   221 MHz, 25 MHz domain at 64 MHz). Test pattern confirmed on a real monitor; Phase 1 closed.
 
-Phase 2, next: UART receiver and transmitter, a synchronous FIFO with a formal proof, and a
-register read/write protocol with a Python host tool.
+Phase 2:
+
+1. Done: `rtl/uart/uart_tx.sv` and `uart_rx.sv` (8N1, 1 Mbaud on the 25 MHz clock), cocotb tests
+   against Python UART models, a bounded formal check of the pair in loopback, and an echo on the
+   board checked with `sw/host/uart_echo.py` (99 kB/s; bursts up to 4 kB intact).
+2. Next: synchronous FIFO with a formal proof, replacing the one-byte buffer in the echo.
+3. Register read/write protocol over the UART and a Python host tool.

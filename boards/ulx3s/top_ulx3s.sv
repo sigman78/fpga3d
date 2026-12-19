@@ -1,10 +1,14 @@
 // ULX3S board wrapper: pads, clocks and reset only. Portable logic lives in rtl/.
 // Port names must match boards/ulx3s/ulx3s_v20.lpf.
-module top_ulx3s (
+module top_ulx3s #(
+    parameter int unsigned UART_BAUD = 1_000_000  // 25 clocks per bit, exact
+) (
     input  logic       clk_25mhz,
     input  logic [6:0] btn,        // btn[0] = PWR (active low), btn[6:1] active high
     output logic [7:0] led,
     output logic [3:0] gpdi_dp,    // video: blue, green, red, clock
+    input  logic       ftdi_txd,   // USB serial, named from the FTDI side: PC -> FPGA
+    output logic       ftdi_rxd,   // FPGA -> PC
     output logic       wifi_gpio0
 );
     // Held high so the on-board ESP32 boots normally (see docs/board/ulx3s-manual.md).
@@ -56,6 +60,40 @@ module top_ulx3s (
     );
 
     gpdi_out u_gpdi (.clk_shift(clk_shift), .ddr(ddr), .gpdi_dp(gpdi_dp));
+
+    // ---- UART echo: every byte from the PC is sent straight back -----------------
+    // Runs on the 25 MHz clock for now. A one-byte holding register sits
+    // between receiver and transmitter, because a byte can arrive a few clocks
+    // before the transmitter has finished the previous one. The PC's baud
+    // clock and ours are separate oscillators, so in an unbroken stream the
+    // echo slowly falls behind and a byte is eventually dropped (measured:
+    // about one in 7000 at 1 Mbaud).
+    logic [7:0] rx_data, hold_data;
+    logic       rx_valid, hold_valid, tx_ready;
+
+    uart_rx #(.CLK_HZ(25_000_000), .BAUD(UART_BAUD)) u_uart_rx (
+        .clk(clk_pix), .rst(rst_pix), .rxd(ftdi_txd), .data(rx_data), .valid(rx_valid)
+    );
+
+    always_ff @(posedge clk_pix) begin
+        if (rst_pix) begin
+            hold_valid <= 1'b0;
+        end else if (rx_valid) begin
+            hold_data  <= rx_data;
+            hold_valid <= 1'b1;
+        end else if (tx_ready) begin
+            hold_valid <= 1'b0;
+        end
+    end
+
+    uart_tx #(.CLK_HZ(25_000_000), .BAUD(UART_BAUD)) u_uart_tx (
+        .clk  (clk_pix),
+        .rst  (rst_pix),
+        .data (hold_data),
+        .valid(hold_valid),
+        .ready(tx_ready),
+        .txd  (ftdi_rxd)
+    );
 
     // ---- life sign: LEDs count on the pixel clock --------------------------------
     blinky u_blinky (.clk(clk_pix), .rst(rst_pix), .led(led));

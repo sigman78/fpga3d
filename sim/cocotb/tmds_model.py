@@ -47,4 +47,4 @@ def decode(symbol):
 
 def disparity(symbol):
     """Ones minus zeros in a 10-bit symbol."""
-    return 2 * bin(symbol).count("1") - 10
+    return 2 * (symbol).bit_count() - 10

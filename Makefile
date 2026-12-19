@@ -25,6 +25,9 @@ ECP5_CELLS := $(TOOLS)/oss-cad-suite/share/yosys/ecp5/cells_bb.v
 # ULX3S 85F: LFE5U-85F-6BG381C
 NEXTPNR_DEVICE := --85k --package CABGA381 --speed 6
 
+# Baud rate of the USB serial link. To try another: make -B bit UART_BAUD=115200
+UART_BAUD ?= 1000000
+
 .PHONY: help bootstrap docs lint synth pnr bit prog flash sim view test formal check clean
 
 help:
@@ -100,7 +103,8 @@ bit:   $(BUILD)/$(TOP).bit
 $(BUILD)/$(TOP).json: $(BOARD_RTL) $(BOARD_GEN) $(RTL)
 	@mkdir -p $(BUILD)
 	yosys -m slang -q -l $(BUILD)/yosys.log \
-	    -p "read_slang --top $(TOP) $^ $(ECP5_CELLS); synth_ecp5 -top $(TOP) -json $@"
+	    -p "read_slang --top $(TOP) -G UART_BAUD=$(UART_BAUD) $^ $(ECP5_CELLS); \
+	        synth_ecp5 -top $(TOP) -json $@"
 
 $(BUILD)/$(TOP).config: $(BUILD)/$(TOP).json $(LPF)
 	nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) \
