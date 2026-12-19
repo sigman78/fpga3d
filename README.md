@@ -67,6 +67,7 @@ python sw/host/raster.py demo   # lit, textured solids turning through each othe
                                 #  --slow: watch a frame being made, triangle by triangle,
                                 #  --plain: no textures, --blocky: no filtering, --flat: one colour a triangle)
 python sw/host/raster.py check  # random triangles, compared with the reference model
+                                # (--screen: drawn on the screen instead of off it, --slow: one at a time)
 ```
 
 ```python

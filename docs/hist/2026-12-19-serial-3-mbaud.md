@@ -187,6 +187,14 @@ board: two frames of 8 triangles at 0.15 s in 4.2 s. What it shows that the fast
 the order the triangles come in, each one's shape before the next covers part of it, and the
 depth buffer at work when a later triangle goes behind an earlier one.
 
+And after the step was committed: "make raster.py check mode switch do perform drawin on
+screen instead off-screen". `raster.py check --screen` draws each round's random triangles
+and rectangles on the page that is shown, 320 x 240, cleared to a dark grey first, and
+compares it with the model all the same; `--slow` works here too. Off screen the surface has
+a random size, a random place and random words to start with, which a check should have and
+a picture should not, so that stays the default. On the board: three rounds on the screen,
+one of them again with a pause, five off it, all ok.
+
 ## What is not built
 
 - **Shorter triangles.** The plan's other half. A triangle is 129 bytes because every value

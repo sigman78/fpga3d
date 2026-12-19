@@ -113,8 +113,9 @@ From the shell (after `source scripts/env.sh`), on the board:
     python sw/host/raster.py demo          # solids turning over a tiled floor
     python sw/host/raster.py demo --affine # the same without perspective: see the textures bend
     python sw/host/raster.py demo --no-mip # the same without smaller copies: see the far floor sparkle
-    python sw/host/raster.py demo --solids 1   # one solid: 60 frames a second (see demo())
+    python sw/host/raster.py demo --slow   # a frame being made, triangle by triangle, on the screen
     python sw/host/raster.py check         # random triangles, compared with the model
+    python sw/host/raster.py check --screen --slow   # the same where it can be watched
 """
 
 import math
@@ -829,10 +830,16 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     return 0
 
 
-def check(link, rounds, seed=1):
+def check(link, rounds, seed=1, screen=False, slow=None):
     """Random triangles, and rectangles between them, on the board and on the
     reference models, in a part of the memory that is not on screen; then the
-    board's memory is read back and compared with the models'."""
+    board's memory is read back and compared with the models'.
+
+    With `screen` the drawing is where it can be watched: every round's
+    surface is the page on the screen, cleared to a dark grey first (off
+    screen it has a random size and place, and random words to start with).
+    `slow` is a pause in seconds after each triangle, as in the demo, and
+    five times that over the finished round; the comparison is the same."""
     import random
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sim" / "models"))
@@ -865,19 +872,30 @@ def check(link, rounds, seed=1):
     rng = random.Random(seed)
     failures = 0
     for n in range(rounds):
-        width, height = rng.randint(8, 250), rng.randint(8, 150)
-        base = rng.randrange(0x100000, 0xF00000)
-        mem = dict(enumerate([rng.getrandbits(16) for _ in range(width * height)], base))
-        link.mem_write(base, [mem[base + i] for i in range(width * height)])
-        # A texture of 64 x 64 random words below the surface, and as many
-        # random words after it as its smaller copies take; a smaller texture
-        # is the first words of that, and so are its copies.
-        texture_at, texture_words = base - 0x2000, 64 * 64 * 4 // 3 + 1
+        if screen:
+            (width, height), base = link.fb_size(), 0
+            texture_at = 2 * width * height       # behind the two pages that the demos use
+            mem = {}
+        else:
+            width, height = rng.randint(8, 250), rng.randint(8, 150)
+            base = rng.randrange(0x100000, 0xF00000)
+            texture_at = base - 0x2000
+            mem = dict(enumerate([rng.getrandbits(16) for _ in range(width * height)], base))
+            link.mem_write(base, [mem[base + i] for i in range(width * height)])
+        # A texture of 64 x 64 random words, below the surface when that is
+        # off screen, and as many random words after it as its smaller copies
+        # take; a smaller texture is the first words of that, and so are its
+        # copies.
+        texture_words = 64 * 64 * 4 // 3 + 1
         mem.update(enumerate([rng.getrandbits(16) for _ in range(texture_words)], texture_at))
         link.mem_write(texture_at, [mem[texture_at + i] for i in range(texture_words)])
 
         both = Both((gfx.BLT, blit_model.BlitModel(mem)), (RAST, raster_model.RasterModel(mem)))
         g, r = gfx.Gfx(both, base, width, height), Raster(both, base, width, height)
+        if screen:
+            g.clear(gfx.rgb(24, 24, 32))          # on the board and in the model: every word is known
+            g.show(base)
+        r.slow(slow or 0)
         r.clear_depth()
         r.texture(texture_at, 64)
         for _ in range(120):
@@ -912,6 +930,9 @@ def check(link, rounds, seed=1):
                 else:
                     more["colors"] = [[rng.choice([0, 255, rng.randrange(256)]) for _ in range(3)] for _ in range(3)]
                 r.triangle(*tri, **more)
+        if slow:
+            r.sync()
+            time.sleep(5 * slow)
         got = link.mem_read(base, width * height)   # waits for the drawing by itself
         wrong = [i for i in range(width * height) if got[i] != mem[base + i]]
         failures += bool(wrong)
@@ -952,13 +973,16 @@ def main():
     p = sub.add_parser("check", help="random triangles off screen, compared with the reference model")
     p.add_argument("--rounds", type=int, default=5)
     p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--screen", action="store_true", help="draw on the screen, to be watched, and compare all the same")
+    p.add_argument("--slow", type=float, nargs="?", const=0.2, default=None, metavar="SECONDS",
+                   help="a pause after each triangle (0.2 s if not given): for --screen")
     args = parser.parse_args()
 
     with HostLink(args.port, args.baud) as link:
         if args.command == "demo":
             return demo(link, args.frames, args.solids, not args.flat, not args.plain, not args.blocky,
                         not args.affine, not args.no_floor, not args.no_mip, args.floor_bias, args.slow)
-        return check(link, args.rounds, args.seed)
+        return check(link, args.rounds, args.seed, args.screen, args.slow)
 
 
 if __name__ == "__main__":
