@@ -103,6 +103,7 @@ class HostLink:
         self.sent = 0        # bytes sent so far,
         self._answered = 0   #   and when the last reply had come back
         self.catch_ups = 0   # times the link has had to stop and ask
+        self._midway = False # a read or a write was cut short: see _send
         try:
             # Without this the USB serial chip holds replies back for up to
             # 16 ms waiting for more bytes to send in the same USB packet.
@@ -127,6 +128,7 @@ class HostLink:
         while chunk := self.ser.read(4096):
             discarded += len(chunk)
         self.ser.timeout = 1.0
+        self._midway = False
         return discarded
 
     def write(self, addr, value):
@@ -136,16 +138,35 @@ class HostLink:
         """Send whole commands. If that would make more bytes without a
         reply than the FPGA can hold, ask for a reply first and wait for it.
         (One command longer than that goes out whole all the same: such are
-        blocks of memory words, which the FPGA takes as fast as they come.)"""
+        blocks of memory words, which the FPGA takes as fast as they come.)
+
+        A read or a write that did not finish (Ctrl-C while waiting for a
+        reply, or a reply that came short) leaves the two ends out of step:
+        the reply is still on its way, and the next read would get it in
+        place of its own. So the link notes that it is midway, and gets in
+        step again here before it sends anything more."""
+        if self._midway:
+            self.sync()
         if self.sent - self._answered + len(data) > UNANSWERED_MAX:
             self.catch_ups += 1
-            self.ser.write(_read_cmd(ID))
-            self.sent += 3
-            if len(self.ser.read(4)) != 4:
+            self._put(_read_cmd(ID))
+            if len(self._get(4)) != 4:
                 raise HostLinkError("no reply: the FPGA is not taking what was sent")
             self._answered = self.sent
+        self._put(data)
+
+    def _put(self, data):
+        self._midway = True
         self.sent += len(data)
         self.ser.write(data)
+        self._midway = False
+
+    def _get(self, count):
+        """Up to `count` bytes of reply; fewer if they do not come in time."""
+        self._midway = True
+        reply = self.ser.read(count)
+        self._midway = len(reply) != count
+        return reply
 
     def write_many(self, pairs):
         commands = [_write_cmd(addr, value) for addr, value in pairs]
@@ -161,7 +182,7 @@ class HostLink:
         for i in range(0, len(addrs), READ_BATCH):
             batch = addrs[i : i + READ_BATCH]
             self._send(b"".join(_read_cmd(addr) for addr in batch))
-            reply = self.ser.read(4 * len(batch))
+            reply = self._get(4 * len(batch))
             if len(reply) != 4 * len(batch):
                 raise HostLinkError(f"expected {4 * len(batch)} reply bytes, got {len(reply)}")
             self._answered = self.sent
@@ -184,7 +205,7 @@ class HostLink:
         while len(values) < count:
             n = min(count - len(values), BLOCK_READ_MAX)
             self._send(struct.pack("<BHH", 0x72, addr, n - 1))
-            reply = self.ser.read(2 * n)
+            reply = self._get(2 * n)
             if len(reply) != 2 * n:
                 raise HostLinkError(f"expected {2 * n} reply bytes, got {len(reply)}")
             self._answered = self.sent

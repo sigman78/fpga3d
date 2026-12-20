@@ -332,11 +332,13 @@ def test_colours_follow_the_plane():
 
 def test_dither():
     """An area of one 8-bit colour: without dithering every pixel gets the
-    16-bit colour below it; with dithering a mix of that and the next one up,
-    in every 4x4 pixels, whose average is the 8-bit colour exactly."""
+    16-bit colour below it; with dithering a mix of two neighbours among the
+    memory's colours, in every 4x4 pixels, whose average is the 8-bit colour
+    on the memory's scale exactly: 255 is the memory's largest, 31 (or, for
+    green, 63), so a part is worth its value less a 32nd (a 64th) of it."""
     width = height = 16
     square = [((0, 0, 0), (16, 0, 0), (0, 16, 0)), ((16, 0, 0), (16, 16, 0), (0, 16, 0))]
-    for level in (0, 1, 7, 100, 137, 201, 248):
+    for level in (0, 1, 7, 100, 137, 201, 248, 250, 253, 255):
         for dither in (False, True):
             mem, model, link, r = setup(width, height)
             r.depth(test=False, write=False)
@@ -349,24 +351,30 @@ def test_dither():
                     tile = [mem[(ty + y) * width + tx + x] for y in range(4) for x in range(4)]
                     reds, greens = [v >> 11 for v in tile], [(v >> 5) & 0x3F for v in tile]
                     if dither:
-                        assert sum(reds) * 8 == 16 * level and sum(greens) * 4 == 16 * level
-                        assert set(reds) <= {level >> 3, (level >> 3) + 1}
+                        scaled_red, scaled_green = level - level // 32, level - level // 64
+                        assert sum(reds) * 8 == 16 * scaled_red and sum(greens) * 4 == 16 * scaled_green
+                        assert set(reds) <= {scaled_red >> 3, (scaled_red >> 3) + 1}
+                        assert set(greens) <= {scaled_green >> 2, (scaled_green >> 2) + 1}
+                        # That scale is right to within a level's worth of rounding: 31 for 255.
+                        assert abs(Fraction(sum(reds), 16) - Fraction(level * 31, 255)) < Fraction(1, 8)
+                        assert abs(Fraction(sum(greens), 16) - Fraction(level * 63, 255)) < Fraction(1, 4)
                     else:
                         assert set(reds) == {level >> 3} and set(greens) == {level >> 2}
-    # The brightest colours cannot go up a step: they stay as they are.
+    # The brightest colour is the memory's brightest in every pixel: nothing goes past it.
     mem, model, link, r = setup(width, height)
     r.depth(test=False, write=False)
     r.dither(True)
-    r.triangle(*square[0], colors=[(255, 253, 250)] * 3)
+    r.triangle(*square[0], colors=[(255, 255, 255)] * 3)
     assert set(mem.values()) == {0xFFFF}
 
 
 def test_dither_pattern():
     """Which pixels go up a step. The pattern is the 4x4 "ordered dither"
     matrix, made here the usual way from the 2x2 one: every number 0..15
-    once, and neighbours far apart. Red and blue lose 3 bits and go up where
-    their lost bits plus half the pattern's number reach 8; green loses 2 and
-    goes up where its lost bits plus a quarter of the number reach 4."""
+    once, and neighbours far apart. Red and blue (on the memory's scale: see
+    test_dither) lose 3 bits and go up where their lost bits plus half the
+    pattern's number reach 8; green loses 2 and goes up where its lost bits
+    plus a quarter of the number reach 4."""
     two = [[0, 2], [3, 1]]
     pattern = [[4 * two[y % 2][x % 2] + two[y // 2][x // 2] for x in range(4)] for y in range(4)]
     assert sorted(sum(pattern, [])) == list(range(16))
@@ -377,30 +385,52 @@ def test_dither_pattern():
         r.dither()
         r.triangle((0, 0, 0), (24, 0, 0), (0, 16, 0), colors=[(level, level, level)] * 3)
         assert len(mem) == width * height
+        red, green = level - level // 32, level - level // 64
         for at, value in mem.items():
             t = pattern[at // width % 4][at % width % 4]
-            want_red = min(31, (level >> 3) + ((level & 7) + (t >> 1) >= 8))
-            want_green = min(63, (level >> 2) + ((level & 3) + (t >> 2) >= 4))
+            want_red = (red >> 3) + ((red & 7) + (t >> 1) >= 8)
+            want_green = (green >> 2) + ((green & 3) + (t >> 2) >= 4)
+            assert want_red <= 31 and want_green <= 63
             assert value == want_red << 11 | want_green << 5 | want_red, f"level {level} at {at % width}, {at // width}"
 
 
 def test_dither_of_one_colour():
-    """A triangle of one colour is dithered too, if dithering is on: from the
-    8 bits a part that its 5 or 6 bits stand for (the upper bits repeated
-    below, so that 0 stays 0 and the largest value becomes 255)."""
+    """A colour that the memory has stays as it is in every pixel, with
+    dithering on: a triangle of one colour is not speckled. (Its 8 bits a
+    part are its 5 or 6 with the upper ones repeated below, so that 0 stays
+    0 and the largest becomes 255. Until the review of December 2026 the
+    repeated bits were dithered like any other, and half the pixels of
+    0x8410 came out as 0x8C31.)"""
+    for color in range(0x10000):                      # every colour, at every place of the pattern
+        parts = rm.expand565(color)
+        assert all(rm.to565(*parts, x, y, True) == color for y in range(4) for x in range(4)), hex(color)
     width = height = 8
-    for color in (0x8410, 0x1234, 0xF81F, 0x0000, 0xFFFF, 0x7BEF):
+    for color in (0x8410, 0x1234, 0xF81F, 0x0000, 0xFFFF, 0x7BEF, 0xE000):
         mem, model, link, r = setup(width, height)
         r.depth(test=False, write=False)
         r.dither()
         r.triangle((0, 0, 0), (16, 0, 0), (0, 16, 0), color=color)
-        red8 = (color >> 11) << 3 | (color >> 11) >> 2
-        green8 = ((color >> 5) & 0x3F) << 2 | ((color >> 5) & 0x3F) >> 4
-        for ty in range(0, height, 4):
-            for tx in range(0, width, 4):
-                tile = [mem[(ty + y) * width + tx + x] for y in range(4) for x in range(4)]
-                assert sum(v >> 11 for v in tile) * 8 == 16 * red8 - (16 * 7 if red8 == 255 else 0)
-                assert sum((v >> 5) & 0x3F for v in tile) * 4 == 16 * green8 - (16 * 3 if green8 == 255 else 0)
+        assert len(mem) == width * height and set(mem.values()) == {color}
+
+
+def test_a_program_stopped_halfway_through_a_triangle():
+    """What a program before this one left in the parameter list (it was
+    stopped in the middle of a triangle, say) is not the start of this
+    one's first triangle: a new Raster starts the list afresh."""
+    tri = ((2, 2, 0), (30, 4, 0), (6, 28, 0))
+    mem, model, link, r = setup(32, 32)
+    r.depth(test=False, write=False)
+    r.triangle(*tri, color=0x1234)
+    whole = dict(mem)
+    assert len(whole) > 300
+
+    mem, model, link, r = setup(32, 32)
+    for word in (5, 0, 3, 9, 1, 0, 0, 7, 2, 4):          # ten words of somebody's triangle, and no more
+        link.write(raster.RAST_PARAM, word)
+    r = raster.Raster(link, 0, 32, 32)                    # the next program
+    r.depth(test=False, write=False)
+    r.triangle(*tri, color=0x1234)
+    assert dict(mem) == whole and model.counters[rm.TRIANGLES] == 1
 
 
 def test_flat_colour():
@@ -1489,9 +1519,10 @@ def test_surface_in_a_textures_order():
             pictures.append([[mem.get(0x3000 + place(x, y)) for x in range(width)] for y in range(height)])
             written = len(mem)
         assert pictures[0] == pictures[1] and (written > width * height // 5 or width * height < 256)
-    # How many bits take turns: the shorter side's logarithm, rounded down.
-    assert [rm.surface_turns(*size) for size in ((16, 16), (32, 8), (8, 32), (1, 64), (320, 240), (0, 5), (1024, 1024))] \
-        == [4, 3, 3, 0, 7, 0, 10]
+    # How many bits take turns: the shorter side's logarithm, rounded up.
+    assert [rm.surface_turns(*size) for size in ((16, 16), (32, 8), (8, 32), (1, 64), (320, 240), (0, 5), (1024, 1024),
+                                                 (3, 8), (5, 4), (2, 2), (1000, 1024))] \
+        == [4, 3, 3, 0, 8, 0, 10, 2, 2, 1, 10]
     assert rm.morton(5, 3) == 0b011011 and raster.MODE_MORTON == rm.MODE_MORTON == 256
     # The largest: 1024 a side, a few pixels in its far corner and where its halves meet.
     mem, model, link, r = setup(1024, 1024, 0x100000)
@@ -1505,6 +1536,51 @@ def test_surface_in_a_textures_order():
     for width, height in ((40, 30), (32, 24), (24, 24), (0, 16)):
         with pytest.raises(ValueError, match="powers of two"):
             r.target(0, width, height, morton=True)
+
+
+def test_surface_in_a_textures_order_of_any_size():
+    """Sides that are not powers of two (the library refuses them; the
+    registers do not): the surface is then the corner of the next one up
+    whose sides are, so every pixel still has an address of its own, and the
+    depth test, which goes by the same numbers, works as on any surface.
+    (As first built the bits that take turns were the shorter side's
+    logarithm rounded down, and on a surface 3 wide x = 0 and x = 2 shared
+    an address: the review of December 2026 found it.)"""
+    def up(side):
+        return 1 << (side - 1).bit_length()
+
+    # Every size up to 40 each way, and some large ones: no two pixels at one place.
+    rng = random.Random(77)
+    sizes = [(w, h) for w in range(1, 41) for h in range(1, 41)]
+    sizes += [(rng.randrange(1, 1025), rng.randrange(1, 1025)) for _ in range(12)] + [(1024, 1000), (1000, 1024), (513, 3)]
+    for width, height in sizes:
+        turns = rm.surface_turns(width, height)
+        if width * height <= 1600:
+            pixels = [(x, y) for y in range(height) for x in range(width)]
+        else:
+            pixels = [(rng.randrange(width), rng.randrange(height)) for _ in range(300)] + [(width - 1, height - 1)]
+        places = {(x, y): rm.place_in(turns, x, y) for x, y in pixels}
+        assert len(set(places.values())) == len(places), (width, height)
+        assert all(place == where_in(up(width), up(height), x, y) for (x, y), place in places.items()), (width, height)
+        assert max(places.values()) < up(width) * up(height)
+
+    # Drawn with the depth test: the same picture as row after row.
+    for (width, height), seed in (((3, 8), 1), ((8, 3), 2), ((5, 7), 3), ((6, 6), 4), ((40, 30), 5), ((33, 21), 6), ((100, 5), 7)):
+        pictures = []
+        for morton in (False, True):
+            rng = random.Random(seed)
+            mem, model, link, r = setup(width, height, 0x3000)
+            r._set_mode((raster.MODE_MORTON,), (morton,))
+            r.clear_depth()
+            r.triangle((0, 0, 100), (2 * width, 0, 100), (0, 2 * height, 100), color=0x1234)     # all of it, at one depth,
+            r.triangle((0, 0, 100), (2 * width, 0, 100), (0, 2 * height, 100), color=0x4321)     #   and nothing of this
+            assert model.counters[rm.PIXELS] == 2 * width * height and model.counters[rm.WRITTEN] == width * height
+            for _ in range(8):
+                r.triangle(*random_triangle(rng, width, height), colors=random_colours(rng))
+            place = (lambda x, y: where_in(up(width), up(height), x, y)) if morton else (lambda x, y: y * width + x)
+            assert len(mem) == width * height
+            pictures.append([[mem[0x3000 + place(x, y)] for x in range(width)] for y in range(height)])
+        assert pictures[0] == pictures[1]
 
 
 def mean565(words):

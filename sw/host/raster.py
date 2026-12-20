@@ -579,6 +579,11 @@ class Raster:
         self._pause = 0      # seconds to wait after each triangle, see slow()
         self.triangles = 0   # sent so far (those with no pixels are not sent)
         self.width, self.height, self.morton = width, height, False
+        # Whatever a program before this one left in the FPGA's parameter
+        # list (it may have been stopped halfway through a triangle) would
+        # be taken for the start of this one's first triangle: any write
+        # to the control register starts the list afresh.
+        link.write(RAST_CTRL, 0)
         self.target(base, width, height)
         self._set(RAST_MODE, self._mode)
 
@@ -737,8 +742,9 @@ class Raster:
 
     def dither(self, on=True):
         """Whether colours between two of the memory's 16-bit colours are
-        drawn as a fine pattern of both. For triangles with a colour per
-        corner: one flat colour that is dithered looks speckled."""
+        drawn as a fine pattern of both. One of the memory's own colours
+        (a triangle of one colour, a texel that is not filtered) stays as it
+        is."""
         self._set_mode((MODE_DITHER,), (on,))
 
     def fog(self, on=True, color=None, amounts=None):
@@ -1297,14 +1303,16 @@ def check(link, rounds, seed=1, screen=False, slow=None):
                 width = rng.choice([8, 16, 32, 64, 128])
                 height = width if rng.random() < 0.4 else rng.choice([1, 2, 8, 16, 32, 64, 128])
             base = rng.randrange(0x100000, 0xF00000)
-            texture_at = (base - 0x2000) & -TEX_BLOCK
+            texture_at = (base - 0x18000) & -TEX_BLOCK
             mem = dict(enumerate([rng.getrandbits(16) for _ in range(width * height)], base))
             link.mem_write(base, [mem[base + i] for i in range(width * height)])
-        # A texture of 64 x 64 random words, below the surface when that is
-        # off screen, and as many random words after it as its smaller copies
-        # take; a smaller texture, or one of another shape, is the first
-        # words of that, and so are its copies.
-        texture_len = 64 * 64 * 4 // 3 + 1
+        # A texture of 256 x 256 random words (the largest there is: more
+        # blocks than the FPGA keeps, so its own blocks push each other
+        # out), below the surface when that is off screen, and as many
+        # random words after it as its smaller copies take; a smaller
+        # texture, or one of another shape, is the first words of that, and
+        # so are its copies.
+        texture_len = 256 * 256 * 4 // 3 + 1
         mem.update(enumerate([rng.getrandbits(16) for _ in range(texture_len)], texture_at))
         link.mem_write(texture_at, [mem[texture_at + i] for i in range(texture_len)])
 
@@ -1322,8 +1330,8 @@ def check(link, rounds, seed=1, screen=False, slow=None):
         for _ in range(120):
             kind = rng.random()
             if kind < 0.06:
-                across = rng.choice([1, 2, 4, 8, 16, 32, 64])
-                down = across if rng.random() < 0.4 else rng.choice([1, 2, 4, 8, 16, 32, 64])
+                across = rng.choice([1, 2, 4, 8, 16, 32, 64, 128, 256])
+                down = across if rng.random() < 0.4 else rng.choice([1, 2, 4, 8, 16, 32, 64, 128, 256])
                 r.texture(texture_at, (across, down), filter=rng.random() < 0.5, levels=rng.random() < 0.7)
                 r.mip(rng.random() < 0.9, bias=rng.choice([0, 0, 0, -1, 1.5]))
                 r.trilinear(rng.random() < 0.5)

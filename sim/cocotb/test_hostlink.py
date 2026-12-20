@@ -159,3 +159,39 @@ def test_a_board_that_does_not_answer(link, monkeypatch):
     with pytest.raises(hostlink.HostLinkError):
         for n in range(1000):
             link.write(0x300, n)
+
+
+def test_a_read_that_is_interrupted(link, monkeypatch):
+    """Ctrl-C while the link waits for a reply (the demo is stopped that
+    way, and waits for the frame most of the time): the reply is still on
+    its way. The next read must get its own answer, not that one."""
+    board = link.ser
+    link.write(0x300, 111)
+    link.write(0x304, 222)
+    answer = board.read
+
+    def stopped(_count):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(board, "read", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        link.read(0x300)
+    monkeypatch.setattr(board, "read", answer)
+    assert link.read(0x304) == 222
+    assert link.read_many([0x300, 0x304]) == [111, 222]
+    assert board.taken[-4:] == [("read", 0x300), ("read", 0x304), ("read", 0x300), ("read", 0x304)]
+
+
+def test_a_reply_that_comes_short(link, monkeypatch):
+    """Half a reply in time and the rest late: an error for that read, and
+    the late half must not be taken for the start of the next reply."""
+    board = link.ser
+    link.write(0x300, 0x11223344)
+    link.write(0x304, 0x55667788)
+    answer = board.read
+    monkeypatch.setattr(board, "read", lambda count: answer(2))
+    with pytest.raises(hostlink.HostLinkError):
+        link.read(0x300)
+    monkeypatch.setattr(board, "read", answer)
+    assert link.read(0x304) == 0x55667788
+    assert link.read_block(0x200, 3) == [0x200, 0x201, 0x202]

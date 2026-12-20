@@ -1,5 +1,10 @@
 # SymbiYosys job for rtl/mem/sdram_ctrl.sv, with the power-on wait and the
-# refresh interval shortened so that traces stay short. Two clock speeds:
+# refresh interval shortened so that traces stay short. Every rule is proven
+# in clocks that are worked out from the datasheet's nanoseconds for one set
+# of parameters, so a proof holds for that set only. Four of them:
+#   board - 83.33 MHz, CAS latency 2, read data sampled 6 clocks after READ:
+#          what boards/ulx3s/top_ulx3s.sv builds (500 MHz / SYS_DIV of the
+#          Makefile, SDRAM_READ_DELAY). Change them together.
 #   fast - 100 MHz, CAS latency 3, read data sampled 6 clocks after READ: the
 #          datasheet times are several clocks each, several reads in flight
 #   slow -  25 MHz, CAS latency 2: nearly every wait is a single clock
@@ -16,6 +21,9 @@
 #           rules allow; a refresh that closes a row in use
 
 [tasks]
+board_prove board prove
+board_bmc   board bmc
+board_cover board cover
 fast_prove fast prove
 fast_bmc   fast bmc
 fast_cover fast cover
@@ -30,6 +38,7 @@ pads_cover pads cover
 prove: mode prove
 bmc:   mode bmc
 cover: mode cover
+board_prove: depth 30
 fast_prove: depth 30
 slow_prove: depth 20
 pads_prove: depth 20
@@ -40,6 +49,7 @@ cover: depth 100
 smtbmc yices
 
 [script]
+board: read_slang --top sdram_ctrl -D FORMAL -G CLK_HZ=83333333 -G CAS_LATENCY=2 -G READ_DELAY=6 -G T_INIT_NS=100 -G T_REFI_NS=400 -G INIT_REFRESHES=2 sdram_ctrl.sv
 fast: read_slang --top sdram_ctrl -D FORMAL -G CLK_HZ=100000000 -G CAS_LATENCY=3 -G READ_DELAY=6 -G T_INIT_NS=100 -G T_REFI_NS=400 -G INIT_REFRESHES=2 sdram_ctrl.sv
 slow: read_slang --top sdram_ctrl -D FORMAL -G CLK_HZ=25000000 -G CAS_LATENCY=2 -G T_INIT_NS=200 -G T_REFI_NS=1000 -G INIT_REFRESHES=2 sdram_ctrl.sv
 pads: read_slang --top sdram_ctrl -D FORMAL -G CLK_HZ=25000000 -G CAS_LATENCY=2 -G READ_DELAY=5 -G T_INIT_NS=200 -G T_REFI_NS=1000 -G INIT_REFRESHES=2 sdram_ctrl.sv

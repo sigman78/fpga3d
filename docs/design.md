@@ -73,6 +73,13 @@ several clocks while one row is closed and the other opened. The arbiter suits t
 keeps asking keeps the controller until a lower port asks. The in-FPGA self-test now passes
 over all 32 MB in 0.42 s, 80 million words a second.
 
+The controller's timing rules are proven in clocks, worked out from the datasheet's nanoseconds
+for one clock speed, CAS latency and read delay at a time; so a proof holds for those numbers
+only. `formal/sdram_ctrl.sby` has four sets, one of them the board's (83.33 MHz, CAS latency 2,
+read data 6 clocks after the READ), and the simulation runs at the board's numbers too, with
+the pin registers in between (`sim/cocotb/tb_sdram.sv`, `PADS`). A change of `SYS_DIV` or of
+the read delay wants the same change there.
+
 The three `pipe_reg` stages add nothing to what the design does. They are there so that the
 logic between two flip-flops fits in a 10 ns clock (the design's own target; the board now
 gives it 12): the first after the FIFO's block RAM, whose
@@ -179,7 +186,11 @@ what changes evenly across the screen, so the constant step is exact for perspec
 5 bits. Cutting the lower bits off shows as bands on a smooth slope, so there is **dithering**
 (a mode bit): before the cut, each pixel gets a small number added that depends on where it is,
 from a 4x4 pattern. An area whose colour lies between two of the memory's colours then comes
-out as a fine mix of the two, in the right proportion.
+out as a fine mix of the two, in the right proportion. The proportion is taken on the memory's
+scale, on which 255 is the largest colour, 31 (for green 63): a 32nd of the part (a 64th) is
+taken off before the pattern's number is added. A colour that the memory holds exactly then has
+nothing left below the cut, and stays one colour in every pixel: a triangle of one colour, or a
+texel that is not filtered, is not speckled.
 
 **Texture.** A picture of up to 256×256 texels, 16 bits each like the framebuffer's pixels.
 Its width and its height are each a power of two, and need not be the same: 128×16, 4×64, 256×1.
@@ -238,7 +249,9 @@ of its own before the cache is asked (stage 25).
 **Drawing a texture.** A picture that the rasteriser has drawn is row after row, and so no
 texture. For that there is a mode bit: the surface is then in a texture's order too, pixel
 (x, y) at the surface's address plus the bits of x and y in turn (for as many bits as the
-surface's shorter side has, as in a texture; a surface whose sides are powers of two). In the
+surface's shorter side has, as in a texture; a surface whose sides are powers of two. The
+library refuses any other; the registers take one, and count the bits of the shorter side
+rounded up, so that its pixels still have an address each, with holes between them). In the
 hardware that is one choice at the pipeline's first stage, between row × width + x and those
 bits; everything after it, the memory address and the place in the depth buffer, takes
 whichever it is given. `Raster.target(texture)` draws into a texture, and
@@ -393,6 +406,9 @@ How long a drawing takes is no longer something the PC can work out beforehand, 
 library no longer estimates it to keep the FPGA's input FIFO from running over. It goes by
 bytes instead (`sw/host/hostlink.py`): the FIFO cannot hold more than has been sent since the
 last reply, so before more than 4000 bytes would be out without one, the link asks for one.
+A read that does not finish (Ctrl-C while the PC waits for the reply, or a reply that comes
+short) leaves its reply on the line, where the next read would take it for its own; the link
+notes that, and before its next command waits out a pause and throws away what has arrived.
 
 Block RAM: 75 for the depth buffer, 68 for the texture cache (64 for the words, 4 for which
 block is where) and 3 for the queue, of the chip's 208; the whole design uses 150.

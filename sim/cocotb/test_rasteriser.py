@@ -563,7 +563,7 @@ async def texture_levels(dut):
     The copies are random pictures: any texel from a wrong place shows."""
     def draw(r, rng):
         r.depth(test=False, write=False)
-        for n in range(TEX_BITS + 2):                 # the last one is above the largest
+        for n in range(min(TEX_BITS + 2, 9)):         # the last one is above the build's largest (if the library has such)
             size = 1 << n
             for filtered in (False, True):
                 r.texture(TEX_B, size, filter=filtered, levels=True)
@@ -577,11 +577,12 @@ async def texture_levels(dut):
 
     bench = Bench(dut, stall=0.1, seed=6)
     await bench.start()
-    await compare(bench, draw, 0x4000, 64, 64, textures={TEX_B: random_levels(random.Random(9), 128)})
+    await compare(bench, draw, 0x4000, 64, 64, textures={TEX_B: random_levels(random.Random(9), max(128, 1 << TEX_BITS))})
     # Blocks of the largest texture and its copies and no others; all of
     # them, where the 64 x 64 pixels show all of the texture.
     blocks = set(range(TEX_B // BLOCK, TEX_B // BLOCK - (-rm.pyramid_words(TEX_BITS) // BLOCK)))
-    assert set(bench.fetched) <= blocks and len(set(bench.fetched)) > len(blocks) // 2
+    # (Of a 256 x 256 one they show a 16th, and all of its copies from the third on.)
+    assert set(bench.fetched) <= blocks and len(set(bench.fetched)) > len(blocks) // (2 if TEX_BITS < 8 else 4)
     assert TEX_BITS > 6 or set(bench.fetched) == blocks
 
 
@@ -788,6 +789,37 @@ async def thin_surfaces_in_a_textures_order(dut):
     await bench.start()
     assert await compare(bench, draw, 0x400000, 1024, 4, seed=33) > 12000
     assert {addr for addr, _data in bench.log} >= set(range(0x400000, 0x400000 + 4096))
+
+
+@cocotb.test()
+async def surfaces_in_a_textures_order_of_any_size(dut):
+    """Sides that are not powers of two, in a texture's order, with the
+    depth test: each surface drawn all over twice at one depth (the second
+    time nothing may be drawn), then triangles at random depths. Every pixel
+    has an address of its own, so a pixel never reads a depth that the one
+    just before it in its row is still about to write. (Found by the review
+    of December 2026: with a surface 3 wide, x = 0 and x = 2 were at one
+    address, and the hardware drew both where the model drew one.)"""
+    sizes = ((3, 8), (8, 3), (5, 7), (6, 6), (7, 2), (40, 30), (33, 21), (100, 5), (3, 3))
+
+    def draw(r, rng):
+        for width, height in sizes:
+            r._set(raster.RAST_DST_SIZE, height << 16 | width)       # the library refuses these: straight to the registers
+            r._set_mode((raster.MODE_MORTON,), (True,))
+            r.width, r.height = width, height
+            r.clear_depth()
+            for color in (0x1234, 0x4321):
+                r.triangle((0, 0, 100), (2 * width, 0, 100), (0, 2 * height, 100), color=color)
+            for _ in range(6):
+                corners = [(rng.uniform(-3, width + 3), rng.uniform(-3, height + 3), rng.randrange(200)) for _ in range(3)]
+                r.triangle(*corners, colors=random_colours(rng))
+
+    for stall, seed in ((0.0, 1), (0.4, 2)):
+        bench = Bench(dut, stall=stall, seed=seed)
+        await bench.start()
+        writes = await compare(bench, draw, 0x400000, 3, 8, seed=40 + seed)
+        assert writes > sum(width * height for width, height in sizes)
+        assert 0x4321 not in {data for _addr, data in bench.log}
 
 
 @cocotb.test()
@@ -1168,3 +1200,10 @@ def test_rasteriser():
 
 def test_rasteriser_smallest_cache():
     run(5, 2, only="textured_triangles|texture_sizes|texture_levels|any_parameters|what_is_kept|forgetting|drawn_textures|fog|two_levels|not_square")
+
+
+def test_rasteriser_as_on_the_board():
+    """The sizes that rtl/vgafpga_core.sv builds: textures up to 256 a side,
+    1024 blocks kept (the cache's memories are then 16 block RAMs each, and
+    which one a word is in is a choice that the smaller builds do not have)."""
+    run(8, 10, only="textured_triangles|texture_sizes|texture_levels|two_levels|drawn_textures|not_square|what_is_kept")

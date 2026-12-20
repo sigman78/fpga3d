@@ -317,6 +317,15 @@ Phase 6:
     smaller copies stop at 1 on the shorter side while the longer goes on. A surface in a
     texture's order can be any two powers of two, so such textures can be drawn and their copies
     made. The demo has a 128×16 band at the back (`--no-frieze`).
+11. Done: a review of the whole design, asked for by the user, and six fixes from it
+    (`docs/hist/2026-12-19-design-review.md`; every finding in `docs/review-2026-12-19.md`).
+    Six reviewers that only read. No fault in the main paths. Fixed: a surface in a texture's
+    order with a side that is no power of two (two pixels at one address; the shorter side's
+    logarithm is now rounded up); dithering that speckled colours the memory holds exactly
+    (now on the memory's scale); a read interrupted by Ctrl-C that left its reply on the line;
+    a new `Raster` that did not restart the parameter list; the SDRAM controller proven and
+    simulated at the board's 83.33 MHz; the rasteriser simulated at the board's sizes, and
+    256 × 256 textures in the board's check.
 
 Next (see "Changes from the original outline", 8):
 
@@ -340,7 +349,17 @@ Next (see "Changes from the original outline", 8):
 Later, not now (the user's note of 2026-12-19): **a simplification round.** Review the design
 as a whole for what could be done better or more simply, and drop what is in the way or costs
 resources that something else needs: the 2D accelerator, for one, if it turns out to be that.
-Collected for it so far: the three timing paths of Phase 6 item 7 (a register stage each);
+**The review of 2026-12-19 has made its list** (`docs/review-2026-12-19.md`: timing,
+simplifications, optimisations, gaps in what is checked; the reviewers' derivations, not
+built). Its order for the round: the timing cuts first, since the parked alpha blend waits for
+them (`refresh_due` as a flip-flop; the cache's fetch started from the registered miss; "same
+row as before" worked out where requests enter the pipe), eight seeds after each, with a rule
+set beforehand for what counts as met; then the proofs' assumptions as assertions in
+simulation; then the flip-flops that only carry values (1,430 past the division, 400 of
+constants in `rast_attr`). Its word on the 2D accelerator: keep it (6.5% of the logic, on no
+slow path, and the clear of every frame). And ahead of anything for fill rate, the serial
+line: set-up in Python with whole numbers, then the edges worked out in the FPGA.
+Collected for it before the review: the three timing paths of Phase 6 item 7 (a register stage each);
 forgetting only an address range of the texture cache and not all of it (a texture drawn every
 frame costs 311 fetches a frame as it is); `TEX_FETCHES` and the `fetched` counter count the
 same thing with different resets; `Raster.target()` keeps the last size when none is given,
@@ -359,8 +378,9 @@ clock a pixel.** The two clocks are not the memory's doing (texels come from the
 the cache's: four memories, each read once a clock. Each has a second port that is used only
 to fill it after a miss, when nothing is looked up anyway. A second sampler would read through
 that port, with a second tag lookup, address sum and four-texel mix beside the first
-(estimated, not built: 600 to 900 flip-flops and LUTs), and a miss of either would give both
-again. Worth it when the fill rate is what limits a frame; today the rasteriser is busy a
+(estimated, not built: 600 to 900 flip-flops and LUTs; the review of 2026-12-19 puts it
+nearer 2,000, since the second read port needs its own 1,024 output registers), and a miss of
+either would give both again. Worth it when the fill rate is what limits a frame; today the rasteriser is busy a
 tenth of the time, and timing margin is scarcer than clocks.
 
 Not built, to be noted at the user's word of 2026-12-19 (*"Add note about 2-way cache and
@@ -373,7 +393,9 @@ library's `Textures` places textures so that up to 1024 blocks never share a pla
 changed since: with trilinear a pixel needs blocks of two copies of its texture at once. Placed
 back to back they do not share a place either, until a texture with its copies is more than
 1024 blocks (a 256 x 256 one is 1366) or textures are placed by hand. Then the two visits can
-throw each other's block out, pixel after pixel; and with a second sampler, whose two lookups
+throw each other's block out, pixel after pixel (the review of 2026-12-19 worked the case out
+on the model: a 256 x 256 texture's level 1 starts exactly 1024 blocks after level 0, and 64
+trilinear pixels in that corner fetch 134 blocks, 8 with two places); and with a second sampler, whose two lookups
 must both be answered in the same clock, that would not be slow but stuck. So: **a second
 sampler wants two places per block, or a rule that such a pixel falls back to two visits.**
 The cost: two tags to compare per lookup and a choice between two words after the memories,

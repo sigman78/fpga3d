@@ -63,9 +63,15 @@ With fog on (mode bit 9), the colour is then moved towards the FOG_COLOR
 register's, the further the deeper the pixel is: see "Fog" below.
 
 That has 8 bits per part where the memory has 5, 6 and 5. Without dithering
-the lowest bits are cut off. With dithering a number that depends on where
-the pixel is (0 to 7, from a 4x4 pattern) is added first, so that an area of
-a colour between two of the memory's colours comes out as a mix of both.
+the lowest bits are cut off. With dithering an area of a colour between two
+of the memory's colours comes out as a mix of both. For that the part is
+first put on the memory's scale, where its 31 colours are 8 apart: 1/32 of
+it is taken off (for green, with 63 colours 4 apart, 1/64), so that 255
+becomes 248 and each of the memory's own colours, which is 8 times its
+number plus its upper bits again, becomes 8 times its number exactly. Then
+a number that depends on where the pixel is (0 to 7, from a 4x4 pattern) is
+added and the lowest bits are cut off. One of the memory's colours stays as
+it is in every pixel, and nothing can go past the largest.
 
 The texture
 -----------
@@ -104,9 +110,11 @@ A texture can be drawn, too: with mode bit 8 the surface is in the same
 order, pixel (x, y) at DST_BASE + `place_in` of x and y and not at
 DST_BASE + y * width + x. (The place in the depth buffer is then that number
 as well.) How many bits x and y take turns for is the logarithm of the
-surface's shorter side, rounded down (`surface_turns`). That is meant for a
-surface whose sides are powers of two; any other gets its pixels at those
-addresses all the same.
+surface's shorter side, rounded up (`surface_turns`). That is meant for a
+surface whose sides are powers of two. Any other has its pixels at addresses
+of their own all the same (the shorter side's coordinate always fits the
+bits that take turns), with holes between them: it takes more room than it
+has pixels.
 
 The model reads the memory for every pixel. The hardware keeps what it has
 read (rtl/rast/rast_cache.sv) and does not notice when the memory changes:
@@ -328,7 +336,7 @@ def to565(r, g, b, x, y, dither):
     """8 bits per part to an RGB565 word, for the pixel at x, y."""
     if dither:
         t = BAYER[y & 3][x & 3]
-        r, g, b = min(255, r + (t >> 1)), min(255, g + (t >> 2)), min(255, b + (t >> 1))
+        r, g, b = r - (r >> 5) + (t >> 1), g - (g >> 6) + (t >> 2), b - (b >> 5) + (t >> 1)
     return (r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)
 
 
@@ -446,8 +454,9 @@ def pyramid_words(nu, nv=None):
 
 def surface_turns(width, height):
     """For a surface in a texture's order: how many bits of x and y take
-    turns, the logarithm of its shorter side, rounded down."""
-    return max(min(width, height).bit_length() - 1, 0)
+    turns, the logarithm of its shorter side, rounded up: the bits that the
+    shorter side's coordinate has."""
+    return max(min(width, height) - 1, 0).bit_length()
 
 
 def perspective(s, t, q):

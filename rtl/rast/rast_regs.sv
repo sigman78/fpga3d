@@ -26,10 +26,12 @@
 //                            order"): pixel (x, y) is at RAST_DST_BASE + the
 //                            bits of x and y in turn, and not at + y * width
 //                            + x. They take turns for as many bits as the
-//                            shorter side's logarithm (rounded down) says,
+//                            shorter side's logarithm (rounded up) says,
 //                            and the rest of the longer side follows above.
 //                            For drawing a texture: a surface whose sides
-//                            are powers of two
+//                            are powers of two. (Any other has its pixels at
+//                            addresses of their own all the same, with
+//                            holes between them)
 //                        [9] fog: the colour is moved towards RAST_FOG_COLOR,
 //                            as far as the fog table says for the pixel's
 //                            depth (rtl/rast/rast_fog.sv)
@@ -140,7 +142,7 @@ module rast_regs #(
     output logic [10:0]            dst_w,
     output logic [10:0]            dst_h,
     output logic [3:0]             dst_turns,  // for a surface in a texture's order: the shorter
-                                               //   side's logarithm, rounded down
+                                               //   side's logarithm, rounded up
     output logic                   depth_test,
     output logic                   depth_write,
     output logic                   shade,
@@ -196,11 +198,16 @@ module rast_regs #(
         return (field > 4'(TB)) ? 4'(TB) : field;
     endfunction
 
-    // The logarithm of a size, rounded down (0 for a size of 0).
+    // The logarithm of a size, rounded up (0 for sizes 0 and 1): how many
+    // bits its coordinates have. Rounded up and not down, so that the
+    // shorter side's coordinate fits into the bits that take turns whatever
+    // the size: then no two pixels of a surface share an address. (Rounded
+    // down, x = 0 and x = 2 of a surface 3 wide were at one address, and the
+    // second read the depth before the first had written it.)
     function automatic logic [3:0] log2(input logic [10:0] number);
         logic [3:0] n;
         n = 4'd0;
-        for (int i = 1; i <= 10; i++) if (number[i]) n = 4'(i);
+        for (int i = 0; i <= 9; i++) if (number > 11'(1 << i)) n = 4'(i + 1);
         return n;
     endfunction
 

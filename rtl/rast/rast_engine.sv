@@ -419,11 +419,16 @@ module rast_engine #(
         endcase
     endfunction
 
-    // An 8-bit part plus a little, stopping at 255.
-    function automatic logic [7:0] plus(input logic [7:0] part, input logic [2:0] little);
-        logic [8:0] sum;
-        sum = {1'b0, part} + {6'd0, little};
-        return sum[8] ? 8'hFF : sum[7:0];
+    // An 8-bit part made ready for dithering: on the scale of the memory's
+    // colours, which are 8 apart (`less` is the part's upper 3 bits, a 32nd
+    // of it) or, for green, 4 apart (its upper 2 bits, a 64th), plus the
+    // little that the pattern has for this pixel. A colour that the memory
+    // has is 8 (or 4) times its number plus its upper bits again (see
+    // `wide`): taking those off leaves it with nothing below to be carried
+    // up by the pattern, so it stays one colour. At most 255 - 7 + 7: no
+    // carry out.
+    function automatic logic [7:0] plus(input logic [7:0] part, input logic [2:0] less, input logic [2:0] little);
+        return part - {5'd0, less} + {5'd0, little};
     endfunction
 
     // A 16-bit colour with 8 bits per part: the upper bits repeated below.
@@ -842,7 +847,10 @@ module rast_engine #(
         end
 
         // 37, 38
-        c_37 <= {plus(c_36[23:16], st[CMP-2]), plus(c_36[15:8], {1'b0, st[CMP-2][2:1]}), plus(c_36[7:0], st[CMP-2])};
+        // (Without dithering the pattern's number is 0, and nothing is taken off either.)
+        c_37 <= {plus(c_36[23:16], dither ? c_36[23:21] : 3'd0,          st[CMP-2]),
+                 plus(c_36[15:8],  dither ? {1'b0, c_36[15:14]} : 3'd0,  {1'b0, st[CMP-2][2:1]}),
+                 plus(c_36[7:0],   dither ? c_36[7:5] : 3'd0,            st[CMP-2])};
         c_38 <= {c_37[23:19], c_37[15:10], c_37[7:3]};
 
         // 39

@@ -4,9 +4,12 @@ Top level is sim/cocotb/tb_sdram.sv. The model checks every command against
 the datasheet times in nanoseconds and counts violations; each test here ends
 by requiring that count to be zero, on top of checking the data.
 
-The whole set runs twice: at 25 MHz with CAS latency 2 (where nearly every
-wait is a single clock) and at 100 MHz with CAS latency 3 (where the waits are
-several clocks each).
+The whole set runs three times: at 25 MHz with CAS latency 2 (where nearly
+every wait is a single clock), at 100 MHz with CAS latency 3 (where the waits
+are several clocks each), and as the board has it: 83.33 MHz, CAS latency 2,
+and the pin registers that make read data 4 clocks later (a read delay of
+6). The datasheet's times make other numbers of clocks there than in the
+other two, so it is run for itself and not taken on trust from them.
 """
 
 import os
@@ -28,10 +31,11 @@ CLK_PS = round(1e12 / CLK_HZ)
 # Clocks from one accepted request to the next when requests never pause and
 # every one is for a different row, (read, write), worked out by hand from the
 # datasheet times.
-CLOCKS_PER_ROW = {25_000_000: (3, 4), 100_000_000: (8, 8)}
+CLOCKS_PER_ROW = {25_000_000: (3, 4), 100_000_000: (8, 8), 83_333_333: (7, 7)}
 
-# Clocks a WRITE must keep away from the READ before it: CAS latency + 2.
-TURN_CLOCKS = {25_000_000: 4, 100_000_000: 5}
+# Clocks a WRITE must keep away from the READ before it: the read delay (CAS
+# latency, and 4 more with the board's pin registers) + 2.
+TURN_CLOCKS = {25_000_000: 4, 100_000_000: 5, 83_333_333: 8}
 
 
 class Bench:
@@ -397,8 +401,8 @@ async def random_traffic_in_few_rows(dut, rate):
     bench.check_model()
 
 
-@pytest.mark.parametrize("clk_hz,cas_latency", [(25_000_000, 2), (100_000_000, 3)])
-def test_sdram_ctrl(clk_hz, cas_latency):
+@pytest.mark.parametrize("clk_hz,cas_latency,pads", [(25_000_000, 2, 0), (100_000_000, 3, 0), (83_333_333, 2, 1)])
+def test_sdram_ctrl(clk_hz, cas_latency, pads):
     build_dir = ROOT / "build" / "cocotb" / f"sdram_ctrl_{clk_hz // 1_000_000}mhz"
     runner = get_runner("verilator")
     runner.build(
@@ -408,7 +412,7 @@ def test_sdram_ctrl(clk_hz, cas_latency):
             ROOT / "sim" / "models" / "sdram_model.sv",
         ],
         hdl_toplevel="tb_sdram",
-        parameters={"CLK_HZ": clk_hz, "CAS_LATENCY": cas_latency},
+        parameters={"CLK_HZ": clk_hz, "CAS_LATENCY": cas_latency, "PADS": pads},
         build_args=["-Wall"],
         timescale=("1ns", "1ps"),
         build_dir=build_dir,
