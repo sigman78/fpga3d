@@ -80,6 +80,13 @@ C++ player, later the FPGA itself):
 "Exact" is the arithmetic in whole numbers of any size, class Whole of
 sim/models/setup_study.py; a test holds the library to the rule.
 
+(Raster.values(True) sends each value as it is at the three corners, for
+the FPGA to work the words out: docs/values-in-fpga.md. No hardware has that
+yet, only the model. The words are then exact for the corner values as they
+are sent: depth and colour are whole numbers there anyway, and the texture's
+numbers are rounded to 2**-16 at each corner, as the start word is at the
+first pixel now.)
+
 Textures
 --------
 A texture is a picture 1 to 256 pixels wide and 1 to 256 high (each a power
@@ -221,6 +228,7 @@ MODE_MORTON = 256    # the surface is in Morton order, as textures are: see Rast
 MODE_FOG = 512
 MODE_TRILINEAR = 1024
 MODE_CORNERS = 2048  # the parameter list begins with the corners
+MODE_VALUES = 4096   # and has each stepped value as it is at the corners
 CACHE_BLOCKS = 1024  # blocks of TEX_BLOCK words that the FPGA keeps
 TEX_BLOCK = 64       # the FPGA fetches a texture 64 words at a time; a texture's address is a multiple
 MODE_DEPTH_TEST = 1
@@ -483,7 +491,7 @@ def texture_words(rows, size=None, levels=True):
     return out
 
 
-def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=None, mip=None, corners=False):
+def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=None, mip=None, corners=False, values=False):
     """The parameter words for a triangle, or None if it has no pixels.
     Vertices are (x, y, z) with x and y in sub-pixels; `colors` are three
     (red, green, blue), 0..255 each, for a colour per corner; `uvs` are three
@@ -502,7 +510,14 @@ def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=No
     three corners' x and y, top to bottom, in place of the nineteen words
     about rows and edges. The values' words are the same either way: they
     count from the long edge's first pixel, which is worked out here as the
-    FPGA does it."""
+    FPGA does it.
+
+    `values`: the list for mode bits MODE_CORNERS and MODE_VALUES: the
+    corners, then each value as it is at the top, the middle and the bottom
+    corner. Depth, one word a corner; colour, two words a corner (red and
+    green, then blue; depth and colour to the nearest whole number); u and
+    v, or S, T and Q, each rounded to 2**-16, two words a corner, low half
+    first. The level's word is the same as in the other lists."""
     for v in (a, b, c):
         if not (abs(v[0]) <= MAX_COORD and abs(v[1]) <= MAX_COORD and 0 <= v[2] <= 65535):
             raise ValueError(f"vertex {v} is out of range")
@@ -539,8 +554,20 @@ def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=No
     words += major.words(top)
     words += Edge(a, b).words(top) if middle > top else [0] * 5
     words += Edge(b, c).words(middle) if bottom > middle else [0] * 5
-    if corners:
+    if corners or values:
         words = [part & M16 for corner in (a, b, c) for part in corner[:2]]
+    if values:
+        words += [round(corner[2]) for corner in (a, b, c)]
+        if colour_a:
+            for red, green, blue in (colour_a, colour_b, colour_c):
+                words += [round(red) << 8 | round(green), round(blue)]
+        for part in range(len(uv_a)):                                                          # u, v; or S, T, Q
+            for value in (uv_a[part], uv_b[part], uv_c[part]):
+                whole = math.floor(value * 65536 + 0.5)
+                words += [whole & M16, (whole >> 16) & M16]
+        if uv_a and mip is not None:
+            words.append(mip_base(a, b, c, (uv_a, uv_b, uv_c), mip, still))
+        return words
 
     # The first row's first pixel: at the long edge, on the triangle's side of it.
     x_first = major.at_row(top)[0] - (1 if to_the_left else 0)
@@ -695,7 +722,16 @@ class Raster:
         whether): an older one would take such a list for one of the other
         kind. The demo and the check here send corners if the design has
         them."""
-        self._set_mode((MODE_CORNERS,), (on,))
+        self._set_mode((MODE_CORNERS, MODE_VALUES), (on, on and bool(self._mode & MODE_VALUES)))
+
+    def values(self, on=True):
+        """Send each value (depth, colour, the place in the texture) as it
+        is at the three corners, and let the FPGA work out what it steps
+        with: with everything on, 34 words a triangle for 49. That is on
+        top of corners(), which this turns on too; values(False) leaves the
+        corners on. No hardware has it yet (docs/values-in-fpga.md): for
+        the model made with `values=True`."""
+        self._set_mode((MODE_CORNERS, MODE_VALUES), (on or bool(self._mode & MODE_CORNERS), on))
 
     def texture(self, base, size=None, filter=None, levels=False):
         """Draw textured triangles with a Texture (from Textures), or with
@@ -871,7 +907,8 @@ class Raster:
             # half a level is added, and the FPGA rounds down. A mix of the
             # two copies around the right level wants the level as it is.
             mip -= 0.5
-        words = triangle_words(*corners, colors, uvs, self.height, ws, self._tex_size, mip, bool(self._mode & MODE_CORNERS))
+        words = triangle_words(*corners, colors, uvs, self.height, ws, self._tex_size, mip,
+                               bool(self._mode & MODE_CORNERS), bool(self._mode & MODE_VALUES))
         if words is None:
             return
         if mip is not None and self._level is not None and ws is None:

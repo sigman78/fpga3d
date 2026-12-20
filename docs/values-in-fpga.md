@@ -1,8 +1,12 @@
 # Stepped values worked out in the FPGA: design
 
 *2026-12-20. A plan, written before any model or hardware. Third of the four steps towards
-sending triangles as corners (`plan.md`). Nothing of it is built. Four things in it are the
-user's to decide and are marked so; each has a recommendation.*
+sending triangles as corners (`plan.md`). Four things in it are the user's to decide and are
+marked so; each has a recommendation.*
+
+*Built so far: step 1 of 4, the list in the model and the library (the same day; see "The
+order of work"). It follows the four recommendations, which are still the user's to
+confirm or change. No hardware.*
 
 Stage 2 (`edges-in-fpga.md`) took the rows and edges off the line: a triangle's list begins
 with its three corners' x and y. What still goes over the line ready-made is every stepped
@@ -54,6 +58,22 @@ the list is:
      or, in perspective: S, T and Q at each corner, 32 bits each     18 words
     levels    the level's base                                       1 word, the PC's as now
 
+**As built in the model** (step 1): the corner values go into the list's places where the
+value's six words will be, and those take their place afterwards. No new places: the list
+stays 62 long.
+
+    19..21   depth at the top, the middle, the bottom corner
+    25..30   a corner's two colour words, top, middle, bottom: red in the upper half and
+             green in the lower; blue in the lower half of the next
+    43..48   S (or u) at the three corners, low half first, signed
+    49..54   T (or v), the same
+    55..60   Q, the same, not signed (it is 2**31 at the nearest corner)
+    61       the level's base
+
+After word 21 comes 25, 43 or the end; after 30 comes 43 or the end. Bit 12 without bit 11
+changes nothing. This is value by value, not corner by corner; the order on the line is
+the count's business and can become corner by corner in stage 4 without moving a place.
+
 The PC still sorts the corners by y, still divides u and v by the distance for S, T and Q,
 and still works the level's word out (one logarithm a triangle, cheap on a PC and awkward
 in an FPGA). It no longer works out areas, slopes or start values: its set-up shrinks to
@@ -80,6 +100,14 @@ va, vb, vc a value at them:
 Each "round" is one division by the area. So a value costs six multiplications and three
 divisions; a triangle with everything on has seven values.
 
+**As built in the model** (`value_words` in `sim/models/raster_model.py`, which is the
+definition from here on): the start is `va + round((across * dx + down * dy) / area)`, plus
+32768 for depth and colour. It is the same number (va is whole), and the division is
+shorter by the 32 bits of va. And `step` is the long edge's whole step with all its 17
+bits: the list's word 5 has 16, which is one short for an edge a sixteenth of a pixel high
+(a test found the difference; such a triangle has one row and never adds "per row", but
+its words would not be the exact ones).
+
 **Sizes**, measured on 20,000 triangles around a screen and 20,000 over the whole range:
 
     area                 25 bits around a screen, 32 over the whole range
@@ -95,6 +123,19 @@ that wrap and nearly cancel. So the FPGA must give the low 32 bits of the true q
 a clamped number and not "nothing drawn". That fixes the divider's size: it works the whole
 quotient out, up to 66 bits, and the low 32 are kept. The divider of stage 2 does that at
 any size (`div_serial`, proved at 64 by 32 bits; here about 67 by 34).
+
+**Sizes with the start as built**, on 140,000 values of each set, without the sign:
+
+                         around a screen   whole range   any words at all (worked out)
+    area                       25              32              32
+    across, down               45              48              49
+    a step's dividend          50              53              54
+    a step's quotient          39              47
+    the start's dividend       55              64              68
+    the start's quotient       35              46
+
+So the divider is 68 by 32 bits if it is to be right for any words, 64 by 32 for what the
+library sends.
 
 ## How precise: the rule read for corner values *(the user's to decide)*
 
@@ -150,7 +191,23 @@ one to plan with.
 
 ## The order of work
 
-1. Model and library: the new list in Python, `value_words`, tests three ways. No hardware.
+1. **Done** (2026-12-20). Model and library: the new list in Python, `value_words`, tests
+   three ways. No hardware.
+   - `RasterModel(..., values=True)` has mode bit 12 (the hardware's model does not keep
+     it yet); `raster.triangle_words(..., values=True)` and `Raster.values()` send the list.
+   - `value_words` gives the exact words (class `Whole`) for the corner values as sent:
+     43,335 values of 10,445 triangles, 2,252 of them with a step outside 32 bits, and
+     more than 3,000 triangles with any words at the corners, three kinds of value each.
+     No word off.
+   - Every test of the model runs a third time with this list: 157 tests, all pass, the
+     ones in perspective and with levels too.
+   - 22 of 22 deliberate faults in the model and the library are stopped.
+   - The demo on the model, four frames: 0 pixels and 0 depths differ from today's list.
+     Two scenes of 60 random triangles in perspective: 2 and 3 pixels of 76,800 differ, by
+     one step of a colour part. The texture's words are up to 6 from the library's own
+     (which round once, at the end) around a screen; 14 of 35,748 are more than 1 off.
+   - Words sent for the demo's first frame (11 triangles): 646 as rows and edges, 503 with
+     corners, 362 with values at the corners.
 2. `rast_values` with its test against the model (and the divider's proof at its size).
 3. Wiring: `rast_regs`, the mode bit, the rasteriser's and the system's tests.
 4. Timing, bitstream, board, measurements.
@@ -158,6 +215,10 @@ one to plan with.
 Each is a step of its own with a walk through the code, as before.
 
 ## For the user to decide
+
+(Step 1 is built on the four recommendations. Changing 1 or 4 later changes nothing in
+the model; changing 2 is one function in the model and four lines in the library; taking
+3 the other way would leave the texture's places as they are today.)
 
 1. **The rule's reading** (above). Recommended: exact for the corner values as sent.
 2. **Colour at a corner: 8 bits a colour, two words a corner.** That is what the library

@@ -416,7 +416,9 @@ the register block, mode bit 11, the rasteriser's and the system's tests with co
 `docs/hist/2026-12-20-corners-wired-in.md`), and step 5 (timing, the board, measurements,
 `docs/hist/2026-12-20-corners-on-the-board.md`): the edges are worked out in the FPGA. Next:
 the stepped values, designed in `docs/values-in-fpga.md` (2026-12-20; four decisions there
-are the user's and open).
+are the user's and open). Its step 1 of 4 is done on the recommendations: the list of values
+at the corners in the model and the library, no hardware
+(`docs/hist/2026-12-20-values-in-the-model.md`).
 Then the stepped values in the FPGA.
 
 Not built, noted on 2026-12-19 when the user asked whether an alpha test or mask could stand

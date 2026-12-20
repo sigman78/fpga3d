@@ -276,6 +276,40 @@ and no triangle counted, if the corners are not in order from top to bottom
 (by y; either order for two with the same y), if no row's centre is between
 the top and the bottom corner on the surface, or if the three are on one
 line. The surface's height is the DST_SIZE register's at that moment.
+
+The list of values at the corners
+---------------------------------
+(docs/values-in-fpga.md. Not in the hardware yet: a model made with
+`values=True` has it, and only such a model's mode register keeps bit 12.)
+
+With mode bits 11 and 12 the list has, after the corners, each stepped value
+as it is at the three corners, and the six words that the drawing steps
+with are worked out from those (`value_words` below). Bit 12 without bit 11
+changes nothing.
+
+    0..5     x and y of the top, the middle, the bottom corner, as above
+    19..21   depth at the top, the middle, the bottom corner: 0 to 65535
+    25..30   with shading: for each corner a word with red in its upper
+             half and green in its lower, and a word with blue in its lower
+             half (the upper is not looked at); 0 to 255 each
+    43..48   with texture: S at the top, the middle, the bottom corner,
+             32 bits each, low half first: what the stepped S is to be
+             there, signed, 16.16 (without perspective: u)
+    49..54   T, the same (without perspective: v)
+    55..60   with texture and perspective: Q, the same but not signed
+    61       with texture and MIP levels: the level's base, as ever
+
+After word 5 comes word 19, after word 21 word 25 or 43 or the end, after
+word 30 word 43 or the end; the rest as in the other lists. The list ends
+with the last word that the mode has: 21, 30, 54, 60 or 61. Then words 0 to
+18 are made as above, and for each value the six words in its usual place
+(19 to 24 for depth, and so on), which takes the place of what the PC sent
+there: all corner values are read before any of those is written.
+
+A value's six words are the exact ones (the rule of sw/host/raster.py, "How
+precise") for the plane through the three corner values as they were sent.
+Where a word does not fit its 32 bits (a steep value on a narrow triangle),
+it is the low 32 bits of the right number.
 """
 
 AW = 24
@@ -315,6 +349,7 @@ MODE_MORTON = 256        # the surface is in Morton order, like a texture
 MODE_FOG = 512
 MODE_TRILINEAR = 1024    # with MIP levels: a mix of two copies of the texture
 MODE_CORNERS = 2048      # the list begins with the corners
+MODE_VALUES = 4096       # with that: the stepped values are sent as they are at the corners
 MODE_MASK = 0xFFF        # the bits that the hardware keeps
 TEX_BITS = 8             # the largest texture is 256 x 256
 
@@ -371,17 +406,44 @@ def fog_weight(table, depth):
     return amount + (amount >> 7)
 
 
+def values_at_corners(mode):
+    """Whether the list has the stepped values as they are at the corners."""
+    return bool(mode & MODE_CORNERS and mode & MODE_VALUES)
+
+
 def last_word(mode):
     """The place of the last parameter word a triangle has in this mode."""
     if mode & MODE_TEXTURE:
         return P_LOD if mode & MODE_MIP else P_Q + 5 if mode & MODE_PERSP else P_V + 5
+    if values_at_corners(mode):
+        return P_R + 5 if mode & MODE_SHADE else P_Z + 2
     return P_B + 5 if mode & MODE_SHADE else P_Z + 5
+
+
+def next_place(count, mode):
+    """The place of the parameter word that comes after the one at `count`,
+    which is not the list's last. (The first of these that holds: the mode
+    may have been changed within a list.)"""
+    values = values_at_corners(mode)
+    if count == 5 and mode & MODE_CORNERS:
+        return P_Z
+    if count == P_Z + 2 and values:
+        return P_R if mode & MODE_SHADE else P_U
+    if count == P_R + 5 and values:
+        return P_U
+    if count == P_Z + 5 and not mode & MODE_SHADE:
+        return P_U
+    if count == P_V + 5 and not mode & MODE_PERSP:
+        return P_LOD
+    return count + 1
 
 
 def list_length(mode):
     """How many parameter words a triangle has in this mode."""
-    return (12 if mode & MODE_CORNERS else 25) + (18 if mode & MODE_SHADE else 0) + (
-        (18 if mode & MODE_PERSP else 12) + (1 if mode & MODE_MIP else 0) if mode & MODE_TEXTURE else 0)
+    texture = ((18 if mode & MODE_PERSP else 12) + (1 if mode & MODE_MIP else 0)) if mode & MODE_TEXTURE else 0
+    if values_at_corners(mode):
+        return 9 + (6 if mode & MODE_SHADE else 0) + texture
+    return (12 if mode & MODE_CORNERS else 25) + (18 if mode & MODE_SHADE else 0) + texture
 
 
 def first_row(y):
@@ -423,6 +485,71 @@ def corner_words(corners, height):
 def signed32(value):
     value &= M32
     return value - (1 << 32) if value & (1 << 31) else value
+
+
+def corner_values(params, mode):
+    """The stepped values that the mode has, from a list of values at the
+    corners: for each, the place of its six words, what it is at the top,
+    the middle and the bottom corner as a whole number of 1/65536, and
+    whether half a unit is added to where it starts (for depth and colour,
+    of which the drawing uses the whole part: see `value_words`)."""
+    out = [(P_Z, [word << 16 for word in params[P_Z:P_Z + 3]], True)]
+    if mode & MODE_SHADE:
+        words = params[P_R:P_R + 6]
+        out.append((P_R, [(word >> 8) << 16 for word in words[0::2]], True))
+        out.append((P_G, [(word & 0xFF) << 16 for word in words[0::2]], True))
+        out.append((P_B, [(word & 0xFF) << 16 for word in words[1::2]], True))
+    if mode & MODE_TEXTURE:
+        for place in (P_U, P_V, P_Q) if mode & MODE_PERSP else (P_U, P_V):
+            whole = [params[at] | params[at + 1] << 16 for at in range(place, place + 6, 2)]
+            out.append((place, whole if place == P_Q else [signed32(value) for value in whole], False))
+    return out
+
+
+def value_words(corners, head, values, half):
+    """The six words of a stepped value (start, per row, per pixel; low half
+    first) from what it is at the three corners.
+
+    `corners` are the six corner words, `head` the words 0 to 18 made of
+    them (`corner_words`), `values` three whole numbers of 1/65536, at the
+    top, the middle and the bottom corner; with `half`, half a unit (32768)
+    is added to the start.
+
+    Whole numbers only. With a, b, c the corners and va, vb, vc the values:
+
+        area   = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)
+        across = (vb - va) * (c.y - a.y) - (vc - va) * (b.y - a.y)
+        down   = (vc - va) * (b.x - a.x) - (vb - va) * (c.x - a.x)
+
+    across / area is what the value changes by per sixteenth of a pixel to
+    the right, down / area the same downwards. (All three with the other
+    sign where area is below 0: the divisions are by a number above 0.)
+    Three divisions, each rounded to the nearest (halves up):
+
+        per pixel = round(16 * across / area)
+        per row   = round(16 * down / area) + step * per pixel
+        start     = va + round((across * dx + down * dy) / area)
+
+    with `step` the whole pixels that the long edge moves per row (the
+    drawing adds "per row" when the long edge moves by just that: see the
+    top), and dx, dy the way from corner a to the centre of the first row's
+    first pixel, in sixteenths. Each of the three is kept as its low 32
+    bits."""
+    (ax, ay), (bx, by), (cx, cy) = ((signed16(corners[i]), signed16(corners[i + 1])) for i in (0, 2, 4))
+    va, vb, vc = values
+    area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay)
+    across = (vb - va) * (cy - ay) - (vc - va) * (by - ay)
+    down = (vc - va) * (bx - ax) - (vb - va) * (cx - ax)
+    left = area < 0                          # the long edge is the right one: the first pixel is the one before it
+    if left:
+        area, across, down = -area, -across, -down
+    dx = 16 * (signed16(head[P_MAJOR]) - left) + 8 - ax
+    dy = 16 * head[P_Y] + 8 - ay
+    step = (cx - ax) // (cy - ay)            # (head[P_MAJOR + 1] is its low 16 bits: it has 17 for an edge 1/16 of a pixel high)
+    per_px = (32 * across + area) // (2 * area)
+    per_row = (32 * down + area) // (2 * area) + step * per_px
+    start = va + (2 * (across * dx + down * dy) + area) // (2 * area) + (0x8000 if half else 0)
+    return [word for value in (start, per_row, per_px) for word in (value & M16, (value >> 16) & M16)]
 
 
 def reciprocal(mantissa):
@@ -533,10 +660,13 @@ def perspective(s, t, q):
 
 
 class RasterModel:
-    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS):
+    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, values=False):
         """`mem` is indexed by word address, for writing pixels and for
-        reading textures (a word that is not there reads as 0)."""
+        reading textures (a word that is not there reads as 0). `values`:
+        the model takes the list of values at the corners (mode bit 12),
+        which the hardware does not have yet."""
         self.mem = mem
+        self.mode_mask = MODE_MASK | (MODE_VALUES if values else 0)
         self.nothing = 0                 # lists from corners that had nothing to draw (no register: for the tests)
         self.depth = [0] * depth_words   # as a block RAM is after configuration
         self.tex_bits = tex_bits         # the largest texture is 1 << tex_bits texels a side
@@ -568,7 +698,7 @@ class RasterModel:
         elif addr == DST_SIZE:
             self.dst_w, self.dst_h = size(value), size(value >> 16)
         elif addr == MODE:
-            self.mode = value & MODE_MASK
+            self.mode = value & self.mode_mask
         elif addr == COLOR:
             self.color = value & M16
         elif addr == FOG_COLOR:
@@ -587,20 +717,18 @@ class RasterModel:
             if self.count >= last_word(self.mode):
                 self.count = 0
                 if self.mode & MODE_CORNERS:
-                    head = corner_words(self.params[:6], self.dst_h)
+                    corners = self.params[:6]
+                    head = corner_words(corners, self.dst_h)
                     if head is None:
                         self.nothing += 1
                         return
                     self.params[:P_Z] = head
+                    if values_at_corners(self.mode):
+                        for place, values, half in corner_values(self.params, self.mode):
+                            self.params[place:place + 6] = value_words(corners, head, values, half)
                 self._triangle()
-            elif self.count == 5 and self.mode & MODE_CORNERS:
-                self.count = P_Z
-            elif self.count == P_Z + 5 and not self.mode & MODE_SHADE:
-                self.count = P_U
-            elif self.count == P_V + 5 and not self.mode & MODE_PERSP:
-                self.count = P_LOD
             else:
-                self.count += 1
+                self.count = next_place(self.count, self.mode)
 
     def _mem_read(self, addr):
         try:
@@ -796,8 +924,8 @@ class CachedRasterModel(RasterModel):
     for its texels, whether the depth test then lets it pass or not; the
     cache looks for them in the order of their addresses' lowest two bits."""
 
-    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, sets=CACHE_SETS, ways=1):
-        super().__init__(mem, depth_words, tex_bits)
+    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, sets=CACHE_SETS, ways=1, values=False):
+        super().__init__(mem, depth_words, tex_bits, values)
         self.cache = BlockCache(sets, ways)
         self.fetched = []        # numbers of the blocks fetched, in order
         self.since_flush = 0     # what TEX_FETCHES reads
