@@ -382,7 +382,16 @@ async def any_parameters(dut, stall):
     number for the level, with textures that have their smaller copies and
     ones that do not, from one level or a mix of two; on surfaces that are
     not square in a texture's order; in fog of any colour and any amounts.
-    The hardware does what the model does."""
+    The hardware does what the model does.
+
+    One rule of the edges' stepper is broken here on purpose, and its check
+    is off meanwhile: at a step, n and the remainder are below d
+    (rtl/rast/rast_edge.sv). The PC keeps that for every triangle; these are
+    not triangles."""
+    rules = [edge.below_d_at_go.off for edge in (dut.u_engine.u_major, dut.u_engine.u_minor)]
+    for rule in rules:
+        rule.value = 1
+
     def draw(r, rng):
         r.clear_depth()
         r.texture(TEX_A, 16)
@@ -441,8 +450,12 @@ async def any_parameters(dut, stall):
 
     bench = Bench(dut, stall=stall, seed=2)
     await bench.start()
-    for seed, (base, width, height) in enumerate(SURFACES):
-        await compare(bench, draw, base, width, height, seed=seed + 10, textures=some_textures(random.Random(seed)))
+    try:
+        for seed, (base, width, height) in enumerate(SURFACES):
+            await compare(bench, draw, base, width, height, seed=seed + 10, textures=some_textures(random.Random(seed)))
+    finally:
+        for rule in rules:
+            rule.value = 0
 
 
 @cocotb.test()
@@ -1176,6 +1189,7 @@ def run(tex_bits, cache_sets, only=None):
             rtl / "common" / "ram_dual_clock.sv",
             rtl / "common" / "fifo_sync.sv",
             rtl / "common" / "pipe_reg.sv",
+            rtl / "common" / "promise.sv",
         ],
         hdl_toplevel="rasteriser",
         parameters={"DEPTH_WORDS": DEPTH_WORDS, "TEX_BITS": tex_bits, "CACHE_SETS": cache_sets},

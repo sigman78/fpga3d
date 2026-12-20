@@ -63,4 +63,8 @@ module blit_clip (
         count     <= high - low_2[10:0];
         src_first <= src_low_2;
     end
+
+    // What the user promises (rtl/common/promise.sv: assumed in the proof,
+    // checked in simulation, not in the hardware). There is no reset here.
+    promise limit_at_most_1024 (.clk, .rst(1'b0), .kept(limit <= 11'd1024));
 endmodule

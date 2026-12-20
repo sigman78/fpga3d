@@ -78,12 +78,10 @@ module rast_queue #(
         end
     end
 
-`ifdef FORMAL
-    /* verilator lint_off PROCASSINIT */
-    logic f_past_valid = 1'b0;
-    /* verilator lint_on PROCASSINIT */
-    always_ff @(posedge clk) f_past_valid <= 1'b1;
-
+    // ---- what the user promises ------------------------------------------------------
+    // Assumed in the proof below, checked in simulation (rtl/common/promise.sv),
+    // and not in the hardware: nothing else uses f_count and f_shown.
+    //
     // How many entries there are, and how many have been shown since the
     // last `done` or `back` without being `done` yet.
     wire [PW:0] f_count = wr - first;
@@ -93,6 +91,18 @@ module rast_queue #(
         if (rst || back) f_shown <= '0;
         else             f_shown <= f_shown + (PW + 1)'(out_valid) - (PW + 1)'(done);
     end
+
+    // Never more than DEPTH entries; `done` only for an entry that has been
+    // shown; and not together with `back`.
+    promise never_over_full      (.clk, .rst, .kept(!(in_valid && f_count == (PW + 1)'(DEPTH))));
+    promise done_only_when_shown (.clk, .rst, .kept(!(done && f_shown == '0)));
+    promise done_not_with_back   (.clk, .rst, .kept(!(done && back)));
+
+`ifdef FORMAL
+    /* verilator lint_off PROCASSINIT */
+    logic f_past_valid = 1'b0;
+    /* verilator lint_on PROCASSINIT */
+    always_ff @(posedge clk) f_past_valid <= 1'b1;
 
     // The solver picks one place in the memory, any place, and keeps it
     // (as in fifo_sync). f_data is the word most recently written there.
@@ -119,12 +129,7 @@ module rast_queue #(
         if (!f_past_valid) assume (rst);
 
         if (f_past_valid && !rst) begin
-            // What the user promises: never more than DEPTH entries; `done`
-            // only for an entry that has been shown; not together with `back`.
-            assume (!(in_valid && f_count == (PW + 1)'(DEPTH)));
-            assume (!(done && f_shown == '0));
-            assume (!(done && back));
-
+            // (With the user's three promises above.)
             // The reading never passes the writing, and is where the counts say.
             assert (f_count <= (PW + 1)'(DEPTH));
             assert (rd - first <= f_count);

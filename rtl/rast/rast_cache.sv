@@ -170,6 +170,14 @@ module rast_cache #(
 
     assign busy = (state != C_IDLE);
 
+    // What the user promises (rtl/common/promise.sv; not in the hardware): no
+    // lookup while busy, but for the one that is offered in the very clock
+    // the miss is said, which is dropped; and `flush` only while not busy,
+    // or it would be lost. Since words and tags are written only while busy
+    // (and a clock longer: C_SETTLE), nothing is read while it is written.
+    promise no_lookup_while_busy (.clk, .rst, .kept(!(lk_valid && busy && !lk_miss)));
+    promise flush_while_not_busy (.clk, .rst, .kept(!(flush && busy)));
+
     always_ff @(posedge clk) begin
         tag_we  <= 1'b0;
         word_we <= 1'b0;

@@ -22,9 +22,10 @@ cover: depth 40
 smtbmc yices
 
 [script]
-read_slang --top rast_queue -D FORMAL -G WIDTH=4 -G DEPTH=4 rast_queue.sv ram_dual_clock.sv
+read_slang --top rast_queue -D FORMAL -G WIDTH=4 -G DEPTH=4 rast_queue.sv ram_dual_clock.sv promise.sv
 prep -top rast_queue
 
 [files]
 rtl/rast/rast_queue.sv
 rtl/common/ram_dual_clock.sv
+rtl/common/promise.sv

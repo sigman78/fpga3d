@@ -247,7 +247,8 @@ def test_rast_cache():
     rtl = ROOT / "rtl"
     runner = get_runner("verilator")
     runner.build(
-        sources=[rtl / "rast" / "rast_cache.sv", rtl / "rast" / "rast_texram.sv", rtl / "common" / "ram_dual_clock.sv"],
+        sources=[rtl / "rast" / "rast_cache.sv", rtl / "rast" / "rast_texram.sv", rtl / "common" / "ram_dual_clock.sv",
+                 rtl / "common" / "promise.sv"],
         hdl_toplevel="rast_cache",
         parameters={"AW": AW, "BLOCK": BLOCK, "SETS": SETS},
         build_args=["-Wall"],

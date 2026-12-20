@@ -38,8 +38,7 @@ module blit_clip_check (
                              && (p < $signed({10'd0, first}) + $signed({9'd0, count}));
 
     always_ff @(posedge clk) begin
-        assume (limit <= 11'd1024);
-
+        // (That limit is at most 1024 is the user's promise, in the module itself.)
         if (f_age == 2'd3 && f_in == $past(f_in) && f_in == $past(f_in, 2) && f_in == $past(f_in, 3)) begin
             assert (given == (wanted && on_surface));
             if (!empty) begin

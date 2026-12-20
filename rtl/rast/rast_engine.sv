@@ -114,6 +114,8 @@
 // Two pixels of the same address are never in the pipeline together (a
 // triangle has every pixel once, and the next one starts after this one has
 // finished), so a depth is never read while its newer value is on the way.
+// (That, and the FIFO's room, are checked in every simulation: see the end
+// of this file.)
 module rast_engine #(
     parameter int unsigned AW          = 24,
     parameter int unsigned DEPTH_WORDS = 320 * 240,   // size of the depth buffer
@@ -864,18 +866,20 @@ module rast_engine #(
     end
 
     // ---- to the memory --------------------------------------------------------------
-    /* verilator lint_off PINCONNECTEMPTY */
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic fifo_in_ready;            // always high (see on_the_way): looked at by the check below only
+    /* verilator lint_on UNUSEDSIGNAL */
+
     fifo_sync #(.WIDTH(AW + 16), .DEPTH(FIFO_DEPTH)) u_fifo (
         .clk      (clk),
         .rst      (rst),
         .in_data  ({fifo_in_addr, fifo_in_color}),
         .in_valid (fifo_in_valid),
-        .in_ready (),               // always: see on_the_way
+        .in_ready (fifo_in_ready),
         .out_data ({req_addr, req_wdata}),
         .out_valid(req_valid),
         .out_ready(req_ready)
     );
-    /* verilator lint_on PINCONNECTEMPTY */
 
     wire taken = req_valid && req_ready;
 
@@ -889,4 +893,53 @@ module rast_engine #(
     // For the counters (rtl/rast/rast_regs.sv): both are flip-flops.
     assign pixel_in  = pv[0] && !ph[0];
     assign pixel_out = fifo_in_valid;
+
+    // ---- the engine's own claims, checked in simulation ---------------------------
+    // Not rules for a user (those are `promise`s: see rtl/rast/rast_queue.sv,
+    // which is told here that it never holds too much) but two things that
+    // the engine says of itself at the top of this file, and that nothing in
+    // the hardware looks at. A simulation stops in the clock one is broken.
+    // Not in the hardware: the synthesis front end defines SYNTHESIS.
+`ifndef SYNTHESIS
+    // The place in the depth buffer that is asked for in this clock, if a
+    // pixel is: `depth_raddr` goes out in every clock, with a pixel or not.
+    wire f_asks = sv[ASK] && depth_test && (sa[ASK] < 21'(DEPTH_WORDS));
+
+    // Where a write to that place could be: in the pixels of the three
+    // stages after this one, in stage 39 (the write itself), and in the two
+    // clocks after the write, in which the depth buffer does not yet promise
+    // the new word (rtl/rast/rast_depth.sv).
+    logic           f_wrote [2];
+    logic [DAW-1:0] f_wrote_at [2];
+
+    always_ff @(posedge clk) begin
+        f_wrote    <= '{depth_wr, f_wrote[0]};
+        f_wrote_at <= '{depth_waddr, f_wrote_at[0]};
+    end
+
+    logic f_on_its_way;
+    always_comb begin
+        f_on_its_way = depth_wr && depth_waddr == depth_raddr;
+        for (int i = ASK + 1; i <= CMP; i++)
+            if (sv[i] && pk[i] && depth_write && pd[i] == depth_raddr) f_on_its_way = 1'b1;
+        for (int i = 0; i < 2; i++)
+            if (f_wrote[i] && f_wrote_at[i] == depth_raddr) f_on_its_way = 1'b1;
+    end
+
+    always_ff @(posedge clk) begin
+        if (!rst) begin
+            // "The FIFO must always have room for what is on its way": it
+            // has no way to say no (fifo_sync drops what it is given when
+            // full, without a word).
+            assert (!(fifo_in_valid && !fifo_in_ready))
+                else $error("the pixel FIFO is full and a pixel is lost: on_the_way has miscounted");
+
+            // "Two pixels of the same address are never in the pipeline
+            // together": never a depth read while a write to its place is on
+            // its way, or the pixel is compared with the depth as it was.
+            assert (!(f_asks && f_on_its_way))
+                else $error("a depth is read while a write to the same place is on its way: two pixels of one address");
+        end
+    end
+`endif
 endmodule

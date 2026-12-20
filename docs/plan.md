@@ -326,6 +326,12 @@ Phase 6:
     a new `Raster` that did not restart the parameter list; the SDRAM controller proven and
     simulated at the board's 83.33 MHz; the rasteriser simulated at the board's sizes, and
     256 × 256 textures in the board's check.
+12. Done: the rules between modules are checked in simulation (item 7 of the review;
+    `docs/hist/2026-12-19-promises.md`). A rule for a module's user is one line
+    (`rtl/common/promise.sv`): assumed in the module's proof, checked in every simulation,
+    nothing in the hardware. Twelve such rules in five modules, and three plain assertions
+    (two of the engine's own claims, one on the SDRAM controller); the design keeps them all. No change to the logic: the same cells
+    word for word before mapping.
 
 Next (see "Changes from the original outline", 8):
 
@@ -354,8 +360,7 @@ simplifications, optimisations, gaps in what is checked; the reviewers' derivati
 built). Its order for the round: the timing cuts first, since the parked alpha blend waits for
 them (`refresh_due` as a flip-flop; the cache's fetch started from the registered miss; "same
 row as before" worked out where requests enter the pipe), eight seeds after each, with a rule
-set beforehand for what counts as met; then the proofs' assumptions as assertions in
-simulation; then the flip-flops that only carry values (1,430 past the division, 400 of
+set beforehand for what counts as met; then the flip-flops that only carry values (1,430 past the division, 400 of
 constants in `rast_attr`). Its word on the 2D accelerator: keep it (6.5% of the logic, on no
 slow path, and the clear of every frame). And ahead of anything for fill rate, the serial
 line: set-up in Python with whole numbers, then the edges worked out in the FPGA.

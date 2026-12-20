@@ -1,10 +1,17 @@
 // Properties of rtl/rast/rast_edge.sv, for formal/rast_edge.sby.
 //
-// What is proved, for any step, n and d with n < d, any starting values with
-// e0 < d, and any sequence of loads and steps that follows the module's rule
-// (wait for a step to finish):
+// What is assumed of the user is what the module's own promises say and no
+// more (rtl/rast/rast_edge.sv, "what the user promises"; the simulation
+// checks the same lines against the rasteriser): at a `go`, n and e are below
+// d; no `go` or `load` while a step is in progress, and step, n and d stay
+// as they are meanwhile. Between steps they may change: the rasteriser's
+// second short edge takes over in the middle of a triangle.
 //
-//   1. The remainder stays below d, always.
+// What is proved, for any step, n, d and starting values, and any sequence
+// of loads and steps that keeps those promises:
+//
+//   1. After a step the remainder is below d again. (So with d as it was,
+//      the next step may follow without a load.)
 //   2. A step changes x and e such that
 //          x_new = x_old + step + extra        (extra is 0 or 1)
 //          extra * d + e_new = e_old + n
@@ -29,47 +36,45 @@ module rast_edge_check (
     rast_edge u_edge (.*);
 
     /* verilator lint_off PROCASSINIT */
-    logic       f_past  = 1'b0;   // there is a clock before this one
-    logic       f_valid = 1'b0;   // x and e have been loaded
-    logic [1:0] f_busy  = 2'd0;   // clocks until the step in progress has finished
+    logic f_past = 1'b0;   // there is a clock before this one
     /* verilator lint_on PROCASSINIT */
+    always_ff @(posedge clk) f_past <= 1'b1;
 
-    wire f_stepping = (f_busy != 2'd0);
+    // A step has just finished: x and e are new. The step was made with n
+    // as it was at the `go`, d a clock later and `step` a clock after that,
+    // and they were the same in all three clocks, so the clock before this
+    // one has them all.
+    logic [15:0] f_was_d;     // d in the clock before
+    always_ff @(posedge clk) f_was_d <= d;
+
+    logic        f_done;
+    logic        f_had;       // there has been a step before this one,
+    logic [15:0] f_had_d;     //   and this was its d
 
     always_ff @(posedge clk) begin
-        f_past <= 1'b1;
-        if (rst) begin
-            f_valid <= 1'b0;
-            f_busy  <= 2'd0;
-        end else begin
-            if (load) f_valid <= 1'b1;
-            if (go) f_busy <= 2'd2;
-            else if (f_stepping) f_busy <= f_busy - 2'd1;
+        f_done <= u_edge.go_2;
+        if (rst) f_had <= 1'b0;
+        else if (f_done) begin
+            f_had   <= 1'b1;
+            f_had_d <= f_was_d;
         end
     end
 
     always_ff @(posedge clk) begin
-        // The rules for whoever uses the module.
-        assume (n < d);
-        assume (!load || e0 < d);
-        assume (!f_stepping || (!go && !load));   // wait for a step to finish
-        assume (!go || f_valid);                  // load before the first step
-        assume (!(go && load));
-        if (f_past) assume ($stable(step) && $stable(n) && $stable(d));
         if (!f_past) assume (rst);
 
-        if (f_valid && !rst) assert (e < d);                                      // 1
-
-        if (f_past && !rst && $past(!rst) && $past(f_valid)) begin
-            if ($past(f_busy) == 2'd1) begin                                      // 2: a step has just finished
-                assert (x == $past(x) + step + 16'(extra));
-                assert ({1'b0, e} + (extra ? {1'b0, d} : 17'd0) == {1'b0, $past(e)} + {1'b0, n});
-            end else if (!$past(load)) begin                                      // 3
-                assert (x == $past(x) && e == $past(e));
+        if (f_past && !rst && $past(!rst)) begin
+            if (f_done) begin
+                assert (e < $past(d));                                                              // 1
+                assert (x == $past(x) + $past(step) + 16'(extra));                                  // 2
+                assert ({1'b0, e} + (extra ? {1'b0, $past(d)} : 17'd0) == {1'b0, $past(e)} + {1'b0, $past(n)});
+            end else if (!$past(load)) begin
+                assert (x == $past(x) && e == $past(e));                                            // 3
             end
 
-            cover ($past(f_busy) == 2'd1 && extra && step == 16'hFFFE);   // a step to the left that carries
-            cover ($past(f_busy) == 2'd1 && !extra && n != 16'd0);
+            cover (f_done && extra && $past(step) == 16'hFFFE);    // a step to the left that carries
+            cover (f_done && !extra && $past(n) != 16'd0);
+            cover (f_done && f_had && $past(d) != f_had_d);        // a step with another d than the step before
         end
     end
 endmodule

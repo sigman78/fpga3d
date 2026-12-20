@@ -13,7 +13,12 @@
 // change at the third clock edge after `go`. `extra` says whether this step
 // gave x its extra pixel; it is valid in the clock before x changes and stays
 // until the next step. After `go`, wait for the step to finish before the
-// next `go` or `load`.
+// next `go` or `load`, and leave step, n and d as they are meanwhile. At a
+// `go`, n and e must be below d (e is, after a step; so this is about what
+// is loaded, and about a d that changes between steps). That last rule is
+// what makes the step exact, and it is the PC's to keep, which works the
+// numbers out; with any others the module still does what the model says
+// (sim/models/raster_model.py), only that is no edge of a triangle then.
 //
 //   clock      |  1    |  2    |  3    |  4
 //   go         | high  |       |       |
@@ -62,4 +67,16 @@ module rast_edge (
             e <= e0;
         end
     end
+
+    // ---- what the user promises ------------------------------------------------------
+    // Assumed in the proof (formal/rast_edge_check.sv), checked in simulation
+    // (rtl/common/promise.sv), and not in the hardware.
+    wire         f_stepping = go_1 || go_2;     // the two clocks after a `go`
+    logic [47:0] f_was;                         // step, n and d in the clock before
+    always_ff @(posedge clk) f_was <= {step, n, d};
+
+    promise not_go_with_load     (.clk, .rst, .kept(!(go && load)));
+    promise wait_for_the_step    (.clk, .rst, .kept(!(f_stepping && (go || load))));
+    promise below_d_at_go        (.clk, .rst, .kept(!go || (n < d && e < d)));
+    promise same_during_the_step (.clk, .rst, .kept(!f_stepping || {step, n, d} == f_was));
 endmodule

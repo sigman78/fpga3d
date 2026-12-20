@@ -83,4 +83,11 @@ module rast_depth #(
             clear_at <= '0;
         end
     end
+
+    // What the user promises (rtl/common/promise.sv; not in the hardware). The
+    // rule about reading a word that is being written is the rasteriser's to
+    // check, since only it knows which reads it makes use of: see "never a
+    // depth read" in rtl/rast/rast_engine.sv.
+    promise no_write_while_clearing (.clk, .rst, .kept(!(wr_en && clearing)));
+    promise no_write_past_the_end   (.clk, .rst, .kept(!(wr_en && 32'(wr_addr) >= WORDS)));
 endmodule

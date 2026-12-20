@@ -111,6 +111,16 @@ module mem_arbiter #(
     end
     assign rsp_rdata = in_rsp_rdata;
 
+    // The controller answers only reads that it was given. The arbiter does
+    // not rely on that (an answer with no read waiting goes to nobody, above),
+    // and its proof below does not assume it: it holds for any controller.
+    // So this is no `promise` but a check on the controller, in simulation
+    // only: the front end of synthesis and of the proofs defines SYNTHESIS.
+`ifndef SYNTHESIS
+    always_ff @(posedge clk)
+        if (!rst) assert (!(in_rsp_valid && tag_empty)) else $error("answers_only_to_reads: the controller gave an answer with no read waiting");
+`endif
+
 `ifdef FORMAL
     /* verilator lint_off PROCASSINIT */
     logic f_past_valid = 1'b0;
@@ -144,9 +154,6 @@ module mem_arbiter #(
 
     always_ff @(posedge clk) begin
         if (!f_past_valid) assume (rst);
-
-        // The controller answers only reads it was given.
-        if (tag_empty) assume (!in_rsp_valid);
 
         // Invariants.
         if (f_past_valid) begin

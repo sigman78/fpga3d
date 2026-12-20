@@ -13,9 +13,10 @@ cover: depth 12
 smtbmc yices
 
 [script]
-read_slang --top rast_edge_check -D FORMAL rast_edge_check.sv rast_edge.sv
+read_slang --top rast_edge_check -D FORMAL rast_edge_check.sv rast_edge.sv promise.sv
 prep -top rast_edge_check
 
 [files]
 formal/rast_edge_check.sv
 rtl/rast/rast_edge.sv
+rtl/common/promise.sv

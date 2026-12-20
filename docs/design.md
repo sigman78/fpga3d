@@ -391,6 +391,31 @@ As for the 2D accelerator, a Python model defines what is drawn (`sim/models/ras
 the tests compare every memory write of the hardware with it (`sim/cocotb/test_rasteriser.py`),
 and `python sw/host/raster.py check` does the same on the board with random triangles.
 
+**Rules between modules.** A module's proof holds for users that keep to its rules: the proof
+assumes them. Whether the design's own users keep them is another question, and the proof of
+the module cannot answer it. So each such rule is one line, an instance of
+`rtl/common/promise.sv` with a name that says what it is: an assumption in the proof, a check
+in every simulation (the simulation stops in the clock the rule is broken and names the
+instance), and nothing in the hardware.
+
+```
+promise never_over_full (.clk, .rst, .kept(!(in_valid && f_count == DEPTH)));
+```
+
+The queue has three (never more entries than it holds; `done` only for an entry that was
+shown; not together with `back`), the cache two (no lookup while it is busy; `flush` only
+while it is not), the edges' stepper four (no second step or load before a step has finished,
+its numbers unchanged meanwhile, and the remainder below the denominator at each step), the
+depth buffer two (no write while it is being cleared, none past its end), the 2D clipping one.
+The stepper's last rule is the PC's to keep and not the hardware's; the one test that sends
+numbers no triangle gives switches that check off for itself, and says so. Two things that
+the engine says of itself are checked the same way, as plain assertions at the end of
+`rtl/rast/rast_engine.sv`: the pixel FIFO, which cannot say no, is never given a pixel when
+full; and no depth is read while a write to the same place is on its way, which is what "two
+pixels of one address are never in the pipeline together" comes to. A third is in the memory
+arbiter, about the SDRAM controller: an answer only when a read is waiting for one. (The
+arbiter's proof does not assume that, so it is no promise: it holds for any controller.)
+
 Speed: about 1.15 clocks per pixel, whatever the pixel has (shading, texture, filtering,
 perspective, MIP levels), so the FPGA could fill some 70 million pixels a second. What limits
 the number of triangles is the serial line and the PC: a shaded, textured triangle in

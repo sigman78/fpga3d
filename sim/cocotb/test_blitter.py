@@ -425,6 +425,7 @@ def test_blitter():
             rtl / "blit" / "blit_clip.sv",
             rtl / "common" / "ram_dual_clock.sv",
             rtl / "common" / "pipe_reg.sv",
+            rtl / "common" / "promise.sv",
         ],
         hdl_toplevel="blitter",
         build_args=["-Wall"],

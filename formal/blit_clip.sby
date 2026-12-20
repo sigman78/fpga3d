@@ -14,9 +14,10 @@ depth 6
 smtbmc yices
 
 [script]
-read_slang --top blit_clip_check -D FORMAL blit_clip_check.sv blit_clip.sv
+read_slang --top blit_clip_check -D FORMAL blit_clip_check.sv blit_clip.sv promise.sv
 prep -top blit_clip_check
 
 [files]
 formal/blit_clip_check.sv
 rtl/blit/blit_clip.sv
+rtl/common/promise.sv
