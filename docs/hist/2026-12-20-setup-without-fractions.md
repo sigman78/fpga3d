@@ -84,7 +84,9 @@ What I read from it:
   rounded to 16.16 at the corners before the plane is laid through them; the value at the
   corners is as close to the truth as with the exact words (278 against 279).
 - **The sizes it needs:** the area 32 bits, the dividend of a step 53, of a start value 64.
-  One divider of 64 by 32 bits does every word. Exact needs 98.
+  One divider of 64 by 32 bits does every word. Exact needs 98. (A later run with other
+  extreme triangles had a start value's dividend of 65 bits: these are the largest seen,
+  not bounds.)
 - **One reciprocal and multiplications do as well, from 32 bits on**, also with the numbers
   cut to 32 bits before multiplying: a 32 × 32 multiplication for each word, one division
   for a triangle. That is floating point with a 32-bit mantissa, in effect.

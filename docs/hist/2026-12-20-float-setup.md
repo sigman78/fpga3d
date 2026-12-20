@@ -5,8 +5,9 @@
 The study of the same day (`2026-12-20-setup-without-fractions.md`) found that 64-bit floating
 point gives the same parameter words as exact fractions. This step puts that into the library:
 `triangle_words` works the stepped values (depth, colours, texture, the level's word) out in
-floating point, 17.7 microseconds a triangle against 156.6. The exact way stays, behind
-`exact=True`, as the reference that a test compares against.
+floating point, 17.7 microseconds a triangle against 156.6. For one commit (`f40f303`) the
+exact way stayed behind `exact=True`; then the fractions were dropped from the library, and
+the reference that a test compares against is the study's whole-number arithmetic.
 
 ## The decision
 
@@ -15,12 +16,21 @@ edges in the FPGA. The user's answer was "there was some commits while you did y
 proceed carefully". I took that as a go-ahead for the first of the two, the one that changes
 no hardware, and did not start the second.
 
+Dropping the fractions was the user's, on seeing the two side by side: "I think we can safely
+drop old fraction arith and keep reference in history and some comments". Mine: what the
+reference is afterwards. A test that says "the same words as before" needs a "before", and
+the study had one that owes nothing to the library: class `Whole`, the same definitions in
+whole numbers of any size. So the test and the study compare against that, and the library
+has one way of doing each thing, under the old names (`Plane`, `perspective_values`,
+`mip_base`).
+
 ## How it works
 
-- `FloatPlane` is `Plane` with floats: the two steps of the plane through the corners, each
-  times 65536 and rounded, and the value at the first pixel's centre. The values have 32 bits
-  and a float's mantissa 53, so 21 are to spare for what each operation's rounding leaves.
-- `perspective_floats` makes S, T and Q from u, v and w; `mip_base_float` the level's word.
+- `Plane` (for one commit `FloatPlane`, beside the old one): the two steps of the plane
+  through the corners, each times 65536 and rounded, and the value at the first pixel's
+  centre. The values have 32 bits and a float's mantissa 53, so 21 are to spare for what
+  each operation's rounding leaves.
+- `perspective_values` makes S, T and Q from u, v and w; `mip_base` the level's word.
 - The edges were whole-number arithmetic before and are untouched: which pixels a triangle
   has does not depend on any of this.
 - One case needed its own rule. A texture that does not move across a triangle (its three
@@ -37,21 +47,28 @@ no hardware, and did not start the second.
   1 in its last bit.
 - **Pictures on the model.** Three frames of the demo and two scenes of 60 random textured
   triangles: no pixel and no depth differs from the exact way's.
-- **A new test**, `test_set_up_in_floating_point_gives_the_exact_words`: 3,000 triangles
-  around a screen must give the same words; 3,000 extreme ones may be 1 off in a stepped
-  value, in at most 3 triangles, and never in an edge; 2,000 more with each feature alone;
-  the standing texture.
-- **Eight deliberate faults** in the new code, one at a time (a step cut off instead of
-  rounded; the start value without its half unit; from the pixel's corner instead of its
-  centre; the row step without the edge's whole pixels; Q cut off; the texture not brought
-  near 0; the standing texture not told apart; the level's word without its bias). All eight
-  were stopped, each by the new test; two of them (the step cut off, Q cut off) by nothing
-  else: errors of one last bit, which the tests that look at pixels allow.
-- `make check`: lint clean; the 57 tests that read the library ran and pass (21 test files
-  were passed over as untouched); no proof reads the library. The full run with `FRESH=1`,
-  which the rule asks for before a merge, has not been made.
-- **The board** (design unchanged, no reload): triangle check with seeds 1 and 2, all ok;
-  the demo, 300 frames, 59.6 a second, 1.74 ms of the FPGA's time a frame, as before.
+- **A new test**, `test_set_up_gives_the_exact_words`: 3,000 triangles around a screen
+  must give the same words; 3,000 extreme ones may be 1 off in a stepped value, in at most
+  3 triangles, and never in an edge; 2,000 more with each feature alone; the standing
+  texture.
+- **Deliberate faults** in the new code, one at a time (a step cut off instead of rounded;
+  the start value without its half unit; from the pixel's corner instead of its centre; the
+  row step without the edge's whole pixels; Q cut off; the texture not brought near 0; the
+  standing texture not told apart; the level's word without its bias; and, after the
+  fractions went, the move towards 0 by half a period too much). Eight of eight before the
+  fractions were dropped and nine of nine after were stopped, each by the new test; two of
+  them (the step cut off, Q cut off) by nothing else: errors of one last bit, which the
+  tests that look at pixels allow.
+- **Before the fractions went**: the whole-number reference against them, 101,965 triangles
+  (50,000 around a screen, 50,000 extreme, 200 frames of the demo): the same words in all.
+  **After**: the library against the library of `f40f303`, 61,965 triangles: the same words
+  in all; the hunt over 200,000 again, with the new reference: 0 and 20, as before.
+- `make check`, both times: lint clean; the 57 tests that read the library ran and pass (21
+  test files were passed over as untouched); no proof reads the library. The full run with
+  `FRESH=1`, which the rule asks for before a merge, has not been made.
+- **The board** (design unchanged, no reload): triangle check with seeds 1, 2 and 3 and on
+  the screen, all ok; the demo, 300 frames, 59.6 a second, 1.74 ms of the FPGA's time a
+  frame, as before.
 
 ## What it gives, and what not
 
@@ -67,13 +84,22 @@ limits a busier scene is the serial line (about 2,300 triangles a second), not t
   library's function under a name of its own now.
 - The eighth fault's line stands in the file twice (the exact way has the same); the first
   script stopped on that and I applied it by hand to the float way.
+- **Dropping the fractions, I dropped five functions more.** The script that took the old
+  code out removed "from the old level-word function to `triangle_words`", and between
+  those two stood the texture's own functions (`morton`, `sides`, `place_in`,
+  `level_sizes`, `texture_words`), 77 lines. The study's first run said so at once
+  (no `texture_words`). Put back from the commit; then read the whole difference line by
+  line to see that only fraction code was gone.
+- The study's "sizes in bits" for the fixed way depend on the triangles drawn: a start
+  value's dividend was 64 bits at most in the run with 4,000 extreme triangles and 65 in a
+  later one with 1,000 others. The divider's size is a thing to prove, not to sample.
 - Seeing commits that were not mine, I moved the work to a separate working tree in a
   temporary directory. The user said that was not needed: they had finished on their branch
   and would give notice before working in the tree. Moved back, the extra tree removed.
 
 ## Angles for a write-up
 
-- A change whose test is "nothing changes": the old way kept as the reference, and both
-  run side by side on thousands of triangles.
+- A change whose test is "nothing changes": the old way kept beside the new for one
+  commit, then a third statement of the same thing as the reference, so the old can go.
 - Exactly 0, and nearly 0: the one place where fractions gave something floats cannot.
 - Faster by nine times and no frame more: the measure of where the time goes.

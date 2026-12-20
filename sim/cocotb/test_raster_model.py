@@ -567,13 +567,17 @@ def test_words_fit_for_the_largest_triangles():
             assert rows == 0 or (e < d and num < d), f"triangle {tri}: remainder {e}, fraction {num}/{d}"
 
 
-def test_set_up_in_floating_point_gives_the_exact_words():
-    """The library works the stepped values out in 64-bit floating point;
-    with `exact`, in fractions. For triangles around a screen the words are
-    the same. For extreme ones (huge, slivers, smaller than a pixel, nearly
-    flat, w up to 4096 times apart) a word may be 1 off in its last bit;
-    the edges' words, which say which pixels, are always the same."""
-    import setup_study      # its random triangles: each with depth, colours, a texture in perspective, levels
+def test_set_up_gives_the_exact_words():
+    """The library works the stepped values out in 64-bit floating point.
+    The reference is the same definitions in whole numbers of any size
+    (sim/models/setup_study.py, class Whole; until 2026-12-20 the library
+    did it so itself, in fractions). For triangles around a screen the
+    words are the same. For extreme ones (huge, slivers, smaller than a
+    pixel, nearly flat, w up to 4096 times apart) a word may be 1 off in
+    its last bit; the edges' words, which say which pixels, never are."""
+    import setup_study      # also its random triangles: each with depth, colours, a texture in perspective, levels
+
+    exact = setup_study.exact_words
 
     def apart(got, exact):
         assert got[:19] == exact[:19], "the edges differ"
@@ -583,10 +587,10 @@ def test_set_up_in_floating_point_gives_the_exact_words():
 
     rng = random.Random(11)
     for args in setup_study.random_triangles(rng, 3000, "on screen"):
-        assert raster.triangle_words(*args) == raster.triangle_words(*args, exact=True), args
+        assert raster.triangle_words(*args) == exact(*args), args
     differ = 0
     for args in setup_study.random_triangles(rng, 3000, "extreme"):
-        distance = apart(raster.triangle_words(*args), raster.triangle_words(*args, exact=True))
+        distance = apart(raster.triangle_words(*args), exact(*args))
         assert distance <= 1, args
         differ += distance > 0
     assert differ <= 3       # of 3000: the study found 20 in 100,000
@@ -594,19 +598,18 @@ def test_set_up_in_floating_point_gives_the_exact_words():
     # Without shading, texture or perspective, and with each alone.
     for n in range(2000):
         tri = [(rng.randint(-40 * SUB, 360 * SUB), rng.randint(-40 * SUB, 280 * SUB), rng.randrange(65536)) for _ in range(3)]
-        uvs = [(Fraction(rng.randint(-50000, 50000), 256), Fraction(rng.randint(-50000, 50000), 256)) for _ in range(3)]
-        for more in ({}, {"colors": random_colours(rng)}, {"uvs": uvs}, {"uvs": uvs, "mip": 0}, {"uvs": uvs, "mip": 1, "wrap": (64, 16)}):
-            assert raster.triangle_words(*tri, height=240, **more) == raster.triangle_words(*tri, height=240, exact=True, **more), (tri, more)
+        uvs = [(rng.randint(-50000, 50000) / 256, rng.randint(-50000, 50000) / 256) for _ in range(3)]
+        for more in ({}, {"colors": random_colours(rng)}, {"uvs": uvs}, {"uvs": uvs, "mip": 0}, {"uvs": uvs, "mip": 1}):
+            assert raster.triangle_words(*tri, height=240, **more) == exact(*tri, height=240, **more), (tri, more)
 
     # A texture that does not move across the triangle: one texel all over.
-    # In fractions its steps are 0 exactly; in floating point, in
-    # perspective, something is left over, and the library must not take
-    # the level from that.
+    # Its steps are 0; in floating point, in perspective, something is left
+    # over, and the library must not take the level from that.
     tri = [(3 * SUB, 2 * SUB, 100), (200 * SUB, 40 * SUB, 200), (60 * SUB, 180 * SUB, 300)]
     for ws in (None, [1.0, 2.7, 13.1]):
         for place in ((5, 9), (0.33203125, 47.125)):
             words = raster.triangle_words(*tri, uvs=[place] * 3, ws=ws, mip=0)
-            assert words[-1] == 0x8000 and words == raster.triangle_words(*tri, uvs=[place] * 3, ws=ws, mip=0, exact=True)
+            assert words[-1] == 0x8000 and words == exact(*tri, uvs=[place] * 3, ws=ws, mip=0)
 
 
 # ---- textures ------------------------------------------------------------------

@@ -173,7 +173,6 @@ import collections
 import math
 import sys
 import time
-from fractions import Fraction
 from pathlib import Path
 
 RAST = 0x0500
@@ -266,53 +265,22 @@ class Edge:
         return [x & M16, (self.dx // self.dy) & M16, e // common, n, d]
 
 
-def to_fixed(value):
-    """A value or a step as 16.16 fixed point, rounded to nearest."""
-    return math.floor(value * 65536 + Fraction(1, 2))
-
-
+# The arithmetic from here on is 64-bit floating point. The values that are
+# stepped have 32 bits and a float's mantissa 53, so 21 are to spare for what
+# the rounding of each operation leaves.
+#
+# Until 2026-12-20 it was exact fractions, nine times slower (157 against 18
+# microseconds a triangle). The words are the same: none of 100,000 random
+# triangles around a screen differs, and of 100,000 slivers and other
+# extremes, 20 have a word that is 1 off in its last bit. The fraction code
+# is in the history (last in commit f40f303, as `exact=True`) and described
+# in docs/hist/2026-12-20-float-setup.md. The same definitions in whole
+# numbers of any size are class Whole of sim/models/setup_study.py, which
+# gave the fractions' words for every one of 110,000 triangles; a test
+# compares the words made here with those.
 class Plane:
     """A value given at a triangle's three corners, and in between on the
-    plane through them. Corners are (x, y, ...) in sub-pixels.
-
-    In exact arithmetic (fractions): the reference, for triangle_words with
-    `exact`. FloatPlane below is what is used otherwise."""
-
-    def __init__(self, a, b, c, values):
-        area2 = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
-        va, vb, vc = values
-        self.per_x = Fraction((vb - va) * (c[1] - a[1]) - (vc - va) * (b[1] - a[1]), area2)   # per sub-pixel
-        self.per_y = Fraction((vc - va) * (b[0] - a[0]) - (vb - va) * (c[0] - a[0]), area2)
-        self.corner, self.value = a, va
-
-    def at(self, x, row):
-        """The exact value at the centre of a pixel."""
-        return (self.value + self.per_x * (SUB * x + HALF - self.corner[0])
-                + self.per_y * (SUB * row + HALF - self.corner[1]))
-
-    def words(self, x, row, step, bias=Fraction(1, 2)):
-        """The six parameter words: the value at pixel x of `row`, what is
-        added per row when the long edge moves `step` pixels, and what is
-        added per pixel.
-
-        `bias` is added to the value. Half a unit, for a value of which the
-        FPGA uses the whole part: cutting the fraction off then rounds to
-        nearest, and the small errors of the rounded steps can never take a
-        value of 0 below 0, where it would wrap around to the largest value
-        there is."""
-        per_px = to_fixed(self.per_x * SUB)
-        per_row = to_fixed(self.per_y * SUB) + step * per_px
-        start = to_fixed(self.at(x, row) + bias)
-        return [word for value in (start, per_row, per_px) for word in (value & M16, (value >> 16) & M16)]
-
-
-class FloatPlane:
-    """Plane in 64-bit floating point, eight times as fast. Its words are
-    those of Plane for any triangle that is a pixel or more across; for
-    slivers thinner than that, one word in a few hundred thousand is 1 off
-    in its last bit (sim/models/setup_study.py; the tests compare the two).
-    The values that are stepped have 32 bits and a float 53, so there are 21
-    to spare for what the rounding of each operation leaves."""
+    plane through them. Corners are (x, y, ...) in sub-pixels."""
 
     def __init__(self, a, b, c, values):
         area2 = float((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]))
@@ -322,7 +290,15 @@ class FloatPlane:
         self.corner, self.value = a, va
 
     def words(self, x, row, step, bias=0.5):
-        """As Plane.words."""
+        """The six parameter words: the value at pixel x of `row`, what is
+        added per row when the long edge moves `step` pixels, and what is
+        added per pixel. Each as 16.16 fixed point, rounded to nearest.
+
+        `bias` is added to the value. Half a unit, for a value of which the
+        FPGA uses the whole part: cutting the fraction off then rounds to
+        nearest, and the small errors of the rounded steps can never take a
+        value of 0 below 0, where it would wrap around to the largest value
+        there is."""
         per_px = math.floor(self.per_x * (SUB * 65536) + 0.5)
         per_row = math.floor(self.per_y * (SUB * 65536) + 0.5) + step * per_px
         here = (self.value + self.per_x * (SUB * x + HALF - self.corner[0])
@@ -335,7 +311,7 @@ def around_zero(values, period):
     """The three values moved by one whole multiple of `period`, so that the
     middle of their range is within half a period of 0."""
     middle = (min(values) + max(values)) / 2
-    shift = period * math.floor(middle / period + Fraction(1, 2))
+    shift = period * math.floor(middle / period + 0.5)
     return [value - shift for value in values]
 
 
@@ -345,24 +321,6 @@ def perspective_values(uvs, ws, wrap=None):
     sent. `uvs` are the corners' (u, v) in texels and `ws` their distances
     from the eye; `wrap` is the texture's (width, height), or one number for
     both, if u and v may be moved by multiples of them."""
-    ws = [Fraction(w) for w in ws]
-    if min(ws) <= 0:
-        raise ValueError(f"distances {ws} must be above 0: cut the triangle off in front of the eye")
-    if max(ws) > MAX_W_RATIO * min(ws):
-        raise ValueError(f"distances {ws} are too far apart")
-    us, vs = [uv[0] for uv in uvs], [uv[1] for uv in uvs]
-    if wrap:
-        across, down = (wrap, wrap) if isinstance(wrap, int) else wrap
-        us, vs = around_zero(us, across), around_zero(vs, down)
-    if max(abs(part) for part in us + vs) > MAX_UV_PERSP:
-        raise ValueError(f"texture coordinates {uvs} are out of range")
-    # Q as whole numbers, 2**31 at the nearest corner; then as 16.16 values.
-    qs = [Fraction(round(Q_NEAR * min(ws) / w), 65536) for w in ws]
-    return ([u * q / 4096 for u, q in zip(us, qs)], [v * q / 4096 for v, q in zip(vs, qs)], qs)
-
-
-def perspective_floats(uvs, ws, wrap=None):
-    """perspective_values in 64-bit floating point (see FloatPlane)."""
     ws = [float(w) for w in ws]
     nearest = min(ws)
     if nearest <= 0:
@@ -372,35 +330,15 @@ def perspective_floats(uvs, ws, wrap=None):
     us, vs = [float(uv[0]) for uv in uvs], [float(uv[1]) for uv in uvs]
     if wrap:
         across, down = (wrap, wrap) if isinstance(wrap, int) else wrap
-        us = [u - across * math.floor((min(us) + max(us)) / 2 / across + 0.5) for u in us]
-        vs = [v - down * math.floor((min(vs) + max(vs)) / 2 / down + 0.5) for v in vs]
+        us, vs = around_zero(us, across), around_zero(vs, down)
     if max(abs(part) for part in us + vs) > MAX_UV_PERSP:
         raise ValueError(f"texture coordinates {uvs} are out of range")
+    # Q as whole numbers, 2**31 at the nearest corner; then as 16.16 values.
     qs = [round(Q_NEAR * nearest / w) / 65536 for w in ws]
     return ([u * q / 4096 for u, q in zip(us, qs)], [v * q / 4096 for v, q in zip(vs, qs)], qs)
 
 
-def mip_base_float(a, b, c, stepped, bias=0, still=False):
-    """mip_base in 64-bit floating point. `still`: the texture does not
-    move across the triangle (its corners have one and the same place in
-    it). In perspective that is no longer a plain 0 here, as it is in
-    fractions: what is left of two numbers that should be equal is not."""
-    if len(stepped[0]) == 2:
-        stepped = [(u, v, Q_ONE / 65536) for u, v in stepped]
-    planes = [FloatPlane(a, b, c, values) for values in zip(*stepped)]
-    s, t, q = (sum(values) / 3 for values in zip(*stepped))
-    most = 0.0
-    for way in ("per_x", "per_y"):
-        s_step, t_step, q_step = (getattr(plane, way) * SUB for plane in planes)
-        most = max(most, math.hypot(s_step - s / q * q_step, t_step - t / q * q_step) * 4096 / q)
-    if most == 0 or still:
-        return 0x8000
-    level = math.log2(most) + bias + 0.5 - LOG_ERROR
-    word = round(16 * level - 32 * (31 - math.log2(q * 65536)))
-    return min(max(word, -32768), 32767) & M16
-
-
-def mip_base(a, b, c, stepped, bias=0):
+def mip_base(a, b, c, stepped, bias=0, still=False):
     """The parameter word that says which of the texture's smaller copies a
     triangle is drawn with. `stepped` is what the FPGA steps across it, at
     each corner: (u, v) in texels, or (S, T, Q) with perspective; corners are
@@ -414,20 +352,23 @@ def mip_base(a, b, c, stepped, bias=0):
     Right is the log2 of the number of texels that a step of one pixel
     crosses, to the right or down, whichever is more: where a pixel covers
     two texels each way the level is 1, the copy at half the size. Rounded
-    to the nearest level, so half a level is added: the FPGA rounds down."""
+    to the nearest level, so half a level is added: the FPGA rounds down.
+
+    `still`: the texture does not move across the triangle (its corners are
+    at one and the same place in it). The caller says so, because the
+    arithmetic cannot: in perspective S and Q each have a step, and "S's
+    step less S / Q times Q's step" leaves a crumb where 0 should be."""
     if len(stepped[0]) == 2:                 # no perspective: the FPGA's Q is the same everywhere
-        stepped = [(u, v, Fraction(Q_ONE, 65536)) for u, v in stepped]
+        stepped = [(u, v, Q_ONE / 65536) for u, v in stepped]
     planes = [Plane(a, b, c, values) for values in zip(*stepped)]
-    s, t, q = (Fraction(sum(values), 3) for values in zip(*stepped))     # at the middle
+    s, t, q = (sum(values) / 3 for values in zip(*stepped))              # at the middle
     most = 0.0
     for way in ("per_x", "per_y"):
-        s_step, t_step, q_step = (Fraction(getattr(plane, way)) * SUB for plane in planes)
+        s_step, t_step, q_step = (getattr(plane, way) * SUB for plane in planes)
         # u is 4096 * S / Q; how it changes with S and Q changing together.
-        # (In fractions, so that a texture that does not move comes out as 0
-        # exactly and not as what is left of two floats that should be equal.)
         u_step, v_step = s_step - s / q * q_step, t_step - t / q * q_step
         most = max(most, math.hypot(u_step, v_step) * 4096 / q)
-    if most == 0:
+    if most == 0 or still:
         return 0x8000                        # one texel all over: the lowest number there is, level 0
     # (Half the error of the FPGA's log2 is taken off, so that it is out
     # evenly both ways.)
@@ -513,7 +454,7 @@ def texture_words(rows, size=None, levels=True):
     return out
 
 
-def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=None, mip=None, exact=False):
+def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=None, mip=None):
     """The parameter words for a triangle, or None if it has no pixels.
     Vertices are (x, y, z) with x and y in sub-pixels; `colors` are three
     (red, green, blue), 0..255 each, for a colour per corner; `uvs` are three
@@ -524,9 +465,9 @@ def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=No
     Rows outside 0..height-1 are left out here; the FPGA leaves out what is
     beyond the left and right.
 
-    The edges are whole-number arithmetic. The values that change across
-    the triangle are worked out in 64-bit floating point, or with `exact`
-    in fractions, eight times slower: the same words (see FloatPlane)."""
+    The edges are whole-number arithmetic: which pixels a triangle has is
+    exact. The values that change across it are worked out in 64-bit
+    floating point (see above class Plane)."""
     for v in (a, b, c):
         if not (abs(v[0]) <= MAX_COORD and abs(v[1]) <= MAX_COORD and 0 <= v[2] <= 65535):
             raise ValueError(f"vertex {v} is out of range")
@@ -535,14 +476,11 @@ def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=No
     if uvs and not all(abs(part) <= MAX_UV for uv in uvs for part in uv):
         raise ValueError(f"texture coordinates {uvs} are out of range")
 
-    plane, half = (Plane, Fraction(1, 2)) if exact else (FloatPlane, 0.5)
-    still = bool(uvs) and tuple(uvs[0]) == tuple(uvs[1]) == tuple(uvs[2])
-    if uvs and exact:
-        uvs = [tuple(Fraction(part) for part in uv) for uv in uvs]
+    still = bool(uvs) and tuple(uvs[0]) == tuple(uvs[1]) == tuple(uvs[2])     # the texture does not move: for mip_base
 
     # With perspective, S, T and Q take the place of u and v.
     if uvs and ws:
-        uvs = list(zip(*(perspective_values if exact else perspective_floats)(uvs, ws, wrap)))
+        uvs = list(zip(*perspective_values(uvs, ws, wrap)))
 
     # Each corner with everything that is given at it, sorted from top to bottom.
     corners = [(tuple(v), tuple(colors[i]) if colors else (), tuple(uvs[i]) if uvs else ())
@@ -570,17 +508,14 @@ def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=No
     # The first row's first pixel: at the long edge, on the triangle's side of it.
     x_first = major.at_row(top)[0] - (1 if to_the_left else 0)
     step = major.dx // major.dy
-    words += plane(a, b, c, (a[2], b[2], c[2])).words(x_first, top, step, half)                # depth
+    words += Plane(a, b, c, (a[2], b[2], c[2])).words(x_first, top, step)                     # depth
     for part in range(len(colour_a)):                                                          # red, green, blue
-        words += plane(a, b, c, (colour_a[part], colour_b[part], colour_c[part])).words(x_first, top, step, half)
+        words += Plane(a, b, c, (colour_a[part], colour_b[part], colour_c[part])).words(x_first, top, step)
     for part in range(len(uv_a)):                                                              # u, v; or S, T, Q
         # (No bias: the FPGA uses fractions of these, and a texel has no "nearest".)
-        words += plane(a, b, c, (uv_a[part], uv_b[part], uv_c[part])).words(x_first, top, step, bias=0)
+        words += Plane(a, b, c, (uv_a[part], uv_b[part], uv_c[part])).words(x_first, top, step, bias=0)
     if uv_a and mip is not None:
-        if exact:
-            words.append(mip_base(a, b, c, (uv_a, uv_b, uv_c), mip))
-        else:
-            words.append(mip_base_float(a, b, c, (uv_a, uv_b, uv_c), mip, still))
+        words.append(mip_base(a, b, c, (uv_a, uv_b, uv_c), mip, still))
     return words
 
 

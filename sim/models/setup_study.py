@@ -4,19 +4,22 @@
     python sim/models/setup_study.py hunt [triangles, default 100000]
                     only: does 64-bit floating point ever give other words?
 
-A study, not part of the design. Today the PC works out a triangle's
-parameter words with exact fractions (raster.triangle_words): right to the
-last bit, and slow. If the FPGA is to take corners ("x, y, z, colour, u, v,
-w" for each) and work the words out itself, it has to do that with numbers
-of a fixed size. This file sets the same triangles up in several ways and
-compares each with the exact words:
+A study, not part of the design. When it was written the PC worked out a
+triangle's parameter words with exact fractions: right to the last bit, and
+slow. If the FPGA is to take corners ("x, y, z, colour, u, v, w" for each)
+and work the words out itself, it has to do that with numbers of a fixed
+size. This file sets the same triangles up in several ways and compares each
+with the exact words:
 
-  exact    raster.triangle_words with `exact`: fractions. The reference.
-           (Without `exact` the library now does what `float` does here:
-           that came out of this study.)
-  whole    the same definitions with whole numbers of any size: must give
-           the same words. (How long the numbers get is printed: that is
-           what "exact" costs.)
+  exact    the definitions with whole numbers of any size (class Whole).
+           The reference. How long the numbers get is printed: that is
+           what "exact" costs.
+           (At first the reference was the library's own fraction
+           arithmetic, and Whole a way like the others: it gave the
+           fractions' words for every one of 110,000 triangles. The library
+           then took the `float` way from here and its fractions were
+           dropped: docs/hist/2026-12-20-float-setup.md.)
+  library  raster.triangle_words as it is now: 64-bit floating point.
   float    64-bit floating point, as a PC would do it without thinking.
   float32  the same with 32-bit floating point (24 bits of mantissa).
   fixed    what an FPGA could do: each corner's values rounded to 16.16
@@ -69,9 +72,9 @@ Q_NEAR, Q_ONE = raster.Q_NEAR, raster.Q_ONE
 library_words = raster.triangle_words        # kept: parts of the study put another in its place for a while
 
 
-def exact_words(*args):
-    """The reference: the library's set-up in fractions."""
-    return library_words(*args, exact=True)
+def exact_words(*args, way=None, **more):
+    """The reference: the set-up in whole numbers of any size."""
+    return set_up(way or Whole(), *args, **more)
 
 
 def rdiv(n, d):
@@ -109,7 +112,7 @@ def common(numbers):
 # A value at the three corners is a "part": (three numbers, what goes with them).
 class Whole:
     """Whole numbers of any size: a part is ([n, n, n], d), the values n / d."""
-    name = "whole"
+    name = "exact"
 
     def __init__(self):
         self.longest = 0
@@ -369,7 +372,7 @@ def truth(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=None, mip=N
     """For the exact way: the corners in order, where the stepping starts,
     and each stepped value's true number at the corners (with its bias)."""
     if uvs and ws:
-        uvs = list(zip(*raster.perspective_values(uvs, ws, wrap)))
+        uvs = list(zip(*[[Fraction(n, d) for n in numbers] for numbers, d in Whole().perspective(uvs, ws, wrap)]))
     corners = sorted([(tuple(v), tuple(colors[i]) if colors else (), tuple(uvs[i]) if uvs else ())
                       for i, v in enumerate((a, b, c))], key=lambda v: (v[0][1], v[0][0]))
     (a, _, _), (b, _, _), (c, _, _) = corners
@@ -392,8 +395,11 @@ def value_errors(words, known):
     for n, (kind, at_corners, bias) in enumerate(values):
         w = words[19 + 6 * n: 25 + 6 * n]
         start, per_row, per_px = signed(w[0], w[1]), signed(w[2], w[3]), signed(w[4], w[5])
-        plane = raster.Plane(a, b, c, at_corners)
-        if max(abs(plane.per_x), abs(plane.per_y)) * SUB * 65536 >= 1 << 30:
+        va, vb, vc = at_corners
+        area2 = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
+        per_x = ((vb - va) * (c[1] - a[1]) - (vc - va) * (b[1] - a[1])) / area2         # per sub-pixel, exactly
+        per_y = ((vc - va) * (b[0] - a[0]) - (vb - va) * (c[0] - a[0])) / area2
+        if max(abs(per_x), abs(per_y)) * SUB * 65536 >= 1 << 30:
             out.append((kind, None))
             continue
         worst = Fraction(0)
@@ -465,7 +471,7 @@ def random_triangles(rng, count, kind):
         ws = [2.0 ** rng.uniform(0, math.log2(far)) for _ in range(3)]
         args = (*corners, colors, uvs, height, ws, None if kind != "on screen" else 64, 0)
         try:
-            if exact_words(*args) is not None:
+            if library_words(*args) is not None:        # the library says which are in range
                 calls.append(args)
         except ValueError:
             pass
@@ -474,11 +480,12 @@ def random_triangles(rng, count, kind):
 
 # ---- the comparisons --------------------------------------------------------------------
 def ways():
-    return [Whole(), Float(), Float32(), Fixed(), Recip(24), Recip(32), Recip(40), Recip(32, 32), Recip(24, 24)]
+    return [Float(), Float32(), Fixed(), Recip(24), Recip(32), Recip(40), Recip(32, 32), Recip(24, 24)]
 
 
 def compare(name, calls):
-    exact = [exact_words(*args) for args in calls]
+    whole = Whole()
+    exact = [exact_words(*args, way=whole) for args in calls]
     known = [truth(*args) for args in calls]
     kinds = ("depth", "colour", "texture")
 
@@ -497,8 +504,9 @@ def compare(name, calls):
     print(f"  {'':10} same words   largest difference of a word (2**-16)     value: largest error at a corner (2**-16)   level's word")
     print(f"  {'':10}              {'depth':>10} {'colour':>10} {'texture':>12}     {'depth':>10} {'colour':>10} {'texture':>12}     differs")
     print(f"  {'exact':10} {'':12} {'':10} {'':10} {'':12}     {base['depth']:10.1f} {base['colour']:10.1f} {base['texture']:12.1f}")
-    for way in ways():
-        got = [set_up(way, *args) for args in calls]
+    print(f"  {'':10} longest number: {whole.longest} bits")
+    for way in ["library"] + ways():
+        got = [library_words(*args) if way == "library" else set_up(way, *args) for args in calls]
         same = sum(g == e for g, e in zip(got, exact))
         head = sum(g[:19] != e[:19] for g, e in zip(got, exact))
         apart, level = dict.fromkeys(kinds, 0), 0
@@ -509,18 +517,16 @@ def compare(name, calls):
                     apart[kind] = max(apart[kind], abs(d))
             level += len(g) > 19 + 6 * len(k[4]) and g[-1] != e[-1]
         most, _ = worst(got)
-        print(f"  {way.name:10} {100 * same / len(calls):6.1f}%      {apart['depth']:10d} {apart['colour']:10d} {apart['texture']:12d}     "
+        print(f"  {getattr(way, 'name', way):10} {100 * same / len(calls):6.1f}%      {apart['depth']:10d} {apart['colour']:10d} {apart['texture']:12d}     "
               f"{most['depth']:10.1f} {most['colour']:10.1f} {most['texture']:12.1f}     {level:5d}"
               + ("   EDGES DIFFER" if head else ""))
         if isinstance(way, Fixed) and not isinstance(way, Recip):
             print(f"  {'':10} sizes in bits: " + ", ".join(f"{what} {bits}" for what, bits in way.sizes.items()))
-        if type(way) is Whole:
-            print(f"  {'':10} longest number: {way.longest} bits")
 
 
 def timing(calls):
     print(f"\nTime for the demo's {len(calls)} triangles, microseconds each (best of 3):")
-    runs = [("exact", lambda args: exact_words(*args)), ("the library", lambda args: raster.triangle_words(*args))]
+    runs = [("exact", lambda args: exact_words(*args)), ("library", lambda args: library_words(*args))]
     runs += [(way.name, lambda args, way=way: set_up(way, *args)) for way in ways() if not isinstance(way, (Recip, Float32))]
     for name, run in runs:
         best = float("inf")
@@ -558,7 +564,7 @@ def pictures(name, scene, frames):
         r.dither(True)
         r.filter(True)
         r.trilinear(True)
-        raster.triangle_words = exact_words if way is None else original if way == "the library" else (lambda *args: set_up(way, *args))
+        raster.triangle_words = exact_words if way is None else original if way == "library" else (lambda *args: set_up(way, *args))
         try:
             r.clear_depth()
             scene(r, mem, frame)
@@ -570,7 +576,7 @@ def pictures(name, scene, frames):
     print(f"\n{name}, {len(frames)} frames of {cache_study.W} x {cache_study.H}: pixels that differ from the exact way's")
     print(f"  {'':10} {'colour':>8} {'by more than 1 of a part':>26} {'depth':>8}")
     exact = [draw(None, frame) for frame in frames]
-    for way in ["the library"] + ways():
+    for way in ["library"] + ways():
         colour = far = depth = 0
         for frame, (pixels, depths) in zip(frames, exact):
             got_pixels, got_depths = draw(way, frame)
@@ -580,7 +586,7 @@ def pictures(name, scene, frames):
                     parts = [abs(((g >> s) & m) - ((e >> s) & m)) for s, m in ((11, 31), (5, 63), (0, 31))]
                     far += max(parts) > 1
             depth += sum(g != e for g, e in zip(got_depths, depths))
-        print(f"  {getattr(way, 'name', way):11} {colour:7d} {far:26d} {depth:8d}")
+        print(f"  {getattr(way, 'name', way):10} {colour:8d} {far:26d} {depth:8d}")
 
 
 def hunt(count):
@@ -591,7 +597,7 @@ def hunt(count):
         calls = random_triangles(rng, count, kind)
         differ, most, words = 0, 0, 0
         for args in calls:
-            exact, got = exact_words(*args), raster.triangle_words(*args)
+            exact, got = exact_words(*args), library_words(*args)
             words += len(exact)
             if got != exact:
                 differ += 1
