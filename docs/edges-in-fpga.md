@@ -1,10 +1,9 @@
 # Edges worked out in the FPGA: design
 
-*2026-12-20. The plan for the step, written before any hardware. Of its five steps of work
-(at the end) four are done: the model and the library have the list from corners, the
-divider is written and proved, the set-up module gives the model's words, and it is wired
-into the rasteriser, whose tests and the whole system's pass with corners in simulation.
-Nothing of it is in the design on the board yet.*
+*2026-12-20. The plan for the step, written before any hardware. All five steps of work (at
+the end) are done: the design on the board takes a triangle as its three corners, and the
+demo and the board check send them so. Measured on the board: 2,215 to 2,716 triangles a
+second with every feature on, 5,148 to 9,775 with depth only.*
 
 Today the PC sends a triangle as numbers that are ready to step with: for each edge where it
 is in the first row and how it moves per row, for each value (depth, colour, texture) where it
@@ -174,7 +173,11 @@ by d, and the divider's proof says a remainder is below the divisor.
    (`hist/2026-12-20-corners-wired-in.md`): mode bit 11 in the hardware; the rasteriser's
    whole test runs a second time with every triangle sent as corners. Not placed and routed,
    not on the board.
-5. Timing, bitstream, board, measurements; the library sends corners by default.
+5. Timing, bitstream, board, measurements; the library sends corners by default. **Done**
+   (`hist/2026-12-20-corners-on-the-board.md`): 8 of 8 placements at 83.33 MHz after one cut;
+   the board check passes both ways; the demo and the check send corners to a design that
+   has them (`has_corners`), `--edges` for the other list. The `Raster` class itself still
+   starts with rows and edges; `Raster.corners()` turns corners on.
 
 Each is a step of its own with a walk through the code, as before.
 

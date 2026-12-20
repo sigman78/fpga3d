@@ -50,8 +50,8 @@ gives that x for the first row, and how it changes from a row to the next,
 as a whole step plus a fraction n/d kept exactly.
 
 (Raster.corners(True) sends the three corners' x and y in place of all that,
-and the FPGA works rows and edges out: for a design that has it, which the
-one on the board has not yet. docs/edges-in-fpga.md.)
+and the FPGA works rows and edges out, the same ones: for a design that has
+it, which has_corners(link) finds out. docs/edges-in-fpga.md.)
 
 Values across a triangle
 ------------------------
@@ -614,6 +614,17 @@ class Textures:
         return self.blocks > CACHE_BLOCKS
 
 
+def has_corners(link):
+    """Whether the design on the board takes a triangle as its three corners
+    (docs/edges-in-fpga.md): its mode register keeps bit 11 then. The mode
+    register is left as it was."""
+    before = link.read(RAST_MODE)
+    link.write(RAST_MODE, before | MODE_CORNERS)
+    kept = bool(link.read(RAST_MODE) & MODE_CORNERS)
+    link.write(RAST_MODE, before)
+    return kept
+
+
 class Raster:
     def __init__(self, link, base=0, width=320, height=240):
         """Draws triangles into the surface of `width` x `height` pixels at
@@ -680,8 +691,10 @@ class Raster:
     def corners(self, on=True):
         """Send a triangle's three corners in place of its rows and edges,
         and let the FPGA work those out: 13 words less a triangle. For a
-        design that has that (docs/edges-in-fpga.md). The one on the board
-        has not yet, and would take such a list for one of the other kind."""
+        design that has that (docs/edges-in-fpga.md; has_corners(link) says
+        whether): an older one would take such a list for one of the other
+        kind. The demo and the check here send corners if the design has
+        them."""
         self._set_mode((MODE_CORNERS,), (on,))
 
     def texture(self, base, size=None, filter=None, levels=False):
@@ -1145,7 +1158,7 @@ def draw_live(r, texture, tick):
 
 
 def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, perspective=True, floor=True, mip=True,
-         floor_bias=-1.0, slow=None, live=False, fog=True, trilinear=True, frieze=True):
+         floor_bias=-1.0, slow=None, live=False, fog=True, trilinear=True, frieze=True, corners=None):
     """Solids turning through each other over a tiled floor that slides
     past below. The PC turns
     the corners, works out the light at each and sends triangles; the FPGA
@@ -1195,6 +1208,8 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     W, H = 320, 240
     pages = [0, W * H]
     g, r = Gfx(link, pages[0], W, H), Raster(link, pages[0], W, H)
+    corners = has_corners(link) if corners is None else corners     # None: as the design has it
+    r.corners(corners)
     r.dither(smooth or textured)
     r.filter(filtered)
     sky = rgb(16, 24, 56)
@@ -1283,7 +1298,8 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     seconds = time.perf_counter() - started
     shown = (link.read(FRAMES) - first_frame) & 0xFFFFFFFF
     print(f"{drawn} frames drawn in {seconds:.1f} s ({drawn / seconds:.1f} a second), {triangles / max(drawn, 1):.1f} "
-          f"triangles a frame; the display showed {shown} frames meanwhile")
+          f"triangles a frame, sent as {'corners' if corners else 'rows and edges'}; "
+          f"the display showed {shown} frames meanwhile")
     count()
     print(stats_text(counted, max(drawn, 1), seconds))
     return 0
@@ -1303,7 +1319,7 @@ def stats_text(counted, frames, seconds):
     return "\n".join(lines)
 
 
-def check(link, rounds, seed=1, screen=False, slow=None):
+def check(link, rounds, seed=1, screen=False, slow=None, corners=None):
     """Random triangles, and rectangles between them, on the board and on the
     reference models, in a part of the memory that is not on screen; then the
     board's memory is read back and compared with the models'.
@@ -1312,13 +1328,17 @@ def check(link, rounds, seed=1, screen=False, slow=None):
     surface is the page on the screen, cleared to a dark grey first (off
     screen it has a random size and place, and random words to start with).
     `slow` is a pause in seconds after each triangle, as in the demo, and
-    five times that over the finished round; the comparison is the same."""
+    five times that over the finished round; the comparison is the same.
+    `corners`: triangles sent as their three corners, or as rows and edges;
+    None is "as the design has it"."""
     import random
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sim" / "models"))
     import blit_model
     import gfx
     import raster_model
+
+    corners = has_corners(link) if corners is None else corners
 
     class Both:
         """Register writes go to the board and to the models, and memory
@@ -1376,6 +1396,7 @@ def check(link, rounds, seed=1, screen=False, slow=None):
 
         both = Both(mem, (gfx.BLT, blit_model.BlitModel(mem)), (RAST, raster_model.RasterModel(mem)))
         g, r = gfx.Gfx(both, base, width, height), Raster(both, base, width, height)
+        r.corners(corners)
         r.target(base, width, height, morton=morton)
         if screen:
             g.clear(gfx.rgb(24, 24, 32))          # on the board and in the model: every word is known
@@ -1443,6 +1464,7 @@ def check(link, rounds, seed=1, screen=False, slow=None):
     mem = {}
     both = Both(mem, (RAST, raster_model.RasterModel(mem)))
     r = Raster(both, at, width, height)
+    r.corners(corners)
     textures = Textures(r, at + width * height)
     given, drawn = textures.room(32), [textures.room(64), textures.room(32), textures.room((64, 16)), textures.room((4, 32))]
     both.mem_write(at, [rng.getrandbits(16) for _ in range(textures.next - at)])   # every word is known
@@ -1486,7 +1508,7 @@ def check(link, rounds, seed=1, screen=False, slow=None):
     detail = f": {len(wrong)} words differ, first at 0x{at + wrong[0]:06x}" if wrong else ""
     print(f"drawn textures: 64x64, 32x32, 64x16 and 4x32 with their copies, on {width}x{height}, {r.triangles} triangles, "
           f"{r.fetches()} blocks fetched since the last change  {'FAIL' + detail if wrong else 'ok'}")
-    print("FAILED" if failures else "all ok")
+    print(("FAILED" if failures else "all ok") + f" (triangles sent as {'corners' if corners else 'rows and edges'})")
     return 1 if failures else 0
 
 
@@ -1519,7 +1541,11 @@ def main():
     p.add_argument("--live", action="store_true",
                    help="the first solid shows a picture that the FPGA draws anew for every frame, into a texture")
     p.add_argument("--no-frieze", action="store_true", help="without the band at the back (a texture of 128 x 16)")
+    p.add_argument("--edges", action="store_true",
+                   help="send a triangle's rows and edges, worked out here, also to a design that takes its corners")
     p = sub.add_parser("check", help="random triangles off screen, compared with the reference model")
+    p.add_argument("--edges", action="store_true",
+                   help="send a triangle's rows and edges, worked out here, also to a design that takes its corners")
     p.add_argument("--rounds", type=int, default=5)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--screen", action="store_true", help="draw on the screen, to be watched, and compare all the same")
@@ -1531,8 +1557,8 @@ def main():
         if args.command == "demo":
             return demo(link, args.frames, args.solids, not args.flat, not args.plain, not args.blocky,
                         not args.affine, not args.no_floor, not args.no_mip, args.floor_bias, args.slow, args.live,
-                        not args.no_fog, not args.no_trilinear, not args.no_frieze)
-        return check(link, args.rounds, args.seed, args.screen, args.slow)
+                        not args.no_fog, not args.no_trilinear, not args.no_frieze, False if args.edges else None)
+        return check(link, args.rounds, args.seed, args.screen, args.slow, False if args.edges else None)
 
 
 if __name__ == "__main__":

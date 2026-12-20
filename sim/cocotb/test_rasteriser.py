@@ -95,8 +95,11 @@ class Bench:
         dut.rst.value = 0
         await ClockCycles(dut.clk, 2)
         await FallingEdge(dut.clk)
+        clocks = 0
         while int(dut.busy.value):
             await FallingEdge(dut.clk)
+            clocks += 1
+            assert clocks < 100_000, "busy does not end after a reset"
         self.log = []
         self.reads = []
         self.busy_clocks = 0
@@ -1112,6 +1115,31 @@ async def lists_from_corners(dut):
     assert 148 < waited < 148 + 120, waited
     await bench.wait()
     assert [data for _addr, data in bench.log[before:]] == [0xAAAA] * 6 and not bench.errors
+
+    # A reset in the middle of a set-up: not busy after it, the bit is off
+    # again, and the next list is taken and drawn.
+    small = [16 * 2, 16 * 2, 16 * 6, 16 * 2, 16 * 2, 16 * 6] + [0] * 6
+    for after in (1, 20, 100):
+        for word in small:
+            assert await bench.write(rm.PARAM, word) == 0
+        await ClockCycles(dut.clk, after)
+        await FallingEdge(dut.clk)
+        assert int(dut.busy.value)
+        dut.rst.value = 1
+        await ClockCycles(dut.clk, 2)
+        await FallingEdge(dut.clk)
+        dut.rst.value = 0
+        for _ in range(2**CACHE_SETS + 20):          # (after a reset the texture cache empties itself: busy for that long)
+            await FallingEdge(dut.clk)
+        assert not int(dut.busy.value), f"still busy after a reset {after} clocks into a set-up"
+        assert await bench.read(rm.MODE) == rm.MODE_DEPTH_TEST | rm.MODE_DEPTH_WRITE and await bench.read(rm.PARAM) == 0
+        for addr, value in ((rm.DST_BASE, 0x3000), (rm.DST_SIZE, 30 << 16 | 40), (rm.MODE, rm.MODE_CORNERS), (rm.COLOR, 0xCCCC)):
+            assert await bench.write(addr, value) == 0
+        before = len(bench.log)
+        for word in small:
+            assert await bench.write(rm.PARAM, word) == 0
+        await bench.wait()
+        assert [data for _addr, data in bench.log[before:]] == [0xCCCC] * 6 and not bench.errors
 
 
 @cocotb.test()

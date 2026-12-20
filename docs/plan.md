@@ -413,7 +413,9 @@ library, `docs/hist/2026-12-20-corners-in-the-model.md`), and step 2 (the serial
 its proof, `docs/hist/2026-12-20-serial-divider.md`), step 3 (the set-up module, the
 model's words in simulation, `docs/hist/2026-12-20-setup-module.md`), and step 4 (wired into
 the register block, mode bit 11, the rasteriser's and the system's tests with corners,
-`docs/hist/2026-12-20-corners-wired-in.md`); next timing, a bitstream and the board.
+`docs/hist/2026-12-20-corners-wired-in.md`), and step 5 (timing, the board, measurements,
+`docs/hist/2026-12-20-corners-on-the-board.md`): the edges are worked out in the FPGA. Next:
+the stepped values.
 Then the stepped values in the FPGA.
 
 Not built, noted on 2026-12-19 when the user asked whether an alpha test or mask could stand

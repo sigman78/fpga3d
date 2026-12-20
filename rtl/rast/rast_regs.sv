@@ -261,7 +261,14 @@ module rast_regs #(
     // is in the list when `start` follows two clocks later.
     logic        corners;      // mode bit 11
     logic        setup_go;     // the last word of a list from corners has been taken
-    logic        setup_busy, setup_wr, setup_done, setup_none;
+    logic        setting_up;   // from that clock to the set-up's `done`: one flip-flop for `busy`,
+                               //   which is in the way of every write (the set-up's own `busy`
+                               //   is a comparison of its state: 80.7 MHz in the worst of eight
+                               //   placements when `busy` was made from that)
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic        setup_busy;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic        setup_wr, setup_done, setup_none;
     logic [4:0]  setup_at;
     logic [15:0] setup_word;
 
@@ -278,8 +285,6 @@ module rast_regs #(
         .done   (setup_done),
         .none   (setup_none)
     );
-
-    wire setting_up = setup_go || setup_busy || setup_done;
 
     // `start`, `clear` and `tex_flush` are registers, so the rest sees them
     // one clock after the write (`start` two); `busy` covers those clocks too. `working` is gathered
@@ -317,6 +322,7 @@ module rast_regs #(
         fog_we     <= 1'b0;
         param_we   <= 1'b0;
         setup_go   <= 1'b0;
+        if (setup_done) setting_up <= 1'b0;
         if (param_we) params[16*param_at +: 16] <= param_word;
         if (setup_wr) begin                 // (never with a word from the bus: `busy` keeps those away)
             param_we   <= 1'b1;
@@ -327,6 +333,7 @@ module rast_regs #(
         if (rst) begin
             count       <= '0;
             corners     <= 1'b0;
+            setting_up  <= 1'b0;
             dst_base    <= '0;
             dst_w       <= 11'(WIDTH);
             dst_h       <= 11'(HEIGHT);
@@ -381,7 +388,7 @@ module rast_regs #(
                     param_word <= bus_wdata[15:0];
                     if (count >= last) begin
                         count <= '0;
-                        if (corners) setup_go   <= 1'b1;
+                        if (corners) {setup_go, setting_up} <= 2'b11;
                         else         start_next <= 1'b1;
                     end else if (count == LAST_XY && corners) begin
                         count <= FIRST_Z;
