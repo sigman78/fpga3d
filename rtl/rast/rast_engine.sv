@@ -42,11 +42,13 @@
 //           the level chosen (less half a texel if the texture is
 //           filtered), and how large that level is
 //   21      which texel: u and v split into whole part and fraction and
-//           wrapped around at the level's size. Into the queue
+//           wrapped around at the level's width and height. Into the queue
 //   22..23  ... (rtl/rast/rast_queue.sv), in which a pixel stays for these
 //           two clocks if nothing is in its way
 //   24      out of the queue
-//   25      the texel's neighbours to the right and below
+//   25      the texel's neighbours to the right and below, and each one's
+//           bits where they go in a texel's place in the level; where the
+//           level begins
 //   26      where the four texels are in the memory: for each, the number
 //           of its block of 64 words and its place in the block. The
 //           texture cache is asked for the four
@@ -131,6 +133,7 @@ module rast_engine #(
     input  logic [AW-1:0]        dst_base,
     input  logic [10:0]          dst_w,
     input  logic [10:0]          dst_h,
+    input  logic [3:0]           dst_turns,  // in a texture's order: the bits that x and y take turns for
     input  logic                 depth_test,
     input  logic                 depth_write,
     input  logic                 shade,
@@ -150,8 +153,9 @@ module rast_engine #(
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic [AW-1:0]        tex_base,   // where the texture is in the memory: a multiple of 2**BLOCK
     /* verilator lint_on UNUSEDSIGNAL */
-    input  logic [3:0]           tex_n,      // the texture is 2**tex_n texels a side
-    input  logic                 tex_levels, // and its smaller copies follow it
+    input  logic [3:0]           tex_nu,     // the texture is 2**tex_nu texels wide
+    input  logic [3:0]           tex_nv,     //   and 2**tex_nv high,
+    input  logic                 tex_levels, //   and its smaller copies follow it
     output logic                 working,
     output logic                 pixel_in,   // one clock: a pixel has left the walk, for the counters
     output logic                 pixel_out,  // one clock: a pixel goes on to the memory
@@ -393,7 +397,7 @@ module rast_engine #(
         .t    (t),
         .q    (persp ? q : Q_ONE),
         .base (p_lod),
-        .last ((mip && tex_levels) ? tex_n : 4'd0),
+        .last ((mip && tex_levels) ? ((tex_nu > tex_nv) ? tex_nu : tex_nv) : 4'd0),
         .up   (again),
         .u    (u_div),
         .v    (v_div),
@@ -478,12 +482,21 @@ module rast_engine #(
     endfunction
     /* verilator lint_on UNUSEDSIGNAL */
 
-    // A pixel's number on a surface in Morton order (mode bit 8): the bits
-    // of x and y in turn. It takes the place of row * width + x in all that
-    // follows: the memory address, and the place in the depth buffer.
-    function automatic logic [19:0] in_turn(input logic [9:0] x, input logic [9:0] row_);
+    // A pixel's number on a surface in a texture's order (mode bit 8): the
+    // bits of x and y in turn for `turns` bits of each, and above them what
+    // is left of the two (which only the surface's longer side has, so
+    // either will do: both are taken). It takes the place of row * width +
+    // x in all that follows: the memory address, and the place in the depth
+    // buffer. sim/models/raster_model.py has it as `place_in`.
+    function automatic logic [19:0] in_turn(input logic [9:0] x, input logic [9:0] row_, input logic [3:0] turns);
         logic [19:0] number;
-        for (int j = 0; j < 10; j++) number[2*j +: 2] = {row_[j], x[j]};
+        logic [9:0]  either;
+        either = x | row_;
+        for (int i = 0; i < 20; i++) begin
+            if (5'(i) < {turns, 1'b0})   number[i] = i[0] ? row_[i/2] : x[i/2];
+            else if (i - int'(turns) < 10) number[i] = either[4'(i - int'(turns))];
+            else                         number[i] = 1'b0;
+        end
         return number;
     endfunction
 
@@ -509,17 +522,22 @@ module rast_engine #(
     /* verilator lint_off UNUSEDSIGNAL */
     logic [11:0]    uq_20, vq_20;      // u and v: 8 whole bits, 4 of the fraction
     /* verilator lint_on UNUSEDSIGNAL */
-    logic [3:0]     k_20;              // the level is 2**k_20 texels a side,
-    logic [TB-1:0]  mask_20;           //   and 2**k_20 - 1
-    logic [3:0]     k_21;
+    logic [3:0]     ku_20, kv_20;      // the level is 2**ku_20 texels wide and 2**kv_20 high,
+    logic [TB-1:0]  across_20;         //   and those less 1
+    logic [TB-1:0]  down_20;
+    logic [3:0]     ku_21, kv_21;
+    logic [3:0]     turns_21;          // the smaller of the two: u and v take turns for that many bits
     logic [3:0]     fl_20, fl_21;      // sixteenths of the way to the next level
     logic [TB-1:0]  u0_21, v0_21;      // the upper left texel
     logic [3:0]     fu_21, fv_21;      // the fractions of u and v
 
-    wire [3:0]      k_div = tex_n - level_div;     // the level is never above tex_n
+    // A level is half as wide and half as high as the one before, but not
+    // less than one texel.
+    wire [3:0]      ku_div = (tex_nu > level_div) ? tex_nu - level_div : 4'd0;
+    wire [3:0]      kv_div = (tex_nv > level_div) ? tex_nv - level_div : 4'd0;
 
     // The queue, and what comes out of it.
-    localparam int unsigned QW = 16 + 21 + 24 + 3 + 1 + 4 + 4 + 2 * TB + 8;
+    localparam int unsigned QW = 16 + 21 + 24 + 3 + 1 + 4 + 12 + 2 * TB + 8;
 
     logic           v_24;
     logic [15:0]    z_24;
@@ -528,7 +546,7 @@ module rast_engine #(
     logic [2:0]     t_24;
     logic           h_24;
     logic [3:0]     fl_24;
-    logic [3:0]     k_24;
+    logic [3:0]     ku_24, kv_24, turns_24;
     logic [TB-1:0]  u0_24, v0_24;
     logic [3:0]     fu_24, fv_24;
 
@@ -546,10 +564,13 @@ module rast_engine #(
     logic [DAW-1:0] pd [ASK+1:CMP];    //   its place in the depth buffer,
     logic           pk [ASK+1:CMP];    //   if it has one
 
-    logic [3:0]     k_25;              // the level is 2**k_25 texels a side
-    logic [TB-1:0]  u0_25, v0_25;      // the upper left texel,
-    logic [TB-1:0]  u1_25, v1_25;      //   and its neighbours to the right and below
-    logic [3:0]     odd [QO+2:HIT];    // the lowest bits of {v1, v0, u1, u0}: which quarter each texel is in
+    // Stage 25. A texel's place in its level is what u gives to it and
+    // what v gives to it, one on top of the other (`share` below): so the
+    // four texels' places are four pairs of these.
+    logic [2*TB-1:0] su0_25, su1_25;   // u's share for the upper left texel, and for its neighbour to the right
+    logic [2*TB-1:0] sv0_25, sv1_25;   // v's share for it, and for its neighbour below
+    logic [2*TB+1:0] start_25;         // where the level begins, counted from the texture's address
+    logic [7:0]      from [QO+2:HIT];  // which quarter each texel is in: lower right, lower left, upper right, upper left
     logic [15:0]    t00_30, t01_30, t10_30, t11_30;
     logic [11:0]    upper_31 [3];      // the upper two texels mixed, for each part; in sixteenths
     logic [11:0]    lower_31 [3];
@@ -582,50 +603,99 @@ module rast_engine #(
         .clk      (clk),
         .rst      (rst),
         .in_valid (pv[QIN]),
-        .in_data  ({pz[QIN], pa[QIN], pc[QIN], pt[QIN], ph[QIN], fl_21, k_21, u0_21, v0_21, fu_21, fv_21}),
+        .in_data  ({pz[QIN], pa[QIN], pc[QIN], pt[QIN], ph[QIN], fl_21, ku_21, kv_21, turns_21, u0_21, v0_21, fu_21, fv_21}),
         .hold     (cache_busy),
         .back     (lk_miss),
         .out_valid(v_24),
-        .out_data ({z_24, a_24, c_24, t_24, h_24, fl_24, k_24, u0_24, v0_24, fu_24, fv_24}),
+        .out_data ({z_24, a_24, c_24, t_24, h_24, fl_24, ku_24, kv_24, turns_24, u0_24, v0_24, fu_24, fv_24}),
         .done     (sv[HIT] && lk_hit)
     );
 
     // Where a texel is in the memory, counted from the texture's address
-    // (sim/models/raster_model.py, texel_place): in each pair of bits j,
-    // below the level's size v's and u's bit j; above it 01 for each larger
-    // picture that comes first; 00 in between. (A texture without smaller
-    // copies is drawn from level 0 only, which has no larger picture before
-    // it: whether there are copies need not be asked here.)
-    /* verilator lint_off UNUSEDSIGNAL */
-    function automatic logic [2*TB+1:0] place(input logic [3:0] n, input logic [3:0] size,
-                                              input logic [TB-1:0] u, input logic [TB-1:0] v);
-        logic [TB:0]     ue, ve;
-        logic [2*TB+1:0] where;
-        ue = {1'b0, u};
-        ve = {1'b0, v};
-        for (int j = 0; j <= TB; j++) begin
-            if (4'(j) < size)                    where[2*j +: 2] = {ve[j], ue[j]};
-            else if (4'(j) > size && 4'(j) <= n) where[2*j +: 2] = 2'b01;
-            else                                 where[2*j +: 2] = 2'b00;
+    // (sim/models/raster_model.py, texel_place): where its level begins,
+    // and in the level the bits of u and v in turn for as many bits as the
+    // level's shorter side has (`turns`), with what is left of the longer
+    // side above them. Nothing is added up for that:
+    //
+    // A texel's place in its level is `share` of u with `share` of v
+    // (`is_v`) on top: below 2 * turns each has every other bit, above it
+    // both have the same places, and only the longer side has bits there
+    // (u and v are cut to the level's sides before).
+    function automatic logic [2*TB-1:0] share(input logic [TB-1:0] x, input logic [3:0] turns, input logic is_v);
+        logic [2*TB-1:0] out;
+        for (int i = 0; i < 2 * TB; i++) begin
+            if (5'(i) < {turns, 1'b0})     out[i] = (i[0] == is_v) && x[i/2];
+            else if (i - int'(turns) < TB) out[i] = x[i - int'(turns)];
+            else                           out[i] = 1'b0;
         end
-        return where;
+        return out;
     endfunction
-    /* verilator lint_on UNUSEDSIGNAL */
 
-    // Stage 25's four texels, one for each quarter: the one of u0 and u1
-    // that has that lowest bit, and the same for v.
+    // And where a level begins is a 1 for each level before it, which are
+    // powers of two, each smaller than the one before: of this pattern for
+    // the texture, the bits above the level's own size. (For a square
+    // texture the pattern is every other bit. A texture without smaller
+    // copies is drawn from level 0 only, which has nothing before it:
+    // whether there are copies need not be asked here.)
+    function automatic logic [2*TB+1:0] starts(input logic [3:0] nu, input logic [3:0] nv);
+        logic [2*TB+1:0] out;
+        logic [3:0]      apart;
+        logic [4:0]      sum;
+        apart = (nu > nv) ? nu - nv : nv - nu;
+        sum   = 5'(nu) + 5'(nv);
+        for (int i = 0; i <= 2 * TB + 1; i++)
+            out[i] = (i < int'(apart)) || (i <= int'(sum) && i[0] == apart[0]);
+        return out;
+    endfunction
+
+    // The bits above bit `size`.
+    function automatic logic [2*TB+1:0] above(input logic [4:0] size);
+        logic [2*TB+1:0] out;
+        for (int i = 0; i <= 2 * TB + 1; i++) out[i] = (i > int'(size));
+        return out;
+    endfunction
+
+    wire [TB-1:0] across_24 = TB'((9'd1 << ku_24) - 9'd1);
+    wire [TB-1:0] down_24   = TB'((9'd1 << kv_24) - 9'd1);
+    wire [TB-1:0] u1_24     = (u0_24 + TB'(1)) & across_24;      // the neighbours to the right and below
+    wire [TB-1:0] v1_24     = (v0_24 + TB'(1)) & down_24;
+
+    // Stage 25's four texels. The cache is four memories, one for each
+    // value of an address's lowest two bits ("quarter"; the texture's
+    // address has none), and is asked for one word of each: the quarter
+    // gives those two bits itself, and is told the rest of the address.
+    // Where the level is two or more texels each way, the lowest two bits
+    // are the lowest of v and of u, so the four texels are in four
+    // quarters: quarter {b, a} gets the u of the two that has a for its
+    // lowest bit, and the v that has b.
+    //
+    // Where the level is one texel high (or wide), the texels are two, each
+    // twice, and the lowest two bits are both u's (or v's). The same rule
+    // still gives every quarter the right rest of the address. Two
+    // neighbours have the same rest, and then either will do, unless one
+    // ends in 11 and the other in 00: those are in quarters 3 and 0, which
+    // differ in both bits, so choosing by either bit tells them apart. (By
+    // bit 0 for u's share and bit 1 for v's, which is where the lowest bit
+    // of v is when there are two or more texels each way.) Which quarter
+    // each of the four texels then comes from is what its place's lowest
+    // two bits say: q00 and so on.
     logic [3:0]               need_25;
     logic [3:0][2*TB+1:0]     place_25;
-    wire  [TB-1:0]            mask_24 = TB'((9'd1 << k_24) - 9'd1);
+    wire  [1:0]               q00_25 = su0_25[1:0] | sv0_25[1:0] | start_25[1:0];
+    wire  [1:0]               q01_25 = su1_25[1:0] | sv0_25[1:0] | start_25[1:0];
+    wire  [1:0]               q10_25 = su0_25[1:0] | sv1_25[1:0] | start_25[1:0];
+    wire  [1:0]               q11_25 = su1_25[1:0] | sv1_25[1:0] | start_25[1:0];
 
     always_comb begin
         for (int qt = 0; qt < 4; qt++) begin
-            place_25[qt] = place(tex_n, k_25, (u0_25[0] == qt[0]) ? u0_25 : u1_25, (v0_25[0] == qt[1]) ? v0_25 : v1_25);
+            place_25[qt] = start_25 | (2*TB+2)'(((su0_25[0] == qt[0]) ? su0_25 : su1_25)
+                                              | ((sv0_25[1] == qt[1]) ? sv0_25 : sv1_25));
         end
-        // Without filtering only the upper left texel counts. (In a picture
-        // of one texel all four are that one, and so in one block.)
+        // Without filtering only the upper left texel counts. (With it, all
+        // four quarters are asked, also where the texels are only two: the
+        // other quarters' words are then in the same blocks as those two.)
         if (!texture)     need_25 = 4'b0000;
-        else if (!filter) need_25 = 4'b0001 << {v0_25[0], u0_25[0]};
+        else if (!filter) need_25 = 4'b0001 << q00_25;
         else              need_25 = 4'b1111;
     end
 
@@ -649,7 +719,7 @@ module rast_engine #(
         // What every stage up to the queue passes on.
         pv[0] <= emit && !rst;
         pz[0] <= z[31:16];
-        pa[0] <= morton ? {1'b0, in_turn(px[9:0], row_now)} : at;
+        pa[0] <= morton ? {1'b0, in_turn(px[9:0], row_now, dst_turns)} : at;
         pc[0] <= shade ? {r[23:16], g[23:16], b[23:16]} : wide(color);
         pt[0] <= dither ? 3'(bayer(row_now[1:0], px[1:0]) >> 1) : 3'd0;
         ph[0] <= two && !again;
@@ -667,15 +737,19 @@ module rast_engine #(
         // Half a texel is 8 in the fraction's 4 bits.
         uq_20   <= filter ? u_div - 12'd8 : u_div;
         vq_20   <= filter ? v_div - 12'd8 : v_div;
-        k_20    <= k_div;
-        fl_20   <= frac_div;
-        mask_20 <= TB'((9'd1 << k_div) - 9'd1);
+        ku_20     <= ku_div;
+        kv_20     <= kv_div;
+        fl_20     <= frac_div;
+        across_20 <= TB'((9'd1 << ku_div) - 9'd1);
+        down_20   <= TB'((9'd1 << kv_div) - 9'd1);
 
         // 21
-        k_21  <= k_20;
-        fl_21 <= fl_20;
-        u0_21 <= TB'(uq_20[11:4]) & mask_20;
-        v0_21 <= TB'(vq_20[11:4]) & mask_20;
+        ku_21    <= ku_20;
+        kv_21    <= kv_20;
+        turns_21 <= (ku_20 < kv_20) ? ku_20 : kv_20;
+        fl_21    <= fl_20;
+        u0_21    <= TB'(uq_20[11:4]) & across_20;
+        v0_21    <= TB'(vq_20[11:4]) & down_20;
         fu_21 <= filter ? uq_20[3:0] : 4'd0;
         fv_21 <= filter ? vq_20[3:0] : 4'd0;
 
@@ -716,11 +790,11 @@ module rast_engine #(
         end
 
         // 25
-        k_25  <= k_24;
-        u0_25 <= u0_24;
-        v0_25 <= v0_24;
-        u1_25 <= (u0_24 + TB'(1)) & mask_24;
-        v1_25 <= (v0_24 + TB'(1)) & mask_24;
+        su0_25   <= share(u0_24, turns_24, 1'b0);
+        su1_25   <= share(u1_24, turns_24, 1'b0);
+        sv0_25   <= share(v0_24, turns_24, 1'b1);
+        sv1_25   <= share(v1_24, turns_24, 1'b1);
+        start_25 <= starts(tex_nu, tex_nv) & above(5'(ku_24) + 5'(kv_24));
 
         // 26: the cache is asked. (The texture's address has no bits below
         // a block's size, so a texel's place in its block is that of its
@@ -731,14 +805,14 @@ module rast_engine #(
             lk_block[qt] <= tex_base[AW-1:BLOCK] + (AW - BLOCK)'(place_25[qt][2*TB+1:BLOCK]);
             lk_word[qt]  <= place_25[qt][BLOCK-1:2];
         end
-        odd[QO+2] <= {v1_25[0], v0_25[0], u1_25[0], u0_25[0]};
-        for (int i = QO + 3; i <= HIT; i++) odd[i] <= odd[i-1];
+        from[QO+2] <= {q11_25, q10_25, q01_25, q00_25};
+        for (int i = QO + 3; i <= HIT; i++) from[i] <= from[i-1];
 
         // 30: each texel from the quarter that its lowest bits say.
-        t00_30 <= lk_data[{odd[HIT][2], odd[HIT][0]}];
-        t01_30 <= lk_data[{odd[HIT][2], odd[HIT][1]}];
-        t10_30 <= lk_data[{odd[HIT][3], odd[HIT][0]}];
-        t11_30 <= lk_data[{odd[HIT][3], odd[HIT][1]}];
+        t00_30 <= lk_data[from[HIT][1:0]];
+        t01_30 <= lk_data[from[HIT][3:2]];
+        t10_30 <= lk_data[from[HIT][5:4]];
+        t11_30 <= lk_data[from[HIT][7:6]];
 
         // 31, 32
         for (int part = 0; part < 3; part++) begin

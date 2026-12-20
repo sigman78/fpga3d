@@ -181,10 +181,11 @@ what changes evenly across the screen, so the constant step is exact for perspec
 from a 4x4 pattern. An area whose colour lies between two of the memory's colours then comes
 out as a fine mix of the two, in the right proportion.
 
-**Texture.** A square picture of up to 256×256 texels, 16 bits each like the framebuffer's
-pixels. Textures live in the SDRAM, at any address that is a multiple of 64, as many as fit;
-the PC puts them there. u and v count in texels and wrap around at the texture's size, so a
-texture repeats.
+**Texture.** A picture of up to 256×256 texels, 16 bits each like the framebuffer's pixels.
+Its width and its height are each a power of two, and need not be the same: 128×16, 4×64, 256×1.
+Textures live in the SDRAM, at any address that is a multiple of 64, as many as fit; the PC
+puts them there. u and v count in texels and wrap around at the texture's width and height, so
+a texture repeats.
 
 A pixel needs its texels within a few clocks, every clock, and the SDRAM takes several clocks
 for a word and has other customers. So the rasteriser keeps copies of the parts of the textures
@@ -216,15 +217,34 @@ The PC puts the words in that order (`texture_words` in `raster.py`), and for th
 place is wiring. A patch of 16×16 texels then touches 9 blocks, where row after row it would
 touch 17 to 21.
 
+**Textures that are not square.** The bits of u and v can take turns only as long as both have
+bits left. In a texture that is wider than high they do so for as many bits as the height has,
+and the width's other bits follow above (and the other way round for one that is higher than
+wide). The picture is then a row of squares, one after the other, each in Morton order:
+
+```
+64 x 16:   [ 16x16 ][ 16x16 ][ 16x16 ][ 16x16 ]      words 0..255, 256..511, 512..767, 768..1023
+```
+
+Nothing is left empty for that: a texture of w × h texels is w × h words, whatever its shape,
+and only the texture as a whole is rounded up to a block. A block of 64 words is still a piece
+of texels that are needed together: 8×8 where the picture is 8 or more high, 16×4 where it is
+4 high, 32×2, and 64×1 for a single row. (The block is 64 words in a row of the memory; it has
+no shape of its own, and takes the picture's. That is why the block's size did not have to
+change for thin textures.) In the hardware the place is no longer wiring alone: how many bits
+take turns depends on the level, so each bit of a place is chosen among up to nine, in a stage
+of its own before the cache is asked (stage 25).
+
 **Drawing a texture.** A picture that the rasteriser has drawn is row after row, and so no
-texture. For that there is a mode bit: the surface is then in Morton order too, pixel (x, y)
-at the surface's address plus the bits of x and y in turn (a square surface, a power of two a
-side). In the hardware that is one choice at the pipeline's first stage, between row × width
-+ x and those bits; everything after it, the memory address and the place in the depth buffer,
-takes whichever it is given. `Raster.target(texture)` draws into a texture, and
-`Raster.make_levels(texture)` then draws its smaller copies, each from the one before: a square
-half the size, textured with the larger copy, filtered. Every pixel's centre then lies exactly
-where four texels meet, and the filter's mix of the four is their mean.
+texture. For that there is a mode bit: the surface is then in a texture's order too, pixel
+(x, y) at the surface's address plus the bits of x and y in turn (for as many bits as the
+surface's shorter side has, as in a texture; a surface whose sides are powers of two). In the
+hardware that is one choice at the pipeline's first stage, between row × width + x and those
+bits; everything after it, the memory address and the place in the depth buffer, takes
+whichever it is given. `Raster.target(texture)` draws into a texture, and
+`Raster.make_levels(texture)` then draws its smaller copies, each from the one before: a
+rectangle half the size, textured with the larger copy, filtered. Every pixel's centre then
+lies exactly where four texels meet, and the filter's mix of the four is their mean.
 
 The cache does not know when the SDRAM changes. Whoever writes texture words there says so
 afterwards (`Raster.textures_changed()`, one register bit), and the cache forgets everything,
@@ -243,8 +263,10 @@ is enlarged. With it, the pixel gets a mix of the four texels whose centres surr
 weighted by how near each is (bilinear filtering; 4 bits of u's and v's fraction are used). All
 four are needed in the same clock, so the cache is four memories, one for each combination of
 even and odd u and v, which in Morton order are an address's lowest two bits: of any four
-neighbouring texels, each memory holds exactly one. The four may be in up to four different
-blocks. The texture's colour is then multiplied by the triangle's, part by part, so a texture
+neighbouring texels, each memory holds exactly one. (Where a level is a single row or column
+of texels, the four are two, each twice, and an address's lowest two bits are the lowest two of
+u, or of v: the two neighbours are still in two different memories.) The four may be in up to
+four different blocks. The texture's colour is then multiplied by the triangle's, part by part, so a texture
 can be lit; white leaves it as it is.
 
 **Perspective.** Stepping u and v evenly across the screen, like the colours, is exact for a
@@ -286,8 +308,12 @@ reciprocal is being divided out, and a shift of u and v by the level at the end.
 the triangle's number at the triangle's middle; on a floor that fills the view the level is
 then within half a level of the exact one for each pixel.
 
-Each copy is in Morton order too, and since the sizes of the larger copies before it add up to
-a number with a 1 in every other bit, the place of a texel of any level is still wiring. The
+Each copy is half as wide and half as high as the one before, but not less than one texel:
+64×16 is followed by 32×8, 16×4, 8×2, 4×1, 2×1 and 1×1, and the last level is the longer side's.
+Each is in the same order as the texture, and where a level begins needs no adding up: the
+sizes of the levels before it are powers of two, each smaller than the one before, so their sum
+is a pattern of bits that depends only on the texture's shape (for a square one, a 1 in every
+other bit), of which a level takes the bits above its own size. The
 levels are what makes the cache work: without them a texture drawn small is read all over, a
 new block for nearly every pixel; with them, neighbouring pixels are neighbouring texels of
 some level, and a block serves about 64 pixels.

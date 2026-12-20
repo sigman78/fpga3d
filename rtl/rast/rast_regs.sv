@@ -22,11 +22,14 @@
 //                        [7] MIP levels: with texture, each pixel is drawn from
 //                            the smaller copy of the texture that fits its
 //                            size on the screen (if the texture has them)
-//                        [8] the surface is in Morton order, as textures are:
-//                            pixel (x, y) is at RAST_DST_BASE + the bits of
-//                            x and y in turn, and not at + y * width + x.
-//                            For drawing a texture: a square surface, a
-//                            power of two a side
+//                        [8] the surface is in a texture's order ("Morton
+//                            order"): pixel (x, y) is at RAST_DST_BASE + the
+//                            bits of x and y in turn, and not at + y * width
+//                            + x. They take turns for as many bits as the
+//                            shorter side's logarithm (rounded down) says,
+//                            and the rest of the longer side follows above.
+//                            For drawing a texture: a surface whose sides
+//                            are powers of two
 //                        [9] fog: the colour is moved towards RAST_FOG_COLOR,
 //                            as far as the fog table says for the pixel's
 //                            depth (rtl/rast/rast_fog.sv)
@@ -40,11 +43,13 @@
 //   +0x18 RAST_TEX_BASE  [23:6] memory word address of the texture that
 //                               triangles are drawn with: a multiple of 64
 //                               (bits 5:0 are not kept)
-//   +0x1C RAST_TEX_SIZE  [3:0] n: it is 2**n x 2**n words (n above the largest
-//                              there is, is taken as the largest)
-//                        [4] and has its smaller copies ("MIP levels"), which
-//                            follow it in the memory: 2**(n-1) x 2**(n-1)
-//                            words, and so on down to one
+//   +0x1C RAST_TEX_SIZE  [3:0] its width is 2**this, [7:4] its height
+//                              2**this (each: above the largest there is, is
+//                              taken as the largest)
+//                        [8] and has its smaller copies ("MIP levels"), which
+//                            follow it in the memory: each half as wide and
+//                            half as high as the one before, but not less
+//                            than 1, down to one word
 //   +0x20 RAST_TEX_FETCHES read  how many blocks of 64 texture words have been
 //                               fetched from the memory since the last
 //                               "forget" (or reset)
@@ -134,6 +139,8 @@ module rast_regs #(
     output logic [AW-1:0]          dst_base,
     output logic [10:0]            dst_w,
     output logic [10:0]            dst_h,
+    output logic [3:0]             dst_turns,  // for a surface in a texture's order: the shorter
+                                               //   side's logarithm, rounded down
     output logic                   depth_test,
     output logic                   depth_write,
     output logic                   shade,
@@ -151,8 +158,9 @@ module rast_regs #(
     output logic [7:0]             fog_value,
     output logic [15:0]            color,
     output logic [AW-1:0]          tex_base,
-    output logic [3:0]             tex_n,      // the texture is 2**tex_n texels a side
-    output logic                   tex_levels  // and its smaller copies follow it
+    output logic [3:0]             tex_nu,     // the texture is 2**tex_nu texels wide
+    output logic [3:0]             tex_nv,     //   and 2**tex_nv high,
+    output logic                   tex_levels  //   and its smaller copies follow it
 );
     localparam logic [7:0] A_CTRL     = 8'h00;
     localparam logic [7:0] A_DST_BASE = 8'h04;
@@ -182,6 +190,24 @@ module rast_regs #(
     function automatic logic [10:0] size(input logic [10:0] field);
         return field[10] ? 11'd1024 : field;
     endfunction
+
+    // A texture side's logarithm, stopped at the largest there is.
+    function automatic logic [3:0] side(input logic [3:0] field);
+        return (field > 4'(TB)) ? 4'(TB) : field;
+    endfunction
+
+    // The logarithm of a size, rounded down (0 for a size of 0).
+    function automatic logic [3:0] log2(input logic [10:0] number);
+        logic [3:0] n;
+        n = 4'd0;
+        for (int i = 1; i <= 10; i++) if (number[i]) n = 4'(i);
+        return n;
+    endfunction
+
+    // The surface's sizes change only between drawings: this is a clock
+    // behind them, which nobody sees (a triangle starts two clocks after
+    // its last word at the earliest).
+    always_ff @(posedge clk) dst_turns <= log2((dst_w < dst_h) ? dst_w : dst_h);
 
     logic [5:0] count;   // the place in the list of the next parameter word
     wire  [5:0] last = texture ? (mip ? LOD : persp ? LAST_Q : LAST_UV) : shade ? LAST_RGB : LAST_Z;
@@ -251,7 +277,8 @@ module rast_regs #(
             fog_color   <= '0;
             color       <= '0;
             tex_base    <= '0;
-            tex_n       <= '0;
+            tex_nu      <= '0;
+            tex_nv      <= '0;
             tex_levels  <= 1'b0;
         end else if (bus_valid && bus_write && !busy) begin
             unique case (bus_addr)
@@ -277,8 +304,9 @@ module rast_regs #(
                 A_COLOR: color <= bus_wdata[15:0];
                 A_TEX_BASE: tex_base <= {bus_wdata[AW-1:BLOCK], BLOCK'(0)};
                 A_TEX_SIZE: begin
-                    tex_n      <= (bus_wdata[3:0] > 4'(TB)) ? 4'(TB) : bus_wdata[3:0];
-                    tex_levels <= bus_wdata[4];
+                    tex_nu     <= side(bus_wdata[3:0]);
+                    tex_nv     <= side(bus_wdata[7:4]);
+                    tex_levels <= bus_wdata[8];
                 end
                 A_PARAM: begin
                     param_we   <= 1'b1;
@@ -311,7 +339,7 @@ module rast_regs #(
             A_PARAM:    bus_rdata = {26'd0, count};
             A_COLOR:    bus_rdata = {16'd0, color};
             A_TEX_BASE: bus_rdata = 32'(tex_base);
-            A_TEX_SIZE: bus_rdata = {27'd0, tex_levels, tex_n};
+            A_TEX_SIZE: bus_rdata = {23'd0, tex_levels, tex_nv, tex_nu};
             A_FETCHES:  bus_rdata = fetches;
             default:    bus_rdata = '0;
         endcase

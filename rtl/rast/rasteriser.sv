@@ -66,6 +66,7 @@ module rasteriser #(
     logic [16*PARAMS-1:0] params;
     logic [AW-1:0]        dst_base;
     logic [10:0]          dst_w, dst_h;
+    logic [3:0]           dst_turns;
     logic                 depth_test, depth_write, shade, dither, texture, filter, persp, mip, morton, fog;
     logic                 trilin;
     logic [15:0]          fog_color;
@@ -74,7 +75,7 @@ module rasteriser #(
     logic [7:0]           fog_value;
     logic [15:0]          color;
     logic [AW-1:0]        tex_base;
-    logic [3:0]           tex_n;
+    logic [3:0]           tex_nu, tex_nv;
     logic                 tex_levels;
     logic [31:0]          fetches;
 

@@ -307,6 +307,16 @@ Phase 6:
    cache gives four texels a clock), and a new stage keeps the first visit's colour and mixes
    the second with it: 40 stages, two clocks a pixel. `Raster.trilinear()`; on in the demo
    (`--no-trilinear` shows the lines across the floor).
+10. Done: textures that are not square (`docs/hist/2026-12-19-non-square-textures.md`). Asked
+    for by the user with the trilinear filtering and ahead of anything more for alpha. `TEX_SIZE` has a width and a height, each a
+    power of two up to 256 (and the bit for the smaller copies has moved to bit 8). u and v take
+    turns for as many bits as the shorter side has, and the longer side's other bits follow: a
+    texture of w × h is w × h words, and a block of 64 words is 8×8, 16×4, 32×2 or 64×1 texels by
+    itself. The user had proposed smaller blocks (8×4 or 4×4) against padding in thin textures;
+    with this order there is no padding inside a texture, so the block stayed at 64 words. The
+    smaller copies stop at 1 on the shorter side while the longer goes on. A surface in a
+    texture's order can be any two powers of two, so such textures can be drawn and their copies
+    made. The demo has a 128×16 band at the back (`--no-frieze`).
 
 Next (see "Changes from the original outline", 8):
 
@@ -319,15 +329,7 @@ Next (see "Changes from the original outline", 8):
    textures ahead of it. The paths that fail are the old ones of item 7, not the new unit's:
    **bring it back after the simplification round has dealt with those.** Alpha is one value
    per triangle; not built: alpha per corner, alpha in textures, an alpha test.
-2. **Next.** Asked for by the user on 2026-12-19, with the trilinear filtering and ahead of
-   anything more for alpha: **textures that are not square.** `TEX_SIZE` has one size, a power of two,
-   for both directions. Wanted: a width and a height, each a power of two. What it touches:
-   the wrapping (a mask per direction), the texels' order in the memory (Morton order
-   interleaves u and v bit by bit, which only works while both have bits left: the longer
-   side's upper bits go on top), the smaller copies (the shorter side stops at 1 while the
-   longer goes on), the choice of level, and `texture_words`, `Textures` and `make_levels` in
-   the library.
-3. Asked about by the user on 2026-12-19, not yet asked for: **the model as a stand-in for the
+2. Asked about by the user on 2026-12-19, not yet asked for: **the model as a stand-in for the
    board**, for trying out demos and for debugging without it. The model already draws what
    the FPGA draws, and the library already runs on it in the tests; missing are a `--sim`
    switch (a link with the board's registers and memory), a window or picture files to look

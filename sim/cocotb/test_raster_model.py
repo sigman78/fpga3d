@@ -541,17 +541,32 @@ def test_words_fit_for_the_largest_triangles():
 TEX_AT = 0x200000     # where the tests keep a texture in the memory
 
 
+def where_in(width, height, u, v):
+    """Where texel u, v of a width x height picture is kept, said another
+    way than the model says it: the picture is a row of squares if it is
+    wider than high (a column, if higher than wide), one square after the
+    other and each in Morton order."""
+    side = min(width, height)
+    return (u // side + v // side) * side * side + rm.morton(u % side, v % side)
+
+
 def put_texture(mem, texels, base=TEX_AT):
     """Put a texture's words into the memory, where the rasteriser looks
-    for them (in Morton order), without the memory counting them as drawing.
-    `texels` is a list of rows."""
+    for them, without the memory counting them as drawing. `texels` is a
+    list of rows."""
     for v, row in enumerate(texels):
         for u, word in enumerate(row):
-            dict.__setitem__(mem, base + rm.morton(u, v), word)
+            dict.__setitem__(mem, base + where_in(len(row), len(texels), u, v), word)
+
+
+def both(size):
+    """A size's width and height: one number is a square."""
+    return (size, size) if isinstance(size, int) else size
 
 
 def random_texture(rng, size):
-    return [[rng.getrandbits(16) for _ in range(size)] for _ in range(size)]
+    width, height = both(size)
+    return [[rng.getrandbits(16) for _ in range(width)] for _ in range(height)]
 
 
 def parts(word):
@@ -594,7 +609,7 @@ def test_texture_pixel_for_texel():
                 put_texture(mem, texels)
                 r.depth(test=False, write=False)
                 r.texture(TEX_AT, size, filter=filtered)
-                assert link.read(raster.RAST_TEX_SIZE) == size.bit_length() - 1
+                assert link.read(raster.RAST_TEX_SIZE) == (size.bit_length() - 1) * 0x11
                 assert link.read(raster.RAST_TEX_BASE) == TEX_AT
                 quad(r, 0, 0, size, size, 0, 0, size, size, w=w)
                 assert sorted(mem.log) == [(y * size + x, texels[y][x]) for y in range(size) for x in range(size)]
@@ -969,9 +984,13 @@ def test_texture_in_the_memory():
 
     # This model's largest texture is 32 x 32.
     r.texture(TEX_AT, 64)
-    assert link.read(raster.RAST_TEX_SIZE) == 5
-    link.write(raster.RAST_TEX_SIZE, 15)
-    assert link.read(raster.RAST_TEX_SIZE) == 5
+    assert link.read(raster.RAST_TEX_SIZE) == 0x55
+    link.write(raster.RAST_TEX_SIZE, 0xFFFFFEFF)
+    assert link.read(raster.RAST_TEX_SIZE) == 0x55
+    link.write(raster.RAST_TEX_SIZE, 0x1F3)
+    assert link.read(raster.RAST_TEX_SIZE) == 0x153
+    link.write(raster.RAST_TEX_SIZE, 0x2E)
+    assert link.read(raster.RAST_TEX_SIZE) == 0x25
 
 
 # ---- smaller copies of the texture ---------------------------------------------
@@ -980,18 +999,18 @@ def put_levels(mem, levels, base=TEX_AT):
     other. `levels` is a list of pictures, each a list of rows."""
     for picture in levels:
         put_texture(mem, picture, base)
-        base += len(picture) ** 2
+        base += len(picture) * len(picture[0])
 
 
 def random_levels(rng, size):
     """A texture of random words, and smaller copies that are random too
     (so nothing but the right texel of the right level gives the right word)."""
-    return [random_texture(rng, size >> level) for level in range(size.bit_length())]
+    return [random_texture(rng, sides) for sides in raster.level_sizes(size)]
 
 
 def numbered_levels(size):
     """Level k is k + 1 all over: a pixel shows which level it came from."""
-    return [[[level + 1] * (size >> level)] * (size >> level) for level in range(size.bit_length())]
+    return [[[level + 1] * width] * height for level, (width, height) in enumerate(raster.level_sizes(size))]
 
 
 def test_where_texels_are():
@@ -1012,7 +1031,7 @@ def test_where_texels_are():
         for level, picture in enumerate(levels):
             for v, row in enumerate(picture):
                 for u, word in enumerate(row):
-                    place = rm.texel_place(n, n - level, u, v)
+                    place = rm.texel_place(n, n, level, u, v)
                     assert dict.__getitem__(mem, TEX_AT + place) == word
                     places[place] = (level, u >> 3, v >> 3)
         assert sorted(places) == list(range(rm.pyramid_words(n)))
@@ -1020,7 +1039,7 @@ def test_where_texels_are():
             squares = {places[at] for at in range(block, min(block + 64, rm.pyramid_words(n)))}
             assert len(squares) == 1 or {level for level, _u, _v in squares} <= {n - 2, n - 1, n}
         r.texture(TEX_AT, size, levels=True)
-        assert link.read(raster.RAST_TEX_SIZE) == n | 16
+        assert link.read(raster.RAST_TEX_SIZE) == n * 0x11 | 256
     assert [rm.pyramid_words(n) for n in (0, 1, 2, 8)] == [1, 5, 21, 87381]
     # The library's words for a picture are those places' words, in order.
     picture = random_texture(rng, 16)
@@ -1053,9 +1072,11 @@ def test_texture_words_levels():
     assert raster.texture_words(sum(picture, []), 8) == words
     assert raster.texture_words([[7]]) == [7]
     import pytest
-    for wrong in ([[1, 2, 3]] * 3, [[1, 2]] * 4):
+    for wrong in ([[1, 2, 3]] * 3, [[1, 2], [1, 2, 3, 4]], [[1] * 512]):
         with pytest.raises(ValueError):
             raster.texture_words(wrong)
+    with pytest.raises(ValueError):
+        raster.texture_words([1] * 9, (4, 2))
 
 
 def test_mip_level_from_q():
@@ -1386,9 +1407,10 @@ def test_textures_one_after_the_other():
 
     # A Texture is taken where an address and a size were.
     r.texture(tiles, filter=True)
-    assert (model.tex_base, model.tex_n, model.tex_levels, bool(model.mode & rm.MODE_FILTER)) == (tiles.base, 6, False, True)
+    assert (model.tex_base, model.tex_nu, model.tex_nv, model.tex_levels) == (tiles.base, 6, 6, False)
+    assert model.mode & rm.MODE_FILTER
     r.texture(crate)
-    assert (model.tex_base, model.tex_n, model.tex_levels) == (crate.base, 4, True)
+    assert (model.tex_base, model.tex_nu, model.tex_nv, model.tex_levels) == (crate.base, 4, 4, True)
 
     # As many 64 x 64 textures with their copies as the FPGA keeps blocks
     # for: 11 of 86 blocks fit with those above, the twelfth does not. Until
@@ -1445,26 +1467,31 @@ def test_surface_in_a_textures_order():
     row after row: the same triangles give the same pixel the same word,
     with depth test, shading and dithering."""
     import pytest
-    for size, seed in ((16, 50), (64, 51), (1, 52), (2, 53)):
+    for size, seed in ((16, 50), (64, 51), (1, 52), (2, 53), ((32, 8), 54), ((4, 64), 55), ((16, 1), 56), ((1, 8), 57),
+                       ((2, 1), 58), ((64, 32), 59)):
         pictures = []
+        width, height = both(size)
         for morton in (False, True):
             rng = random.Random(seed)
-            mem, model, link, r = setup(size, size, 0x3000)
-            r.target(0x3000, size, size, morton=morton)
+            mem, model, link, r = setup(width, height, 0x3000)
+            r.target(0x3000, width, height, morton=morton)
             assert bool(model.mode & rm.MODE_MORTON) == morton
             r.clear_depth()
             r.dither()
             for _ in range(12):
-                tri = random_triangle(rng, size, size)
+                tri = random_triangle(rng, width, height)
                 if rng.random() < 0.5:
                     r.triangle(*tri, colors=random_colours(rng))
                 else:
                     r.triangle(*tri, color=rng.getrandbits(16))
-            place = (lambda x, y: rm.morton(x, y)) if morton else (lambda x, y: y * size + x)
-            assert all(0x3000 <= addr < 0x3000 + size * size for addr in mem)
-            pictures.append([[mem.get(0x3000 + place(x, y)) for x in range(size)] for y in range(size)])
+            place = (lambda x, y: where_in(width, height, x, y)) if morton else (lambda x, y: y * width + x)
+            assert all(0x3000 <= addr < 0x3000 + width * height for addr in mem)
+            pictures.append([[mem.get(0x3000 + place(x, y)) for x in range(width)] for y in range(height)])
             written = len(mem)
-        assert pictures[0] == pictures[1] and (written > size * size // 5 or size < 16)
+        assert pictures[0] == pictures[1] and (written > width * height // 5 or width * height < 256)
+    # How many bits take turns: the shorter side's logarithm, rounded down.
+    assert [rm.surface_turns(*size) for size in ((16, 16), (32, 8), (8, 32), (1, 64), (320, 240), (0, 5), (1024, 1024))] \
+        == [4, 3, 3, 0, 7, 0, 10]
     assert rm.morton(5, 3) == 0b011011 and raster.MODE_MORTON == rm.MODE_MORTON == 256
     # The largest: 1024 a side, a few pixels in its far corner and where its halves meet.
     mem, model, link, r = setup(1024, 1024, 0x100000)
@@ -1475,8 +1502,8 @@ def test_surface_in_a_textures_order():
         assert all(mem[0x100000 + rm.morton(x + dx, y + dy)] == x for dx, dy in ((0, 0), (1, 0), (0, 1)))
     assert len(mem) == 4 * 3 and max(mem) == 0x100000 + rm.morton(1020, 1022) == 0x1FFFF8
     mem, model, link, r = setup(40, 30)
-    for width, height in ((40, 30), (32, 16), (24, 24)):
-        with pytest.raises(ValueError, match="square"):
+    for width, height in ((40, 30), (32, 24), (24, 24), (0, 16)):
+        with pytest.raises(ValueError, match="powers of two"):
             r.target(0, width, height, morton=True)
 
 
@@ -1532,8 +1559,8 @@ def test_a_drawn_texture_and_its_copies():
     assert not model.mode & rm.MODE_FILTER and model.mode & rm.MODE_DEPTH_TEST and model.mode & rm.MODE_DEPTH_WRITE
     assert model.depth == [0] * len(model.depth)
     r.depth(test=False, write=False)
-    assert (model.tex_base, model.tex_n, model.tex_levels) == (first.base, 4, False)
-    assert (r._mip, r._level, r._tex_size, r._tex_levels) == (1.5, None, 16, False)
+    assert (model.tex_base, model.tex_nu, model.tex_nv, model.tex_levels) == (first.base, 4, 4, False)
+    assert (r._mip, r._level, r._tex_size, r._tex_levels) == (1.5, None, (16, 16), False)
 
     # Back to the screen: said once more only if something was drawn into a texture since.
     del link.sent[:]
@@ -1813,3 +1840,234 @@ def test_trilinear():
     assert all(drawn_texture.base <= addr < drawn_texture.base + 20 for addr in mem.reads) and len(mem.reads) == 4 * (4 + 1)
     assert mem[drawn_texture.base + 16] == raster_color(68, 8, 8) and mem[drawn_texture.base + 17] == raster_color(8, 8, 8)
     del rng
+
+
+# ---- textures that are not square ----------------------------------------------------
+SHAPES = [(8, 2), (2, 8), (16, 1), (1, 4), (64, 16), (4, 32), (2, 1), (1, 2), (32, 4)]
+
+
+def size_word(width, height, levels=False):
+    """What RAST_TEX_SIZE holds for a texture."""
+    return (width.bit_length() - 1) | (height.bit_length() - 1) << 4 | (256 if levels else 0)
+
+
+def test_not_square_pixel_for_texel():
+    """A texture that is wider than high, or higher than wide, drawn at its
+    own size: every pixel is its texel, filtered or not. Drawn over more
+    than its size it repeats, across after its width and down after its
+    height; and from far out in the texture just the same."""
+    rng = random.Random(70)
+    for width, height in SHAPES:
+        texels = random_texture(rng, (width, height))
+        for filtered in (False, True):
+            for w in (None, 1, 0.37):
+                mem, model, link, r = setup(width, height)
+                put_texture(mem, texels)
+                r.depth(test=False, write=False)
+                r.texture(TEX_AT, (width, height), filter=filtered)
+                assert link.read(raster.RAST_TEX_SIZE) == size_word(width, height)
+                quad(r, 0, 0, width, height, 0, 0, width, height, w=w)
+                assert sorted(mem.log) == [(y * width + x, texels[y][x]) for y in range(height) for x in range(width)]
+
+                for far_u, far_v in ((0, 0), (40 * width, -24 * height)):
+                    mem, model, link, r = setup(3 * width, 3 * height)
+                    put_texture(mem, texels)
+                    r.depth(test=False, write=False)
+                    r.texture(TEX_AT, (width, height), filter=filtered)
+                    quad(r, 0, 0, 3 * width, 3 * height, far_u - width, far_v - 2 * height, far_u + 2 * width, far_v + height, w=w)
+                    assert sorted(mem.log) == [(y * 3 * width + x, texels[y % height][x % width])
+                                               for y in range(3 * height) for x in range(3 * width)], f"{width} {height} {w}"
+
+
+def test_not_square_filtered():
+    """Half a texel off both ways every pixel is the mean of four texels:
+    its own, the next to the right and the two below those, each wrapping
+    around at its own side's length. In a texture one texel high the two
+    below are the same two again (and so with one texel wide)."""
+    rng = random.Random(72)
+    for width, height in SHAPES:
+        texels = random_texture(rng, (width, height))
+        for w in (None, 3):
+            mem, model, link, r = setup(width, height)
+            put_texture(mem, texels)
+            r.depth(test=False, write=False)
+            r.texture(TEX_AT, (width, height), filter=True)
+            quad(r, 0, 0, width, height, 0.5, 0.5, width + 0.5, height + 0.5, w=w)
+            expected = [(y * width + x, mean565([texels[(y + dy) % height][(x + dx) % width] for dy in (0, 1) for dx in (0, 1)]))
+                        for y in range(height) for x in range(width)]
+            assert sorted(mem.log) == expected, f"{width} {height}"
+
+
+def test_not_square_levels():
+    """The smaller copies of a texture that is not square: each half as
+    wide and half as high, but not less than one, down to a single texel.
+    Each copy named and drawn at its own size gives its texels; the level
+    goes by how many texels a pixel covers, the last one is the longer
+    side's; and a mix of two is between them exactly."""
+    assert raster.level_sizes((64, 16)) == [(64, 16), (32, 8), (16, 4), (8, 2), (4, 1), (2, 1), (1, 1)]
+    assert raster.level_sizes((2, 8)) == [(2, 8), (1, 4), (1, 2), (1, 1)]
+    assert raster.level_sizes(4) == [(4, 4), (2, 2), (1, 1)] and raster.level_sizes((8, 2), levels=False) == [(8, 2)]
+    rng = random.Random(71)
+    for width, height in SHAPES:
+        levels = random_levels(rng, (width, height))
+        assert len(levels) == max(width, height).bit_length()
+        for level, picture in enumerate(levels):
+            w, h = len(picture[0]), len(picture)
+            for filtered in (False, True):
+                mem, model, link, r = setup(w, h)
+                put_levels(mem, levels)
+                r.depth(test=False, write=False)
+                r.texture(TEX_AT, (width, height), filter=filtered, levels=True)
+                assert link.read(raster.RAST_TEX_SIZE) == size_word(width, height, True)
+                r.mip(level=level)
+                quad(r, 0, 0, w, h, 0, 0, width, height)
+                assert sorted(mem.log) == [(y * w + x, picture[y][x]) for y in range(h) for x in range(w)], \
+                    f"{width} {height} level {level}"
+
+    # By the size on the screen: 8 x 8 pixels that show so many texels each way.
+    for size, cases in (((64, 16), (((1, 1), 0), ((4, 1), 2), ((1, 4), 2), ((2, 2), 1), ((16, 4), 4), ((64, 64), 6),
+                                    ((500, 500), 6), ((0.25, 0.25), 0))),
+                        ((4, 32), (((1, 1), 0), ((8, 8), 3), ((32, 32), 5), ((500, 500), 5), ((16, 1), 4)))):
+        for (across, down), level in cases:
+            for filtered in (False, True):
+                mem, model, link, r = setup(8, 8)
+                put_levels(mem, numbered_levels(size))
+                r.depth(test=False, write=False)
+                r.texture(TEX_AT, size, filter=filtered, levels=True)
+                quad(r, 0, 0, 8, 8, 0, 0, across * 8, down * 8)
+                assert {value for _at, value in mem.log} == {level + 1} and len(mem.log) == 64, f"{size} {across} {down}"
+
+    # Between two copies, each of one colour: the mix by sixteenths.
+    colours = [rng.getrandbits(16) for _ in range(7)]
+    one_colour = [[[colours[level]] * w] * h for level, (w, h) in enumerate(raster.level_sizes((64, 16)))]
+    for sixteenths in range(0, 6 * 16 + 9, 7):
+        mem, model, link, r = setup(8, 8)
+        put_levels(mem, one_colour)
+        r.depth(test=False, write=False)
+        r.texture(TEX_AT, (64, 16), filter=True, levels=True)
+        r.trilinear()
+        r.mip(level=sixteenths / 16)
+        quad(r, 0, 0, 8, 8, 0, 0, 64, 16)
+        own, frac = min(sixteenths >> 4, 6), sixteenths & 15
+        a, b = rm.expand565(colours[own]), rm.expand565(colours[min(own + 1, 6)])
+        mix = rm.to565(*[x + (((y - x) * frac) >> 4) for x, y in zip(a, b)], 0, 0, False)
+        assert {value for _at, value in mem.log} == {mix}, sixteenths
+
+
+def test_not_square_where_texels_are():
+    """Every texel of every level of every shape is where the model and
+    the library say: in a row (or column) of squares, each in Morton order,
+    one level after the other, and no word between them is left out. 64
+    words in a row are a piece 8 x 8 of a picture that is 8 or more high,
+    16 x 4 of one that is 4 high, and so on to 64 x 1."""
+    import pytest
+    for nu in range(9):
+        for nv in range(9):
+            width, height = 1 << nu, 1 << nv
+            at, quick = 0, width * height > 4096
+            for level, (w, h) in enumerate(raster.level_sizes((width, height))):
+                assert rm.level_sides(nu, nv, level) == (w.bit_length() - 1, h.bit_length() - 1)
+                assert rm.level_start(nu, nv, level) == at
+                seen = set()
+                for v in range(0, h, 7 if quick else 1):          # (the largest: every seventh row)
+                    for u in range(w):
+                        place = at + where_in(w, h, u, v)
+                        assert rm.texel_place(nu, nv, level, u, v) == place == at + raster.place_in(w, h, u, v)
+                        seen.add(place)
+                assert quick or seen == set(range(at, at + w * h))
+                at += w * h
+            assert rm.pyramid_words(nu, nv) == at and raster.texture_room((width, height)) == -(-at // 64) * 64
+            assert raster.texture_room((width, height), levels=False) == -(-width * height // 64) * 64
+    assert rm.pyramid_words(8) == rm.pyramid_words(8, 8) == 87381 and rm.pyramid_words(8, 0) == 511
+    assert [raster.texture_room(size) for size in ((256, 1), (64, 16), (8, 2), (1, 256))] == [512, 1408, 64, 512]
+
+    for (width, height), piece in (((64, 16), (8, 8)), ((32, 8), (8, 8)), ((64, 4), (16, 4)), ((4, 64), (4, 16)),
+                                   ((128, 2), (32, 2)), ((256, 1), (64, 1)), ((1, 128), (1, 64))):
+        blocks = {}
+        for v in range(height):
+            for u in range(width):
+                blocks.setdefault(where_in(width, height, u, v) // 64, []).append((u, v))
+        for texels in blocks.values():
+            us, vs = {u for u, _v in texels}, {v for _u, v in texels}
+            assert (max(us) - min(us) + 1, max(vs) - min(vs) + 1, len(texels)) == (*piece, 64)
+
+    # The library's words for a picture are those places' words; its
+    # smaller copies are means of four, or of two where a side is down to one.
+    rng = random.Random(73)
+    picture = random_texture(rng, (16, 4))
+    words = raster.texture_words(picture, levels=False)
+    assert len(words) == 64 and all(words[where_in(16, 4, u, v)] == picture[v][u] for v in range(4) for u in range(16))
+    assert raster.texture_words(sum(picture, []), (16, 4), levels=False) == words
+    assert raster.texture_words(picture)[:64] == words and len(raster.texture_words(picture)) == rm.pyramid_words(4, 2)
+    red, blue = stored(255, 0, 0), stored(0, 0, 255)
+    halves = raster.texture_words([[red] * 4 + [blue] * 4] * 2)
+    assert halves[:16] == [red] * 8 + [blue] * 8 and halves[16:20] == [red, red, blue, blue] and halves[20:22] == [red, blue]
+    assert [abs(part - want) <= 4 for part, want in zip(parts(halves[22]), (128, 0, 128))] == [True] * 3 and len(halves) == 23
+    column = raster.texture_words([[red], [red], [blue], [blue]])
+    assert column[:4] == [red, red, blue, blue] and column[4:6] == [red, blue] and len(column) == 7
+    assert raster.texture_words([[0x1234] * 32] * 2) == [0x1234] * rm.pyramid_words(5, 1)
+    for wrong in ((3, 4), (512, 1), (0, 4), (4, 0), 6, (8, 2.0)):
+        with pytest.raises(ValueError):
+            raster.sides(wrong)
+    assert raster.sides(8) == (8, 8) and raster.sides((8, 2)) == (8, 2)
+
+
+def test_not_square_drawn_and_placed():
+    """Textures places a texture that is not square like any other, in as
+    many words as it has texels; and one can be drawn: its words are where
+    a texture's are, and make_levels draws its smaller copies, each texel
+    the mean of the four of the copy before that it covers, or of the two
+    where that copy is one row or column."""
+    import pytest
+    rng = random.Random(74)
+    mem, model, link, r = setup(64, 48, 0)
+    textures = raster.Textures(r, 0x8000)
+    strip = textures.add(random_texture(rng, (64, 2)), levels=False)
+    assert strip == (0x8000, (64, 2), False) and textures.next == 0x8000 + 128
+    banner = textures.add(random_texture(rng, (32, 8)))
+    assert banner == (0x8080, (32, 8), True) and textures.next == 0x8080 + 384        # 256 + 64 + 16 + 4 + 2 + 1: 343
+    assert dict.__getitem__(mem, banner.base + 256 + 64 + 16 + 4 + 2) is not None
+    assert textures.room((16, 16)).size == 16
+    for wrong in ((3, 4), (512, 2), 0):
+        with pytest.raises(ValueError):
+            textures.room(wrong)
+    with pytest.raises(ValueError):
+        r.texture(0x8000, (8, 3))
+    r.texture(strip, filter=True)
+    assert (model.tex_base, model.tex_nu, model.tex_nv, model.tex_levels) == (strip.base, 6, 1, False)
+    r.texture(banner)
+    assert (model.tex_base, model.tex_nu, model.tex_nv, model.tex_levels) == (banner.base, 5, 3, True)
+
+    flush = (raster.RAST_CTRL - raster.RAST, raster.CTRL_FLUSH_TEX)
+    for size in ((16, 4), (2, 8), (32, 1), (1, 4), (8, 16)):
+        width, height = size
+        mem, model, link, r = setup(64, 48, 0)
+        textures = raster.Textures(r, 0x8000)
+        first = textures.add(random_texture(rng, size), levels=False)
+        drawn = textures.room(size)
+        r.depth(test=False, write=False)
+        r.filter(False)
+        r.texture(first)
+        r.target(drawn)
+        assert (model.dst_base, model.dst_w, model.dst_h, bool(model.mode & rm.MODE_MORTON)) == (drawn.base, width, height, True)
+        quad(r, 0, 0, width, height, 0, 0, width, height)
+        words = width * height
+        assert [mem[drawn.base + n] for n in range(words)] == [dict.__getitem__(mem, first.base + n) for n in range(words)]
+        del link.sent[:]
+        r.make_levels(drawn)
+        copies = raster.level_sizes(size)[1:]
+        assert link.sent.count(flush) == len(copies) + 1
+        at, w, h = drawn.base, width, height
+        level = [[mem[at + where_in(w, h, u, v)] for u in range(w)] for v in range(h)]
+        for cw, ch in copies:
+            at += w * h
+            du, dv = w // cw, h // ch                 # 2, or 1 where that side was one texel already
+            level = [[mean565([level[dv * v + j * (dv - 1)][du * u + i * (du - 1)] for j in (0, 1) for i in (0, 1)])
+                      for u in range(cw)] for v in range(ch)]
+            assert [[mem[at + where_in(cw, ch, u, v)] for u in range(cw)] for v in range(ch)] == level, f"{size}: {cw} x {ch}"
+            w, h = cw, ch
+        assert at + 1 == drawn.base + rm.pyramid_words(width.bit_length() - 1, height.bit_length() - 1)
+        assert (model.dst_base, model.dst_w, model.dst_h) == (drawn.base, width, height) and r.morton
+        assert (model.tex_base, model.tex_nu, model.tex_nv, model.tex_levels) \
+            == (first.base, width.bit_length() - 1, height.bit_length() - 1, False)
+        assert r._tex_size == size

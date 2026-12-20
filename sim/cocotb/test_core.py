@@ -559,7 +559,7 @@ async def triangles_and_rectangles(dut):
     assert await pc.read(raster.RAST_PARAM) == 0
     assert await pc.read(raster.RAST_MODE) == raster.MODE_FILTER
     assert await pc.read(raster.RAST_COLOR) == 0x2104
-    assert await pc.read(raster.RAST_TEX_BASE) == texture_at and await pc.read(raster.RAST_TEX_SIZE) == 4
+    assert await pc.read(raster.RAST_TEX_BASE) == texture_at and await pc.read(raster.RAST_TEX_SIZE) == 0x44
     assert await pc.read(raster.RAST_TEX_FETCHES) == 4
     assert await pc.read(raster.RAST_CTRL) == 0
     assert await pc.read(STATUS) == 0, "bytes were lost: the PC sent faster than the drawing went"

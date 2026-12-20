@@ -69,9 +69,10 @@ a colour between two of the memory's colours comes out as a mix of both.
 
 The texture
 -----------
-A square picture of 1, 2, 4, ... up to 256 pixels ("texels") a side, in the
-memory at address TEX_BASE, which is a multiple of 64 (the lowest six bits
-written are not kept). TEX_SIZE says how large: the size's logarithm, 0 to 8.
+A picture of 1, 2, 4, ... up to 256 pixels ("texels") wide, and as many or
+any other of those high, in the memory at address TEX_BASE, which is a
+multiple of 64 (the lowest six bits written are not kept). TEX_SIZE says how
+large: bits 3..0 the width's logarithm, 0 to 8, and bits 7..4 the height's.
 A texel is a word like a pixel of the framebuffer.
 
 The texels are not stored row after row but in "Morton order": the bits of a
@@ -82,18 +83,30 @@ multiple of its length is a square of the picture. (The hardware fetches 64
 words at a time and keeps them: an 8 x 8 square, which the pixels around
 will want too.)
 
-With bit 4 of TEX_SIZE set, the texture has smaller copies ("MIP levels").
+That is for a square picture. In one that is wider than high, or higher
+than wide, u and v take turns only for as many bits as the shorter side
+has, and the bits that the longer side has left follow above those
+(`place_in`): the picture is a row (or a column) of squares, one after the
+other, each in Morton order. No word is left out for that: a texture of w
+by h texels is w * h words, whatever its shape. And a run of 64 words is a
+piece 8 x 8 where the picture is 8 or more high, 16 x 4 where it is 4
+high, 32 x 2, and 64 x 1 for a single row of texels.
+
+With bit 8 of TEX_SIZE set, the texture has smaller copies ("MIP levels").
 They follow it in the memory, each half as wide and half as high as the one
-before and each in Morton order, down to a single texel: level 0 is the
-texture itself, level 1 has a quarter of its texels, and so on to level n.
-What is in them is the PC's business (normally each texel is the mean of
-the four that it covers in the level before).
+before, but never less than 1 (64 x 16 is followed by 32 x 8, 16 x 4, 8 x 2,
+4 x 1, 2 x 1 and 1 x 1), and each in the same order, down to a single texel:
+level 0 is the texture itself, and the last level is the longer side's
+logarithm. What is in them is the PC's business (normally each texel is the
+mean of those that it covers in the level before).
 
 A texture can be drawn, too: with mode bit 8 the surface is in the same
-order, pixel (x, y) at DST_BASE + the bits of x and y in turn and not at
+order, pixel (x, y) at DST_BASE + `place_in` of x and y and not at
 DST_BASE + y * width + x. (The place in the depth buffer is then that number
-as well.) That is meant for a square surface, a power of two a side; any
-other gets its pixels at those addresses all the same.
+as well.) How many bits x and y take turns for is the logarithm of the
+surface's shorter side, rounded down (`surface_turns`). That is meant for a
+surface whose sides are powers of two; any other gets its pixels at those
+addresses all the same.
 
 The model reads the memory for every pixel. The hardware keeps what it has
 read (rtl/rast/rast_cache.sv) and does not notice when the memory changes:
@@ -149,7 +162,7 @@ The division is done the way the hardware can do it for a pixel every clock
         exact but for its own rounding down
     s = bits 32..15 of S << n, a signed 18-bit number
     u = (s * r) >> 16, of which the lowest 12 bits are used: 8 for the
-        texel (the texture is at most 256 wide and repeats) and 4 for the
+        texel (the texture is at most 256 a side and repeats) and 4 for the
         fraction
 
 For a Q that is a power of two (so always with perspective off) this is
@@ -259,7 +272,7 @@ FOG_ENTRIES = 64
 CTRL_CLEAR_DEPTH = 1
 CTRL_FLUSH_TEX = 2       # the hardware forgets the texture words it keeps: nothing to do here
 CTRL_ZERO = 4            # the counters to 0
-TEX_LEVELS = 16          # TEX_SIZE: the texture's smaller copies follow it
+TEX_LEVELS = 256         # TEX_SIZE: the texture's smaller copies follow it
 TEX_BLOCK = 64           # words the hardware fetches at a time; TEX_BASE is a multiple of it
 MODE_DEPTH_TEST = 1
 MODE_DEPTH_WRITE = 2
@@ -385,26 +398,56 @@ def mip_levels(q, base, last):
 
 
 def morton(u, v):
-    """The place of texel u, v in a picture kept in Morton order: the bits
-    of u and v in turn, u's lowest bit lowest."""
+    """The place of texel u, v in a square picture kept in Morton order:
+    the bits of u and v in turn, u's lowest bit lowest."""
     at = 0
     for bit in range(12):
         at |= ((u >> bit) & 1) << (2 * bit) | ((v >> bit) & 1) << (2 * bit + 1)
     return at
 
 
-def texel_place(n, k, u, v):
-    """Where texel u, v of the picture of 1 << k texels a side is, counted
-    from the address of a texture of 1 << n texels a side: after all the
-    larger pictures, 4**n + 4**(n-1) + ... + 4**(k+1) words. (In bits: a 1
-    in every other place from 2k+2 to 2n, and u and v in turn below 2k.)"""
-    return sum(1 << 2 * j for j in range(k + 1, n + 1)) + morton(u, v)
+def place_in(turns, u, v):
+    """The place of texel u, v in a picture whose shorter side is
+    1 << turns: the lowest `turns` bits of u and v in turn, and above them
+    what is left, which only the longer side has. (Both are taken, one on
+    top of the other: for a u and a v that both go beyond the shorter side
+    the place means nothing.)"""
+    low = (1 << turns) - 1
+    return morton(u & low, v & low) | ((u | v) >> turns) << (2 * turns)
 
 
-def pyramid_words(n):
-    """How many words a texture of 2**n texels a side has with all its
-    levels: 4**n + 4**(n - 1) + ... + 1."""
-    return (4 ** (n + 1) - 1) // 3
+def level_sides(nu, nv, level):
+    """The logarithms of a level's width and height, for a texture of
+    1 << nu by 1 << nv: each a level's worth less, but not below 0."""
+    return max(nu - level, 0), max(nv - level, 0)
+
+
+def level_start(nu, nv, level):
+    """Where a level begins, counted from the texture's address: after all
+    the levels before it. (In bits: the levels' sizes are powers of two,
+    each smaller than the one before, so this is a 1 for each of them and no
+    sum. For a square texture, a 1 in every other place.)"""
+    return sum(1 << sum(level_sides(nu, nv, before)) for before in range(level))
+
+
+def texel_place(nu, nv, level, u, v):
+    """Where texel u, v of a level is, counted from the address of a
+    texture of 1 << nu by 1 << nv texels: after all the levels before."""
+    ku, kv = level_sides(nu, nv, level)
+    return level_start(nu, nv, level) + place_in(min(ku, kv), u, v)
+
+
+def pyramid_words(nu, nv=None):
+    """How many words a texture of 1 << nu by 1 << nv texels (square, if
+    only one is given) has with all its levels."""
+    nv = nu if nv is None else nv
+    return level_start(nu, nv, max(nu, nv) + 1)
+
+
+def surface_turns(width, height):
+    """For a surface in a texture's order: how many bits of x and y take
+    turns, the logarithm of its shorter side, rounded down."""
+    return max(min(width, height).bit_length() - 1, 0)
 
 
 def perspective(s, t, q):
@@ -430,7 +473,7 @@ class RasterModel:
         self.depth = [0] * depth_words   # as a block RAM is after configuration
         self.tex_bits = tex_bits         # the largest texture is 1 << tex_bits texels a side
         self.tex_base = 0
-        self.tex_n = 0                   # the texture is 1 << tex_n texels a side
+        self.tex_nu = self.tex_nv = 0    # the texture is 1 << tex_nu texels wide and 1 << tex_nv high
         self.tex_levels = False          # its smaller copies follow it
         self.dst_base = 0
         self.dst_w, self.dst_h = 320, 240
@@ -467,7 +510,8 @@ class RasterModel:
         elif addr == TEX_BASE:
             self.tex_base = value & MASK & -TEX_BLOCK
         elif addr == TEX_SIZE:
-            self.tex_n = min(value & 0xF, self.tex_bits)
+            self.tex_nu = min(value & 0xF, self.tex_bits)
+            self.tex_nv = min((value >> 4) & 0xF, self.tex_bits)
             self.tex_levels = bool(value & TEX_LEVELS)
         elif addr == PARAM:
             self.params[self.count] = value & M16
@@ -498,7 +542,7 @@ class RasterModel:
             COLOR: self.color,
             FOG_COLOR: self.fog_color,
             TEX_BASE: self.tex_base,
-            TEX_SIZE: self.tex_n | (TEX_LEVELS if self.tex_levels else 0),
+            TEX_SIZE: self.tex_nu | self.tex_nv << 4 | (TEX_LEVELS if self.tex_levels else 0),
             **self.counters,
         }.get(addr, 0)
 
@@ -547,7 +591,10 @@ class RasterModel:
     def _pixel(self, x, row, here, shade, texture):
         # The pixel's number on the surface: its memory address less the
         # surface's, and its place in the depth buffer.
-        at = morton(x, row) if self.mode & MODE_MORTON else row * self.dst_w + x
+        if self.mode & MODE_MORTON:
+            at = place_in(surface_turns(self.dst_w, self.dst_h), x, row)
+        else:
+            at = row * self.dst_w + x
         self.counters[PIXELS] += 1
         depth = here[0] >> 16
         known = at < len(self.depth)
@@ -573,8 +620,13 @@ class RasterModel:
         """Where in the texture a pixel is, from its stepped values: u, v
         and the level, as texel() takes them."""
         q = here[-1] if self.mode & MODE_PERSP else Q_ONE
-        last = self.tex_n if self.mode & MODE_MIP and self.tex_levels else 0
+        last = self.last_level if self.mode & MODE_MIP and self.tex_levels else 0
         return (*perspective(here[-3], here[-2], q), mip_level(q, self.params[P_LOD], last))
+
+    @property
+    def last_level(self):
+        """The texture's last level, of one texel."""
+        return max(self.tex_nu, self.tex_nv)
 
     def two_levels(self):
         """Whether pixels are a mix of two copies of the texture."""
@@ -588,7 +640,7 @@ class RasterModel:
         if not self.two_levels():
             return [self.texture_point(here)], 0
         q = here[-1] if self.mode & MODE_PERSP else Q_ONE
-        own, smaller, frac = mip_levels(q, self.params[P_LOD], self.tex_n)
+        own, smaller, frac = mip_levels(q, self.params[P_LOD], self.last_level)
         u, v = perspective(here[-3], here[-2], q)
         return [(u, v, own), (u, v, smaller)], frac
 
@@ -598,17 +650,17 @@ class RasterModel:
         of level 0) in the given level: upper left, upper right, lower left,
         lower right; and the fractions to mix them by. Without filtering
         only the upper left one counts, and the others are not given."""
-        k = self.tex_n - level                     # the level is 1 << k texels a side
-        mask = (1 << k) - 1
-        u, v = u >> level, v >> level              # in sixteenths of this level's texels
-        fu = fv = 0
+        ku, kv = level_sides(self.tex_nu, self.tex_nv, level)     # the level is 1 << ku by 1 << kv texels
+        across, down = (1 << ku) - 1, (1 << kv) - 1
+        u, v = u >> level, v >> level              # in sixteenths of this level's texels (as long as
+        fu = fv = 0                                # it still has more than one that way)
         if self.mode & MODE_FILTER:
             u, v = u - 8, v - 8                    # from the texels' corners to their centres
             fu, fv = u & 15, v & 15
-        u0, v0 = (u >> 4) & mask, (v >> 4) & mask
-        u1, v1 = (u0 + 1) & mask, (v0 + 1) & mask
+        u0, v0 = (u >> 4) & across, (v >> 4) & down
+        u1, v1 = (u0 + 1) & across, (v0 + 1) & down
         around = ((v0, u0), (v0, u1), (v1, u0), (v1, u1)) if self.mode & MODE_FILTER else ((v0, u0),)
-        return [(self.tex_base + texel_place(self.tex_n, k, x, y)) & MASK for y, x in around], fu, fv
+        return [(self.tex_base + texel_place(self.tex_nu, self.tex_nv, level, x, y)) & MASK for y, x in around], fu, fv
 
     def texel(self, u, v, level=0):
         """The texture's red, green and blue (8 bits each) at u, v, which

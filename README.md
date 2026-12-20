@@ -56,8 +56,8 @@ shaded smoothly between a colour at each corner, with a texture if wanted (filte
 in perspective or not, from smaller copies of itself where it is small on the screen, or from
 a mix of two of them), in fog
 if wanted, and with a depth buffer that decides pixel by pixel which triangle is
-in front (`rtl/rast/`). Textures are in the SDRAM, and the rasteriser fetches the parts it needs
-when it needs them. A texture can also be drawn by the rasteriser itself.
+in front (`rtl/rast/`). Textures are in the SDRAM, each side a power of two up to 256 (they need
+not be square), and the rasteriser fetches the parts it needs when it needs them. A texture can also be drawn by the rasteriser itself.
 Both are described in `docs/design.md`.
 
 ```
@@ -68,6 +68,7 @@ python sw/host/raster.py demo   # lit, textured solids turning through each othe
                                 #  --no-floor, --solids 1 to 3, --no-fog,
                                 #  --no-trilinear: one copy of the texture a pixel, lines across the floor,
                                 #  --live: one solid shows a picture that the FPGA draws anew every frame,
+                                #  --no-frieze: without the band at the back, a texture of 128 x 16,
                                 #  --slow: watch a frame being made, triangle by triangle,
                                 #  --plain: no textures, --blocky: no filtering, --flat: one colour a triangle)
 python sw/host/raster.py check  # random triangles, compared with the reference model
@@ -109,6 +110,9 @@ from raster import Raster, Textures
     tiles = textures.add(picture)                  # the texture, then its smaller copies (MIP levels)
     r.texture(tiles, filter=True)                  # triangles are drawn from the copy that fits
     r.trilinear()                                  #   or from a mix of the two nearest: no line between copies
+
+    banner = textures.add(wide_picture)            # 128 x 16: a texture need not be square (each side
+    r.texture(banner, filter=True)                 #  a power of two); it takes 128 * 16 words, no more
 
     drawn = textures.room(64)                      # a texture that the FPGA draws: room for it,
     r.target(drawn)                                #   triangles go there,

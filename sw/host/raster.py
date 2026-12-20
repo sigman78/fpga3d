@@ -60,11 +60,13 @@ to less than a tenth of a texel.
 
 Textures
 --------
-A texture is a square picture, 1 to 256 pixels a side (a power of two), of
-16-bit colours like the framebuffer's, in the FPGA's memory at an address
-that is a multiple of 64, as texture_words gives it: not row after row but
-square within square ("Morton order"), so that 64 words in a row are an
-8 x 8 square of it. Raster.texture makes one the texture that triangles are
+A texture is a picture 1 to 256 pixels wide and 1 to 256 high (each a power
+of two; it need not be square), of 16-bit colours like the framebuffer's, in
+the FPGA's memory at an address that is a multiple of 64, as texture_words
+gives it: not row after row but square within square ("Morton order"), so
+that 64 words in a row are an 8 x 8 square of it (16 x 4 of a picture that
+is 4 high, and so on: no word is left empty for a thin picture). Where a
+size is asked for, it is one number for a square or (width, height). Raster.texture makes one the texture that triangles are
 drawn with. That costs nothing: the FPGA fetches the squares a triangle
 needs when it needs them, and keeps them (of all textures together, 1024
 squares, 65,536 texels). uvs gives each corner its place in the texture, in
@@ -161,6 +163,7 @@ From the shell (after `source scripts/env.sh`), on the board:
     python sw/host/raster.py demo --no-fog # the same without fog: see the floor end at a hard edge
     python sw/host/raster.py demo --affine # the same without perspective: see the textures bend
     python sw/host/raster.py demo --no-mip # the same without smaller copies: see the far floor sparkle
+    python sw/host/raster.py demo --no-frieze  # without the band at the back, whose texture is 128 x 16
     python sw/host/raster.py demo --slow   # a frame being made, triangle by triangle, on the screen
     python sw/host/raster.py check         # random triangles, compared with the model
     python sw/host/raster.py check --screen --slow   # the same where it can be watched
@@ -206,7 +209,7 @@ MODE_TEXTURE = 16
 MODE_FILTER = 32
 MODE_PERSP = 64
 MODE_MIP = 128
-TEX_LEVELS = 16      # RAST_TEX_SIZE: the texture's smaller copies follow it in the memory
+TEX_LEVELS = 256     # RAST_TEX_SIZE: the texture's smaller copies follow it in the memory
 FLAG_DIR = 1         # first parameter word: the long edge is the right one
 
 SUB = 16             # vertex positions are in 1/SUB of a pixel
@@ -312,8 +315,8 @@ def perspective_values(uvs, ws, wrap=None):
     """What the FPGA steps across a triangle drawn in perspective: S, T and
     Q at the three corners, as the values whose 16.16 fixed point form is
     sent. `uvs` are the corners' (u, v) in texels and `ws` their distances
-    from the eye; `wrap` is the texture's size, if u and v may be moved by
-    multiples of it."""
+    from the eye; `wrap` is the texture's (width, height), or one number for
+    both, if u and v may be moved by multiples of them."""
     ws = [Fraction(w) for w in ws]
     if min(ws) <= 0:
         raise ValueError(f"distances {ws} must be above 0: cut the triangle off in front of the eye")
@@ -321,7 +324,8 @@ def perspective_values(uvs, ws, wrap=None):
         raise ValueError(f"distances {ws} are too far apart")
     us, vs = [uv[0] for uv in uvs], [uv[1] for uv in uvs]
     if wrap:
-        us, vs = around_zero(us, wrap), around_zero(vs, wrap)
+        across, down = (wrap, wrap) if isinstance(wrap, int) else wrap
+        us, vs = around_zero(us, across), around_zero(vs, down)
     if max(abs(part) for part in us + vs) > MAX_UV_PERSP:
         raise ValueError(f"texture coordinates {uvs} are out of range")
     # Q as whole numbers, 2**31 at the nearest corner; then as 16.16 values.
@@ -366,45 +370,79 @@ def mip_base(a, b, c, stepped, bias=0):
 
 
 def morton(u, v):
-    """The place of texel u, v in a picture as the FPGA wants it in the
-    memory: the bits of u and v in turn, u's lowest bit lowest. Every 4, 16,
-    64 ... words in a row are then a square of the picture."""
+    """The place of texel u, v in a square picture as the FPGA wants it in
+    the memory: the bits of u and v in turn, u's lowest bit lowest. Every 4,
+    16, 64 ... words in a row are then a square of the picture."""
     at = 0
     for bit in range(12):
         at |= ((u >> bit) & 1) << (2 * bit) | ((v >> bit) & 1) << (2 * bit + 1)
     return at
 
 
+def sides(size):
+    """A texture's width and height, from one number (a square) or from
+    (width, height). Each is 1, 2, 4, ... 256."""
+    width, height = (size, size) if isinstance(size, int) else size
+    for side in (width, height):
+        if not isinstance(side, int) or side & (side - 1) or not 1 <= side <= 256:
+            raise ValueError("a texture is 1, 2, 4, ... 256 texels wide, and high")
+    return width, height
+
+
+def place_in(width, height, u, v):
+    """The place of texel u, v in a picture of width x height (powers of
+    two) as the FPGA wants it: u and v take turns for as many bits as the
+    shorter side has, and what the longer side has left follows above. So
+    the picture is a row or a column of squares, each in Morton order."""
+    turns = min(width, height).bit_length() - 1
+    low = (1 << turns) - 1
+    return morton(u & low, v & low) | ((u | v) >> turns) << (2 * turns)
+
+
+def level_sizes(size, levels=True):
+    """The (width, height) of a texture and, with `levels`, of each of its
+    smaller copies: half as wide and half as high each time, but not less
+    than 1, down to 1 x 1."""
+    width, height = sides(size)
+    out = [(width, height)]
+    while levels and (width, height) != (1, 1):
+        width, height = max(width // 2, 1), max(height // 2, 1)
+        out.append((width, height))
+    return out
+
+
 def texture_words(rows, size=None, levels=True):
     """A texture's words as the FPGA wants them in the memory, to be written
-    at an address that is a multiple of 64: the picture in Morton order (see
-    morton), followed, with `levels`, by its smaller copies, each in that
-    order too: half the size, a quarter, ... down to one texel, as
+    at an address that is a multiple of 64: the picture in the FPGA's order
+    (see place_in), followed, with `levels`, by its smaller copies, each in
+    that order too: half the size, a quarter, ... down to one texel, as
     Raster.texture takes them with levels=True. `rows` are rows of 16-bit
     colours, or all the words in one list, row after row, with `size`. A
-    texel of a smaller copy is the mean of the four it covers, worked out
-    with fractions and rounded for each level alone, so the rounding does
-    not add up from level to level."""
+    texel of a smaller copy is the mean of those it covers (four, or two
+    where the picture is down to one row or column), worked out with
+    fractions and rounded for each level alone, so the rounding does not
+    add up from level to level."""
     words = [word for row in rows for word in row] if size is None else list(rows)
-    size = len(rows) if size is None else size
-    if size & (size - 1) or len(words) != size * size:
-        raise ValueError("a texture is square, and 1, 2, 4, ... texels a side")
-    def in_order(picture, side):
-        out = [0] * (side * side)
-        for v in range(side):
-            for u in range(side):
-                out[morton(u, v)] = picture[v * side + u]
+    width, height = sides((len(rows[0]), len(rows)) if size is None else size)
+    if len(words) != width * height:
+        raise ValueError("a texture's rows are all as long, and there are as many words as its size says")
+
+    def in_order(picture, width, height):
+        out = [0] * (width * height)
+        for v in range(height):
+            for u in range(width):
+                out[place_in(width, height, u, v)] = picture[v * width + u]
         return out
 
     level = [((word >> 11) / 31, ((word >> 5) & 63) / 63, (word & 31) / 31) for word in words]
-    out = in_order(words, size)
-    while levels and size > 1:
-        half = size // 2
-        level = [tuple(sum(level[(2 * y + dy) * size + 2 * x + dx][part] for dy in (0, 1) for dx in (0, 1)) / 4
-                       for part in range(3))
-                 for y in range(half) for x in range(half)]
-        out += in_order([round(r * 31) << 11 | round(g * 63) << 5 | round(b * 31) for r, g, b in level], half)
-        size = half
+    out = in_order(words, width, height)
+    for half_w, half_h in level_sizes((width, height), levels)[1:]:
+        across, down = width // half_w, height // half_h      # texels of the level before under each: 2 or 1
+        level = [tuple(sum(level[(down * y + dy) * width + across * x + dx][part]
+                           for dy in range(down) for dx in range(across)) / (across * down) for part in range(3))
+                 for y in range(half_h) for x in range(half_w)]
+        out += in_order([round(r * 31) << 11 | round(g * 63) << 5 | round(b * 31) for r, g, b in level], half_w, half_h)
+        width, height = half_w, half_h
     return out
 
 
@@ -469,12 +507,13 @@ def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=No
 
 Texture = collections.namedtuple("Texture", "base size levels")
 Texture.__doc__ = """A texture in the memory: its address, its size (texels
-a side), and whether its smaller copies follow it."""
+a side, or (width, height) if it is not square), and whether its smaller
+copies follow it."""
 
 
 def texture_room(size, levels=True):
     """The words that a texture takes in the memory, in whole blocks."""
-    words = (4 * size * size - 1) // 3 if levels else size * size
+    words = sum(width * height for width, height in level_sizes(size, levels))
     return -(-words // TEX_BLOCK) * TEX_BLOCK
 
 
@@ -491,12 +530,11 @@ class Textures:
         self.all = []
 
     def room(self, size, levels=True):
-        """Room for a texture of `size` texels a side, and with `levels` its
-        smaller copies. Nothing is written: for a texture that is drawn
-        (Raster.target, Raster.make_levels)."""
-        if size & (size - 1) or not 1 <= size <= 256:
-            raise ValueError("a texture is 1, 2, 4, ... 256 texels a side")
-        texture = Texture(self.next, size, bool(levels))
+        """Room for a texture of `size` texels a side, or of (width,
+        height), and with `levels` its smaller copies. Nothing is written:
+        for a texture that is drawn (Raster.target, Raster.make_levels)."""
+        width, height = sides(size)
+        texture = Texture(self.next, width if width == height else (width, height), bool(levels))
         self.next += texture_room(size, levels)
         self.all.append(texture)
         return texture
@@ -507,7 +545,7 @@ class Textures:
         its smaller copies after it, and tell the FPGA that texture words
         have changed. Returns the Texture, for Raster.texture."""
         words = texture_words(rows, size, levels)
-        texture = self.room(len(rows) if size is None else size, levels)
+        texture = self.room((len(rows[0]), len(rows)) if size is None else size, levels)
         self.raster.link.mem_write(texture.base, words)
         self.raster.textures_changed()
         return texture
@@ -560,17 +598,17 @@ class Raster:
 
         Or a texture: target(a Texture) draws into it (not into its smaller
         copies: make_levels() does those afterwards). `morton` is what that
-        sets: the surface is square, a power of two a side, and its pixels
-        are in the order of a texture's texels and not row after row. When
+        sets: the surface's sides are powers of two, and its pixels are in
+        the order of a texture's texels and not row after row. When
         the drawing then goes somewhere else again, the FPGA is told that a
         texture has changed. The depth buffer is one for all surfaces, as
         ever: clear it when going from one to another."""
         if isinstance(base, Texture):
-            base, width, height, morton = base.base, base.size, base.size, True
+            (width, height), base, morton = sides(base.size), base.base, True
         width = self.width if width is None else width
         height = self.height if height is None else height
-        if morton and (width != height or width & (width - 1)):
-            raise ValueError("a surface in a texture's order is square, and a power of two a side")
+        if morton and (width & (width - 1) or height & (height - 1) or not width or not height):
+            raise ValueError("a surface in a texture's order has sides that are powers of two")
         if self._drawn:
             self.textures_changed()
         self.base, self.width, self.height, self.morton = base, width, height, bool(morton)
@@ -585,20 +623,20 @@ class Raster:
 
     def texture(self, base, size=None, filter=None, levels=False):
         """Draw textured triangles with a Texture (from Textures), or with
-        the square picture of `size` x `size` words at memory address
-        `base`, a multiple of 64, where it is as texture_words makes it.
+        the picture of `size` x `size` words (or of `size`'s width x height)
+        at memory address `base`, a multiple of 64, where it is as
+        texture_words makes it.
         `filter`: see filter(). `levels`: its smaller copies follow it
         there, and triangles are drawn with them: see mip(). Going from one
         texture to another costs nothing."""
         if isinstance(base, Texture):
             base, size, levels = base
-        if size & (size - 1) or not 1 <= size <= 256:
-            raise ValueError("a texture is 1, 2, 4, ... 256 texels a side")
+        width, height = sides(size)
         if base % TEX_BLOCK:
             raise ValueError(f"a texture's address is a multiple of {TEX_BLOCK}")
         self._set(RAST_TEX_BASE, base)
-        self._tex_size, self._tex_levels = size, bool(levels)
-        self._set(RAST_TEX_SIZE, size.bit_length() - 1 | (TEX_LEVELS if levels else 0))
+        self._tex_size, self._tex_levels = (width, height), bool(levels)
+        self._set(RAST_TEX_SIZE, width.bit_length() - 1 | (height.bit_length() - 1) << 4 | (TEX_LEVELS if levels else 0))
         if filter is not None:
             self.filter(filter)
 
@@ -612,10 +650,11 @@ class Raster:
     def make_levels(self, texture):
         """Draw the smaller copies of a Texture that was drawn (one that
         has room for them: Textures.room). Each copy is drawn from the one
-        before it, as a square in which every pixel's centre is where four
-        texels of that one meet: with filtering that is their mean. Target,
-        texture and modes are afterwards as they were; the depth buffer is
-        not used."""
+        before it, as a rectangle in which every pixel's centre is where
+        four texels of that one meet: with filtering that is their mean.
+        (Where the copies are down to one row or column, two texels: the
+        other two are the same ones again.) Target, texture and modes are
+        afterwards as they were; the depth buffer is not used."""
         base, size, levels = texture
         if not levels:
             raise ValueError("this texture has no room for smaller copies")
@@ -627,19 +666,22 @@ class Raster:
         self.trilinear(False)
         self.texture(base, size, filter=True, levels=True)
         at = base
-        for level in range(1, size.bit_length()):
-            at += (size >> (level - 1)) ** 2          # this copy comes after the one before
-            side = size >> level
-            self.target(at, side, side, morton=True)  # (and the copy before is known to have changed)
+        (width, height), *copies = level_sizes(size)
+        before = width * height
+        for level, (w, h) in enumerate(copies, 1):
+            at += before                              # this copy comes after the one before
+            before = w * h
+            self.target(at, w, h, morton=True)        # (and the copy before is known to have changed)
             self.mip(level=level - 1)
-            self.triangle((0, 0, 0), (side, 0, 0), (0, side, 0), uvs=[(0, 0), (size, 0), (0, size)])
-            self.triangle((side, 0, 0), (side, side, 0), (0, side, 0), uvs=[(size, 0), (size, size), (0, size)])
+            self.triangle((0, 0, 0), (w, 0, 0), (0, h, 0), uvs=[(0, 0), (width, 0), (0, height)])
+            self.triangle((w, 0, 0), (w, h, 0), (0, h, 0), uvs=[(width, 0), (width, height), (0, height)])
         self.target(*was[:4])
         self._mip, self._level = was[5:7]
         if was[7] is not None:
             self._set(RAST_TEX_BASE, was[7])
             self._tex_size, self._tex_levels = was[8:10]
-            self._set(RAST_TEX_SIZE, was[8].bit_length() - 1 | (TEX_LEVELS if was[9] else 0))
+            self._set(RAST_TEX_SIZE, was[8][0].bit_length() - 1 | (was[8][1].bit_length() - 1) << 4
+                      | (TEX_LEVELS if was[9] else 0))
         self._mode = was[4]
         self._set(RAST_MODE, self._mode)
 
@@ -891,6 +933,41 @@ def texture_stripes(size=64):
             for y in range(size)]
 
 
+def texture_frieze(width=128, height=16):
+    """A band of arrowheads that point to the right, eight to the texture's
+    width and each of another colour, between two dark lines: a texture
+    that is not square (as rows, like the others)."""
+    from gfx import rgb
+    colours = [(240, 80, 60), (250, 170, 50), (240, 230, 80), (110, 220, 90), (70, 200, 220), (80, 120, 240), (160, 90, 230),
+               (230, 90, 180)]
+    step = width // len(colours)
+    rows = []
+    for y in range(height):
+        row = []
+        for x in range(width):
+            lean = abs(y - (height - 1) / 2) * step / height       # how far the arrowhead's edge is back here
+            inside = step * 0.15 <= (x % step) + lean < step * 0.7
+            edge = y in (0, height - 1)
+            row.append(rgb(30, 30, 40) if edge else rgb(*colours[x // step]) if inside else rgb(225, 225, 215))
+        rows.append(row)
+    return rows
+
+
+def draw_frieze(r, size, perspective=True, slide=0.0, far=9.5, bottom=2.3, top=3.25):
+    """A band across the back of the scene, behind the solids and facing
+    the eye, that shows a texture of `size` (width, height) as often as its
+    shape asks for, moved along by `slide` texels. Two triangles."""
+    half = 1.05 * far * r.width / (2 * FOCAL)
+    width, height = size
+    texels = 2 * half / (top - bottom) * height                     # across the band, at the texture's own shape
+    corners = [(-half, top, far), (half, top, far), (half, bottom, far), (-half, bottom, far)]
+    uvs = [(slide, 0), (slide + texels, 0), (slide + texels, height), (slide, height)]
+    for i, j, k in ((0, 1, 2), (0, 2, 3)):
+        more = {"ws": [far] * 3} if perspective else {}
+        r.triangle(*(project(corners[m], r.width, r.height) for m in (i, j, k)), uvs=[uvs[m] for m in (i, j, k)], **more)
+    return 2
+
+
 def rotate(p, ax, ay, az):
     x, y, z = p
     y, z = y * math.cos(ax) - z * math.sin(ax), y * math.sin(ax) + z * math.cos(ax)
@@ -988,7 +1065,7 @@ def draw_live(r, texture, tick):
     """A small picture that moves, drawn into a texture: a turning triangle
     in three colours on a ground that goes from dark blue to violet; then
     the texture's smaller copies. The depth buffer is left alone."""
-    size, was = texture.size, r._mode
+    size, was = sides(texture.size)[0], r._mode
     r.target(texture)
     r.depth(test=False, write=False)
     r.fog(False)
@@ -1004,7 +1081,7 @@ def draw_live(r, texture, tick):
 
 
 def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, perspective=True, floor=True, mip=True,
-         floor_bias=-1.0, slow=None, live=False, fog=True, trilinear=True):
+         floor_bias=-1.0, slow=None, live=False, fog=True, trilinear=True, frieze=True):
     """Solids turning through each other over a tiled floor that slides
     past below. The PC turns
     the corners, works out the light at each and sends triangles; the FPGA
@@ -1075,6 +1152,7 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     if textured:
         placed = [textures.add(shape[-1]) for shape in shapes]
         floor_texture = textures.add(texture_tiles(TEX))
+        frieze_texture = textures.add(texture_frieze()) if frieze else None     # 128 x 16: not square
         live_texture = textures.room(TEX) if live else None
 
     if slow:
@@ -1124,6 +1202,9 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
                 r.mip(bias=floor_bias)
                 triangles += draw_floor(r, TEX, perspective, slide=tick * 0.02)
                 r.mip()
+            if textured and frieze:
+                r.texture(frieze_texture._replace(levels=mip))
+                triangles += draw_frieze(r, frieze_texture.size, perspective, slide=tick * 0.4)
             drawn += 1
             if drawn % 1024 == 0:
                 count()
@@ -1205,7 +1286,7 @@ def check(link, rounds, seed=1, screen=False, slow=None):
     rng = random.Random(seed)
     failures = 0
     for n in range(rounds):
-        morton = not screen and rng.random() < 0.3    # a square surface in a texture's order
+        morton = not screen and rng.random() < 0.3    # a surface in a texture's order: sides that are powers of two
         if screen:
             (width, height), base = link.fb_size(), 0
             texture_at = 2 * width * height       # behind the two pages that the demos use
@@ -1213,15 +1294,16 @@ def check(link, rounds, seed=1, screen=False, slow=None):
         else:
             width, height = rng.randint(8, 250), rng.randint(8, 150)
             if morton:
-                width = height = rng.choice([8, 16, 32, 64, 128])
+                width = rng.choice([8, 16, 32, 64, 128])
+                height = width if rng.random() < 0.4 else rng.choice([1, 2, 8, 16, 32, 64, 128])
             base = rng.randrange(0x100000, 0xF00000)
             texture_at = (base - 0x2000) & -TEX_BLOCK
             mem = dict(enumerate([rng.getrandbits(16) for _ in range(width * height)], base))
             link.mem_write(base, [mem[base + i] for i in range(width * height)])
         # A texture of 64 x 64 random words, below the surface when that is
         # off screen, and as many random words after it as its smaller copies
-        # take; a smaller texture is the first words of that, and so are its
-        # copies.
+        # take; a smaller texture, or one of another shape, is the first
+        # words of that, and so are its copies.
         texture_len = 64 * 64 * 4 // 3 + 1
         mem.update(enumerate([rng.getrandbits(16) for _ in range(texture_len)], texture_at))
         link.mem_write(texture_at, [mem[texture_at + i] for i in range(texture_len)])
@@ -1240,8 +1322,9 @@ def check(link, rounds, seed=1, screen=False, slow=None):
         for _ in range(120):
             kind = rng.random()
             if kind < 0.06:
-                r.texture(texture_at, rng.choice([1, 2, 4, 8, 16, 32, 64]), filter=rng.random() < 0.5,
-                          levels=rng.random() < 0.7)
+                across = rng.choice([1, 2, 4, 8, 16, 32, 64])
+                down = across if rng.random() < 0.4 else rng.choice([1, 2, 4, 8, 16, 32, 64])
+                r.texture(texture_at, (across, down), filter=rng.random() < 0.5, levels=rng.random() < 0.7)
                 r.mip(rng.random() < 0.9, bias=rng.choice([0, 0, 0, -1, 1.5]))
                 r.trilinear(rng.random() < 0.5)
             elif kind < 0.08:
@@ -1295,7 +1378,7 @@ def check(link, rounds, seed=1, screen=False, slow=None):
     both = Both(mem, (RAST, raster_model.RasterModel(mem)))
     r = Raster(both, at, width, height)
     textures = Textures(r, at + width * height)
-    given, drawn = textures.room(32), [textures.room(64), textures.room(32)]
+    given, drawn = textures.room(32), [textures.room(64), textures.room(32), textures.room((64, 16)), textures.room((4, 32))]
     both.mem_write(at, [rng.getrandbits(16) for _ in range(textures.next - at)])   # every word is known
     both.mem_write(given.base, texture_words([[rng.getrandbits(16) for _ in range(32)] for _ in range(32)]))
     r.textures_changed()
@@ -1313,9 +1396,19 @@ def check(link, rounds, seed=1, screen=False, slow=None):
         r.triangle(*[(rng.uniform(-8, 40), rng.uniform(-8, 40), rng.randrange(65536)) for _ in range(3)],
                    uvs=[(rng.uniform(-90, 90), rng.uniform(-90, 90)) for _ in range(3)], ws=[1, 2.5, 4])
     r.make_levels(drawn[1])
+    for texture in drawn[2:]:                      # two that are not square
+        across, down = texture.size
+        r.clear_depth()
+        r.target(texture)
+        r.texture(given, filter=True)
+        for _ in range(3):
+            r.triangle(*[(rng.uniform(-4, across + 4), rng.uniform(-4, down + 4), rng.randrange(65536)) for _ in range(3)],
+                       uvs=[(rng.uniform(-90, 90), rng.uniform(-90, 90)) for _ in range(3)],
+                       colors=[[rng.randrange(256) for _ in range(3)] for _ in range(3)])
+        r.make_levels(texture)
     r.target(at, width, height)
     r.clear_depth()
-    for _ in range(30):
+    for _ in range(40):
         r.texture(rng.choice(drawn + [given]), filter=rng.random() < 0.7)
         r.mip(rng.random() < 0.8)
         more = {"ws": [rng.uniform(1, 9) for _ in range(3)]} if rng.random() < 0.5 else {}
@@ -1325,7 +1418,7 @@ def check(link, rounds, seed=1, screen=False, slow=None):
     wrong = [i for i in range(textures.next - at) if got[i] != mem[at + i]]
     failures += bool(wrong)
     detail = f": {len(wrong)} words differ, first at 0x{at + wrong[0]:06x}" if wrong else ""
-    print(f"drawn textures: 64x64 and 32x32 with their copies, on {width}x{height}, {r.triangles} triangles, "
+    print(f"drawn textures: 64x64, 32x32, 64x16 and 4x32 with their copies, on {width}x{height}, {r.triangles} triangles, "
           f"{r.fetches()} blocks fetched since the last change  {'FAIL' + detail if wrong else 'ok'}")
     print("FAILED" if failures else "all ok")
     return 1 if failures else 0
@@ -1359,6 +1452,7 @@ def main():
                    help="each pixel from one copy of its texture: lines across the floor where the copy changes")
     p.add_argument("--live", action="store_true",
                    help="the first solid shows a picture that the FPGA draws anew for every frame, into a texture")
+    p.add_argument("--no-frieze", action="store_true", help="without the band at the back (a texture of 128 x 16)")
     p = sub.add_parser("check", help="random triangles off screen, compared with the reference model")
     p.add_argument("--rounds", type=int, default=5)
     p.add_argument("--seed", type=int, default=1)
@@ -1371,7 +1465,7 @@ def main():
         if args.command == "demo":
             return demo(link, args.frames, args.solids, not args.flat, not args.plain, not args.blocky,
                         not args.affine, not args.no_floor, not args.no_mip, args.floor_bias, args.slow, args.live,
-                        not args.no_fog, not args.no_trilinear)
+                        not args.no_fog, not args.no_trilinear, not args.no_frieze)
         return check(link, args.rounds, args.seed, args.screen, args.slow)
 
 

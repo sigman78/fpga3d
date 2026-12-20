@@ -260,7 +260,8 @@ def some_textures(rng):
     return {TEX_A: random_levels(rng, 16), TEX_B: with_levels(smooth_texture(128)), TEX_C: random_levels(rng, 8)}
 
 
-TEXTURE_SIZES = {TEX_A: [16, 8, 4, 2, 1], TEX_B: [128, 64, 32], TEX_C: [8]}
+# (A few that are not square among them; `not_square` has every shape.)
+TEXTURE_SIZES = {TEX_A: [16, 8, 4, 2, 1, (16, 4), (2, 8)], TEX_B: [128, 64, 32, (128, 32), (16, 64)], TEX_C: [8, (8, 2)]}
 
 
 @cocotb.test()
@@ -567,7 +568,7 @@ async def texture_levels(dut):
             for filtered in (False, True):
                 r.texture(TEX_B, size, filter=filtered, levels=True)
                 n_store = min(n, TEX_BITS)
-                assert r.link.read(raster.RAST_TEX_SIZE) == n_store | 16
+                assert r.link.read(raster.RAST_TEX_SIZE) == n_store * 0x11 | 256
                 for level in range(n_store + 1):
                     side = min(size >> level, 64)
                     quad(r, 0, 0, side, side, 0, 0, side << level, side << level, w=2 if level % 2 else None)
@@ -707,10 +708,21 @@ async def drawn_textures(dut):
                    colors=random_colours(rng))
         r.make_levels(mixed)
 
+        # Two that are not square, each drawn with the first one and a triangle on top.
+        wide, tall = textures.room((32, 8)), textures.room((2, 16))
+        for drawn in (wide, tall):
+            width, height = drawn.size
+            r.clear_depth()
+            r.target(drawn)
+            r.texture(plain, filter=True)
+            quad(r, 0, 0, width, height, 0, 0, 16, 16)
+            r.triangle(*random_triangle(rng, width, height), colors=random_colours(rng))
+            r.make_levels(drawn)
+
         r.target(0x4000, 64, 48)
         r.clear_depth()
-        for _ in range(10):
-            r.texture(rng.choice([plain, mixed]), filter=rng.random() < 0.7)
+        for _ in range(14):
+            r.texture(rng.choice([plain, mixed, wide, tall]), filter=rng.random() < 0.7)
             r.mip(rng.random() < 0.8)
             more = {"ws": [rng.uniform(1, 9) for _ in range(3)]} if rng.random() < 0.5 else {}
             r.triangle(*random_triangle(rng, 64, 48), uvs=[(rng.uniform(-60, 60), rng.uniform(-60, 60)) for _ in range(3)], **more)
@@ -751,6 +763,81 @@ async def the_largest_surface_in_a_textures_order(dut):
     await bench.start()
     assert await compare(bench, draw, 0x400000, 1024, 1024, seed=31) > 150
     assert max(addr for addr, _data in bench.log) > 0x4FFA00
+
+
+@cocotb.test()
+async def thin_surfaces_in_a_textures_order(dut):
+    """Surfaces in a texture's order that are far from square: x and y take
+    turns for as many bits as the shorter side has, and the longer side's
+    other bits follow. Each drawn all over and with a triangle on top, also
+    with the depth test (which then goes by the same numbers)."""
+    def draw(r, rng):
+        r.dither()
+        for width, height in ((1024, 4), (2, 1024), (512, 1), (1, 256), (64, 32), (16, 128)):
+            r.target(0x400000, width, height, morton=True)
+            r.depth(test=False, write=False)
+            r.triangle((0, 0, 9), (width, 0, 9), (0, height, 9), colors=random_colours(rng))
+            r.triangle((width, 0, 9), (width, height, 9), (0, height, 9), color=rng.getrandbits(16))
+            r.depth()
+            r.clear_depth()
+            for _ in range(3):
+                corners = [(rng.uniform(-6, width + 6), rng.uniform(-6, height + 6), rng.randrange(65536)) for _ in range(3)]
+                r.triangle(*corners, colors=random_colours(rng))
+
+    bench = Bench(dut, stall=0.2, seed=12)
+    await bench.start()
+    assert await compare(bench, draw, 0x400000, 1024, 4, seed=33) > 12000
+    assert {addr for addr, _data in bench.log} >= set(range(0x400000, 0x400000 + 4096))
+
+
+@cocotb.test()
+async def not_square(dut):
+    """Every shape of texture, with its smaller copies: each copy drawn
+    pixel for texel (up to 24 pixels each way), filtered and not; the
+    texture between its texels over its ends and its middle, the cache
+    empty before; enlarged and repeated, off by fractions of a texel; a triangle
+    that runs from near to far through the copies; and one that is a mix of
+    two copies. The memory is random words, the same for every shape: a
+    texel from any wrong place shows."""
+    def draw(r, rng):
+        r.depth(test=False, write=False)
+        for nu in range(TEX_BITS + 1):
+            for nv in range(TEX_BITS + 1):
+                if nu == nv and nu not in (0, 3):
+                    continue                         # squares have tests of their own
+                width, height = size = (1 << nu, 1 << nv)
+                r.trilinear(False)
+                for filtered in (False, True):
+                    r.texture(TEX_B, size, filter=filtered, levels=True)
+                    assert r.link.read(raster.RAST_TEX_SIZE) == nu | nv << 4 | 256
+                    for level, (w, h) in enumerate(raster.level_sizes(size)):
+                        across, down = min(w, 24), min(h, 24)
+                        r.mip(level=level)
+                        quad(r, 0, 0, across, down, 0, 0, across * width / w, down * height / h)
+                # The texture itself between its texels, along each side: over
+                # its end and on from its beginning, and over the middle (in
+                # a row of 128 texels, from one block of 64 words into the
+                # next, of which the pixels before have fetched only the first).
+                r.mip(level=0)
+                for middle in (1, 2):
+                    quad(r, 0, 0, 20, 3, width / middle - 11.6, 0.3, width / middle + 8.4, 3.3)
+                    quad(r, 0, 0, 3, 20, 0.3, height / middle - 11.6, 3.3, height / middle + 8.4)
+                    r.textures_changed()
+                r.mip()
+                r.filter(rng.random() < 0.7)
+                quad(r, 0, 0, 28, 12, -width / 2, -height / 4, width, height * 1.25, w=3 if (nu + nv) % 2 else None)
+                r.triangle((0, 0, 0), (30, 0, 0), (0, 30, 0), uvs=[(0, 0), (2.5 * width, 0), (0, 2.5 * height)], ws=[1, 5, 60])
+                r.trilinear()
+                r.triangle((30, 0, 0), (30, 30, 0), (0, 30, 0), uvs=[(0, 0), (9 * width, 3 * height), (width, 11 * height)],
+                           ws=[2, 1, 7])
+
+    bench = Bench(dut, stall=0.1, seed=13)
+    await bench.start()
+    writes = await compare(bench, draw, 0x4000, 32, 32, textures={TEX_B: random_levels(random.Random(14), 1 << TEX_BITS)})
+    blocks = set(range(TEX_B // BLOCK, TEX_B // BLOCK - (-rm.pyramid_words(TEX_BITS) // BLOCK)))
+    assert set(bench.fetched) <= blocks and len(set(bench.fetched)) > len(blocks) // 8
+    assert len({data for _addr, data in bench.log}) > 5000
+    dut._log.info(f"textures that are not square: {writes} pixels")
 
 
 def a_square(r, rng):
@@ -814,11 +901,11 @@ async def forgetting_takes_its_time(dut):
     await bench.start()
     assert await bench.write(rm.TEX_BASE, 0x123456) == 0
     assert await bench.read(rm.TEX_BASE) == 0x123440       # a multiple of 64
-    assert await bench.write(rm.TEX_SIZE, 4 | rm.TEX_LEVELS) == 0
+    assert await bench.write(rm.TEX_SIZE, 0x34 | rm.TEX_LEVELS) == 0
     assert await bench.read(rm.CTRL) == 0                  # the size is a number and no command
     assert await bench.write(rm.CTRL, rm.CTRL_FLUSH_TEX) == 0
     assert await bench.read(rm.CTRL) == 1                  # busy from the very next clock
-    assert await bench.read(rm.TEX_SIZE) == 4 | rm.TEX_LEVELS
+    assert await bench.read(rm.TEX_SIZE) == 0x34 | rm.TEX_LEVELS
     waited = await bench.write(rm.TEX_BASE, 0x654321)
     assert (1 << CACHE_SETS) <= waited < (1 << CACHE_SETS) + 12, waited     # a clock for each place
     assert await bench.read(rm.CTRL) == 0
@@ -1080,4 +1167,4 @@ def test_rasteriser():
 
 
 def test_rasteriser_smallest_cache():
-    run(5, 2, only="textured_triangles|texture_sizes|texture_levels|any_parameters|what_is_kept|forgetting|drawn_textures|fog|two_levels")
+    run(5, 2, only="textured_triangles|texture_sizes|texture_levels|any_parameters|what_is_kept|forgetting|drawn_textures|fog|two_levels|not_square")
