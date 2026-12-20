@@ -292,10 +292,22 @@ Phase 6:
    chased:** four of eight seeds meet 83.3 MHz (76.9 to 90.2); the build uses seed 8. The
    paths are old ones (SDRAM controller, host FIFO to bridge, the cache's miss), longer now
    that the design is more spread out; they belong to the simplification round below.
+8. Done: fog (`docs/hist/2026-12-19-fog.md`). Mode bit 9: each pixel's colour is moved towards
+   `FOG_COLOR` by an amount that goes by its depth, from a table of 64 amounts that the PC
+   writes (`FOG_TABLE`), with the amount going evenly from one entry to the next
+   (`rtl/rast/rast_fog.sv`, four clocks; tested for every depth). No bytes per triangle. Two
+   more pipeline stages, 39 in all; four more multipliers. `Raster.fog(on, color, amounts)`,
+   where the amounts can be a function of the depth; the demo's floor fades into the sky
+   (`--no-fog` for the hard edge). The table is spread by depth, so with depths from
+   1/distance most of it covers what is near: the demo's fog has five entries.
 
 Next (see "Changes from the original outline", 8):
 
-1. Alpha blend and fog, which complete Phase 6's list.
+1. Alpha blend, which completes Phase 6's list. A blended pixel must read what is in the
+   framebuffer: a unit after the pixel FIFO that reads, mixes and writes in runs, and shares
+   the memory port's reads with the texture cache. Alpha is one value per triangle at first;
+   not planned for the first step: alpha per corner (six more parameter words), alpha in
+   textures (they are 16-bit colours without it), an alpha test.
 2. Asked about by the user on 2026-12-19, not yet asked for: **the model as a stand-in for the
    board**, for trying out demos and for debugging without it. The model already draws what
    the FPGA draws, and the library already runs on it in the tests; missing are a `--sim`

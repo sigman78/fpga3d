@@ -27,6 +27,9 @@
 //                            x and y in turn, and not at + y * width + x.
 //                            For drawing a texture: a square surface, a
 //                            power of two a side
+//                        [9] fog: the colour is moved towards RAST_FOG_COLOR,
+//                            as far as the fog table says for the pixel's
+//                            depth (rtl/rast/rast_fog.sv)
 //   +0x10 RAST_PARAM     write  [15:0] the next parameter word of a triangle;
 //                               the last one starts the drawing
 //                        read   [5:0] how many words of the list are there
@@ -56,6 +59,12 @@
 //   +0x38 RAST_CACHE_CLOCKS  of those, the clocks in which the texture cache
 //                          was fetching or forgetting, and no pixel moved
 //                          past it
+//
+//   +0x3C RAST_FOG_COLOR [15:0] the colour of the fog
+//   +0x40 RAST_FOG_TABLE write  [13:8] an entry of the fog table, [7:0] the
+//                               amount of fog at depth entry * 1024: 0 none,
+//                               255 nothing but fog. Reads as 0; a reset does
+//                               not clear the table
 //
 // The parameter words, in order (sim/models/raster_model.py says what the
 // rasteriser does with them, and has the same list as P_ names):
@@ -131,6 +140,11 @@ module rast_regs #(
     output logic                   persp,
     output logic                   mip,
     output logic                   morton,     // the surface is in Morton order
+    output logic                   fog,
+    output logic [15:0]            fog_color,
+    output logic                   fog_we,     // one clock: write an entry of the fog table
+    output logic [5:0]             fog_at,
+    output logic [7:0]             fog_value,
     output logic [15:0]            color,
     output logic [AW-1:0]          tex_base,
     output logic [3:0]             tex_n,      // the texture is 2**tex_n texels a side
@@ -146,6 +160,8 @@ module rast_regs #(
     localparam logic [7:0] A_TEX_SIZE = 8'h1C;
     localparam logic [7:0] A_FETCHES  = 8'h20;
     localparam logic [7:0] A_COUNTERS = 8'h24;   // the first of them
+    localparam logic [7:0] A_FOG_COLOR = 8'h3C;
+    localparam logic [7:0] A_FOG_TABLE = 8'h40;
     localparam int unsigned COUNTERS  = 6;
 
     // The last word of the depth, of the colours, of the texture
@@ -209,6 +225,7 @@ module rast_regs #(
         clear      <= 1'b0;
         tex_flush  <= 1'b0;
         zero       <= 1'b0;
+        fog_we     <= 1'b0;
         param_we   <= 1'b0;
         if (param_we) params[16*param_at +: 16] <= param_word;
         if (rst) begin
@@ -225,6 +242,8 @@ module rast_regs #(
             persp       <= 1'b0;
             mip         <= 1'b0;
             morton      <= 1'b0;
+            fog         <= 1'b0;
+            fog_color   <= '0;
             color       <= '0;
             tex_base    <= '0;
             tex_n       <= '0;
@@ -242,7 +261,13 @@ module rast_regs #(
                     dst_w <= size(bus_wdata[10:0]);
                     dst_h <= size(bus_wdata[26:16]);
                 end
-                A_MODE:  {morton, mip, persp, filter, texture, dither, shade, depth_write, depth_test} <= bus_wdata[8:0];
+                A_MODE:  {fog, morton, mip, persp, filter, texture, dither, shade, depth_write, depth_test} <= bus_wdata[9:0];
+                A_FOG_COLOR: fog_color <= bus_wdata[15:0];
+                A_FOG_TABLE: begin
+                    fog_we    <= 1'b1;
+                    fog_at    <= bus_wdata[13:8];
+                    fog_value <= bus_wdata[7:0];
+                end
                 A_COLOR: color <= bus_wdata[15:0];
                 A_TEX_BASE: tex_base <= {bus_wdata[AW-1:BLOCK], BLOCK'(0)};
                 A_TEX_SIZE: begin
@@ -274,7 +299,8 @@ module rast_regs #(
             A_CTRL:     bus_rdata = {31'd0, busy};
             A_DST_BASE: bus_rdata = 32'(dst_base);
             A_DST_SIZE: bus_rdata = {5'd0, dst_h, 5'd0, dst_w};
-            A_MODE:     bus_rdata = {23'd0, morton, mip, persp, filter, texture, dither, shade, depth_write, depth_test};
+            A_MODE:     bus_rdata = {22'd0, fog, morton, mip, persp, filter, texture, dither, shade, depth_write, depth_test};
+            A_FOG_COLOR: bus_rdata = {16'd0, fog_color};
             A_PARAM:    bus_rdata = {26'd0, count};
             A_COLOR:    bus_rdata = {16'd0, color};
             A_TEX_BASE: bus_rdata = 32'(tex_base);

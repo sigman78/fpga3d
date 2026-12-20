@@ -53,8 +53,8 @@ docs/             plan, design overview with block diagrams, worklog, board and 
 The FPGA fills rectangles, draws outlines and copies rectangles between pictures in its memory
 on its own; the PC only says where (`rtl/blit/`). It also fills triangles, in one colour or
 shaded smoothly between a colour at each corner, with a texture if wanted (filtered or not,
-in perspective or not, from smaller copies of itself where it is small on the screen), and
-with a depth buffer that decides pixel by pixel which triangle is
+in perspective or not, from smaller copies of itself where it is small on the screen), in fog
+if wanted, and with a depth buffer that decides pixel by pixel which triangle is
 in front (`rtl/rast/`). Textures are in the SDRAM, and the rasteriser fetches the parts it needs
 when it needs them. A texture can also be drawn by the rasteriser itself.
 Both are described in `docs/design.md`.
@@ -64,7 +64,7 @@ python sw/host/gfx.py demo      # sprites bouncing over a background, Ctrl-C sto
 python sw/host/gfx.py check     # random drawing, compared with the reference model
 python sw/host/raster.py demo   # lit, textured solids turning through each other over a tiled floor
                                 # (--affine: no perspective, --no-mip: no smaller copies of the textures,
-                                #  --no-floor, --solids 1 to 3,
+                                #  --no-floor, --solids 1 to 3, --no-fog,
                                 #  --live: one solid shows a picture that the FPGA draws anew every frame,
                                 #  --slow: watch a frame being made, triangle by triangle,
                                 #  --plain: no textures, --blocky: no filtering, --flat: one colour a triangle)
@@ -113,6 +113,9 @@ from raster import Raster, Textures
     r.make_levels(drawn)                           #   its smaller copies are drawn from it,
     r.target(0, 320, 240)                          #   and back to the screen
     r.texture(drawn, filter=True)
+
+    r.fog(color=rgb(16, 24, 56),                   # what is deep fades into this colour:
+          amounts=lambda depth: (depth - 50000) / 15000)   # not at all up to depth 50000, wholly at 65000
 
     print(r.stats())                               # what the FPGA has counted: pixels, fetches, clocks busy
 ```

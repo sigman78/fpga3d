@@ -1610,3 +1610,87 @@ def test_counters():
                               "clocks": 500_000, "cache_clocks": 50_000}, 3, 0.05)
     assert "10.0 triangles, 3000 pixels of which 1500 written (50%" in text and "busy 2.00 ms a frame, 12.0%" in text
     assert "4.0 blocks fetched a frame, 0.20 ms a frame" in text and "(10% of the busy time)" in text
+
+
+# ---- fog -----------------------------------------------------------------------
+def raster_color(red, green, blue):
+    """0..255 each, to the memory's 16 bits."""
+    return (red >> 3) << 11 | (green >> 2) << 5 | (blue >> 3)
+
+
+def test_fog():
+    """Fog moves a pixel's colour towards the fog's by the amount that the
+    table has for its depth: not at all for 0, all the way for 255, and
+    between two entries evenly from one amount to the next. The sum is
+    compared with exact fractions: the weight is the exact amount to within
+    1/128, and the colour that share of the way, rounded down."""
+    import pytest
+    rng = random.Random(80)
+    mem, model, link, r = setup(64, 48)
+    r.depth(test=False, write=False)
+    grey, fog = raster_color(100, 150, 200), raster_color(255, 255, 255)
+
+    def drawn(depth, color=grey, **more):
+        r.triangle((0, 0, depth), (4, 0, depth), (0, 4, depth), color=color, **more)
+        return mem[0]
+
+    # Off, and on with no fog anywhere: the colour as it is.
+    r.fog(False, fog, [255] * 64)
+    assert drawn(30000) == grey and not model.mode & rm.MODE_FOG
+    r.fog(amounts=[0] * 64)
+    assert drawn(30000) == grey and model.mode & rm.MODE_FOG and model.fog_color == fog
+    # Nothing but fog: the fog's colour, whatever the pixel's own.
+    r.fog(amounts=[255] * 64)
+    assert {drawn(depth, rng.getrandbits(16)) for depth in (0, 1, 1023, 30000, 65535)} == {fog}
+    # A table that grows: each part between the pixel's and the fog's, and
+    # never further from the exact value than the two roundings allow.
+    table = [min(255, 5 * n) for n in range(64)]
+    r.fog(amounts=table)
+    assert model.fog_table == table
+    last = -1
+    for depth in list(range(0, 65536, 257)) + [65535]:
+        n, share = depth >> 10, Fraction((depth >> 2) & 255, 256)
+        exact = table[n] + (table[min(n + 1, 63)] - table[n]) * share          # the amount, 0..255
+        weight = rm.fog_weight(table, depth)
+        assert abs(Fraction(weight, 256) - exact / 255) < Fraction(1, 128)
+        parts = [mine + math.floor(Fraction((fogs - mine) * weight, 256))
+                 for mine, fogs in zip(rm.expand565(grey), rm.expand565(fog))]
+        got = drawn(depth)
+        assert got == rm.to565(*parts, 0, 0, False), depth
+        assert all(mine <= part <= 255 for mine, part in zip(rm.expand565(grey), parts)) and parts[0] >= last
+        last = parts[0]
+    assert rm.expand565(drawn(65535)) == (255, 255, 255)                       # entry 63 is 255 (5 * 63 = 315)
+    # Beyond the last entry the amount stays; at an entry's own depth it is that entry's.
+    assert rm.fog_weight(table, 63 * 1024) == rm.fog_weight(table, 65535) == 256
+    assert [rm.fog_weight(table, n * 1024) for n in (0, 1, 20, 51)] == [0, 5, 100, 256]
+    assert rm.fog_weight([0, 255] + [0] * 62, 512) == 127 == rm.fog_weight([255, 0] + [0] * 62, 512)     # both rounded down
+
+    # Towards a darker colour too, and over a texture and shading.
+    r.fog(color=0, amounts=[128] * 64)
+    assert drawn(5, raster_color(255, 255, 255)) == raster_color(126, 126, 126)     # 255 - 255 * 129 / 256, rounded down
+    put_texture(mem, [[raster_color(255, 255, 255)] * 16 for _ in range(16)])
+    r.texture(TEX_AT, 16)
+    r.fog(color=fog, amounts=[255] * 64)
+    r.triangle((0, 0, 9), (4, 0, 9), (0, 4, 9), colors=[(10, 20, 30)] * 3, uvs=[(0, 0), (4, 0), (0, 4)])
+    assert mem[0] == fog
+
+    # A function of the depth for the amounts; and what is not a table.
+    r.fog(amounts=lambda depth: (depth - 10240) / 10240)
+    assert model.fog_table[:10] == [0] * 10 and model.fog_table[15] == 128 and model.fog_table[20:] == [255] * 44
+    for wrong in ([0] * 63, [0] * 63 + [256], [0] * 65):
+        with pytest.raises(ValueError):
+            r.fog(amounts=wrong)
+    # Colour and table stay when not given; smaller copies are drawn without fog.
+    before = list(model.fog_table)
+    r.fog(False)
+    r.fog()
+    assert model.fog_table == before and model.fog_color == fog and model.mode & rm.MODE_FOG
+    textures = raster.Textures(r, 0x8000)
+    drawn_texture = textures.room(4)
+    r.target(drawn_texture)
+    r.fog(False)
+    r.triangle((0, 0, 0), (8, 0, 0), (0, 8, 0), color=raster_color(8, 8, 8))
+    r.fog(amounts=[255] * 64)                       # thick fog everywhere, from here on
+    r.make_levels(drawn_texture)
+    assert model.mode & rm.MODE_FOG and set(mem[drawn_texture.base + n] for n in range(21)) == {raster_color(8, 8, 8)}
+    assert abs(raster.distance_at(raster.project((0, 0, 7.5))[2]) - 7.5) < 1e-9

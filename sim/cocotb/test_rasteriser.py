@@ -268,17 +268,18 @@ async def registers(dut):
     bench = Bench(dut)
     await bench.start()
     model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS)
-    for addr in range(0, 0x34, 4):
+    for addr in [*range(0, 0x34, 4), rm.FOG_COLOR]:
         assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after reset"
 
     rng = random.Random(5)
-    values = ([0, 0xFFFFFFFF, 0x04000400, 0x04010401, 0x03FF03FF, 2, 1, 4, 8, 16, 32, 64, 128, 256, 512]
+    values = ([0, 0xFFFFFFFF, 0x04000400, 0x04010401, 0x03FF03FF, 2, 1, 4, 8, 16, 32, 64, 128, 256, 512, 1024]
               + [rng.getrandbits(32) for _ in range(6)])
     for value in values:
-        for addr in (rm.DST_BASE, rm.DST_SIZE, rm.MODE, rm.COLOR, rm.TEX_BASE, rm.TEX_SIZE):
-            await bench.write(addr, value)
-            model.write(addr, value)
-        for addr in range(0, 0x34, 4):
+        for addr in (rm.DST_BASE, rm.DST_SIZE, rm.MODE, rm.COLOR, rm.TEX_BASE, rm.TEX_SIZE, rm.FOG_COLOR, rm.FOG_TABLE):
+            word = value ^ 0x5A5A if addr == rm.FOG_COLOR else value      # not the same as COLOR's
+            await bench.write(addr, word)
+            model.write(addr, word)
+        for addr in [*range(0, 0x34, 4), rm.FOG_COLOR, rm.FOG_TABLE, rm.FOG_TABLE + 4]:
             assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after writing {value:#x}"
 
     # The parameter list: the place of the next word counts up, leaves out
@@ -378,13 +379,15 @@ async def any_parameters(dut, stall):
     and with perspective any S, T and Q: a Q of 0, one that changes sign
     across the triangle, quotients that do not fit; with MIP levels any
     number for the level, with textures that have their smaller copies and
-    ones that do not; on surfaces that are not square in a texture's order.
-    The hardware does what the model does."""
+    ones that do not; on surfaces that are not square in a texture's order;
+    in fog of any colour and any amounts. The hardware does what the model
+    does."""
     def draw(r, rng):
         r.clear_depth()
         r.texture(TEX_A, 16)
         textures = textures_for(r)
         word = lambda: rng.getrandbits(16)  # noqa: E731
+        r.fog(False, word(), [rng.getrandbits(8) for _ in range(64)])
         near = lambda limit: rng.randint(-8, limit + 8) & 0xFFFF  # noqa: E731
         for n in range(100):
             if rng.random() < 0.1:
@@ -396,10 +399,14 @@ async def any_parameters(dut, stall):
                 r.texture(at, rng.choice(TEXTURE_SIZES[at]), levels=rng.random() < 0.6)
             if rng.random() < 0.03:
                 r.textures_changed()
+            if rng.random() < 0.1:
+                r._set(raster.RAST_FOG_COLOR, word())
+            if rng.random() < 0.1:     # any word: an entry and its amount
+                r.link.write(raster.RAST_FOG_TABLE, rng.getrandbits(32))
             shade, texture, persp, mip = (rng.random() < 0.5 for _ in range(4))
             r._set_mode((raster.MODE_SHADE, raster.MODE_TEXTURE, raster.MODE_FILTER, raster.MODE_PERSP, raster.MODE_MIP,
-                         raster.MODE_MORTON),
-                        (shade, texture, rng.random() < 0.5, persp, mip, rng.random() < 0.25))
+                         raster.MODE_MORTON, raster.MODE_FOG),
+                        (shade, texture, rng.random() < 0.5, persp, mip, rng.random() < 0.25, rng.random() < 0.5))
             r._set(raster.RAST_COLOR, word())
 
             def edge():
@@ -574,6 +581,46 @@ async def texture_levels(dut):
     blocks = set(range(TEX_B // BLOCK, TEX_B // BLOCK - (-rm.pyramid_words(TEX_BITS) // BLOCK)))
     assert set(bench.fetched) <= blocks and len(set(bench.fetched)) > len(blocks) // 2
     assert TEX_BITS > 6 or set(bench.fetched) == blocks
+
+
+@cocotb.test()
+@cocotb.parametrize(stall=[0.0, 0.4])
+async def fog(dut, stall):
+    """Triangles in fog: from the nearest depth to the farthest, in one
+    colour, shaded and textured, dithered or not; the fog's amounts none
+    at all, nothing but fog, growing, and anything; changed between
+    triangles. The fog table outlives a reset, so every drawing writes it."""
+    tables = [[0] * 64, [255] * 64, [4 * n for n in range(64)], None, [0] * 40 + [255] * 24, None]
+
+    def draw(r, rng):
+        r.clear_depth()
+        r.texture(TEX_A, 16, filter=True, levels=True)
+        for n in range(36):
+            if n % 6 == 0:
+                table = tables[n // 6] or [rng.getrandbits(8) for _ in range(64)]
+                r.fog(True, rng.choice([0, 0xFFFF, rng.getrandbits(16)]), table)
+            if rng.random() < 0.2:
+                r.fog(rng.random() < 0.8, rng.getrandbits(16))
+            if rng.random() < 0.3:
+                r.dither(rng.random() < 0.5)
+            if rng.random() < 0.2:
+                r.depth(test=rng.random() < 0.5, write=rng.random() < 0.5)
+            tri = [(x, y, rng.choice([0, 65535, 1023, 1024, 64511, 64512, rng.randrange(65536)]))
+                   for x, y, _z in random_triangle(rng, r.width, r.height)]
+            kind = rng.random()
+            if kind < 0.3:
+                r.triangle(*tri, color=rng.getrandbits(16))
+            elif kind < 0.6:
+                r.triangle(*tri, colors=random_colours(rng))
+            else:
+                r.triangle(*tri, uvs=[(rng.uniform(-40, 40), rng.uniform(-40, 40)) for _ in range(3)],
+                           colors=random_colours(rng), ws=[rng.uniform(1, 5) for _ in range(3)])
+
+    bench = Bench(dut, stall=stall, seed=8)
+    await bench.start()
+    for seed, (base, width, height) in enumerate(SURFACES[::2]):
+        writes = await compare(bench, draw, base, width, height, seed=40 + seed, textures=some_textures(random.Random(seed)))
+        assert writes > 1500
 
 
 @cocotb.test()
@@ -908,6 +955,7 @@ def run(tex_bits, cache_sets, only=None):
             rtl / "rast" / "rast_edge.sv",
             rtl / "rast" / "rast_attr.sv",
             rtl / "rast" / "rast_persp.sv",
+            rtl / "rast" / "rast_fog.sv",
             rtl / "rast" / "rast_recip.sv",
             rtl / "rast" / "rast_cache.sv",
             rtl / "rast" / "rast_queue.sv",
@@ -939,4 +987,4 @@ def test_rasteriser():
 
 
 def test_rasteriser_smallest_cache():
-    run(5, 2, only="textured_triangles|texture_sizes|texture_levels|any_parameters|what_is_kept|forgetting|drawn_textures")
+    run(5, 2, only="textured_triangles|texture_sizes|texture_levels|any_parameters|what_is_kept|forgetting|drawn_textures|fog")

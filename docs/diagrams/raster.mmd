@@ -24,9 +24,11 @@ flowchart TB
     where -->|"4 blocks, 4 words"| cache["stages 27 to 29: rast_cache<br/>1024 blocks of 64 words;<br/>4 memories by the address's<br/>lowest 2 bits; 68 block RAMs"]
     cache -->|"4 texels"| mix["stages 30 to 32<br/>put in order; mix them by the<br/>fractions of u and v"]
     cache -.->|"not here: these pixels again,<br/>when the block is fetched"| queue
-    mix --> lit["stages 33 to 35<br/>times the pixel's colour;<br/>add the dither number;<br/>cut to 16 bits"]
-    lit --> cmp{{"stage 35<br/>nearer than the depth<br/>buffer's value?"}}
-    cmp -->|"yes: address and colour"| fifo["stage 36<br/>FIFO, 64 pixels"]
+    mix --> lit["stage 33<br/>times the pixel's colour"]
+    lit --> fogged["stages 34, 35<br/>towards the fog's colour,<br/>as far as rast_fog says<br/>for the depth (a table of 64)"]
+    fogged --> cut["stages 36, 37<br/>add the dither number;<br/>cut to 16 bits"]
+    cut --> cmp{{"stage 37<br/>nearer than the depth<br/>buffer's value?"}}
+    cmp -->|"yes: address and colour"| fifo["stage 38<br/>FIFO, 64 pixels"]
     fifo ==> pipe["pipe_reg"] ==> mem(["memory:<br/>port 4 of mem_arbiter"])
     cache ==>|"fetch: 64 reads, which<br/>go before the writes"| pipe
     mem ==>|"the block's words"| cache
@@ -44,5 +46,5 @@ flowchart TB
 
     classDef sysd fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
     classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
-    class regs,rows,walk,attr,s0,wait,norm,recip,lod,mul,shift,s21,queue,where,cache,mix,lit,cmp,fifo,depth,pipe sysd
+    class regs,rows,walk,attr,s0,wait,norm,recip,lod,mul,shift,s21,queue,where,cache,mix,lit,fogged,cut,cmp,fifo,depth,pipe sysd
     class bus,mem ext

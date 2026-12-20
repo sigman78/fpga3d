@@ -55,17 +55,21 @@
 //           have them all: see below
 //   30      the four in order: upper left, upper right, lower left, lower right
 //   31      upper two mixed by the fraction of u, lower two the same
-//   32      those two mixed by the fraction of v: the texture's colour.
-//           The depth buffer is asked for its value (rtl/rast/rast_depth.sv,
-//           three clocks)
+//   32      those two mixed by the fraction of v: the texture's colour
 //   33      the pixel's colour times the texture's
-//   34      the dithering pattern's number added
-//   35      cut to the memory's 16 bits. The depth is there: nearer?
-//   36      if so, the new depth is written to the depth buffer, and memory
+//   34      how far it is from the fog's colour, and how much fog there is
+//           at the pixel's depth (rtl/rast/rast_fog.sv, which was given the
+//           depth in stage 30). The depth buffer is asked for its value
+//           (rtl/rast/rast_depth.sv, three clocks)
+//   35      the colour moved that much towards the fog's
+//   36      the dithering pattern's number added
+//   37      cut to the memory's 16 bits. The depth is there: nearer?
+//   38      if so, the new depth is written to the depth buffer, and memory
 //           address and colour go into a FIFO.
 //
 // A pixel without texture goes the same way: it asks the cache for nothing,
-// and stage 33 passes its colour on as it is. Without filtering only the
+// and stage 33 passes its colour on as it is. Without fog the amount of fog
+// is 0, and stage 35 passes the colour on as it is. Without filtering only the
 // upper left texel is asked for, the fractions are zero, and the mix is that
 // texel. Without perspective Q is set to 2**28 for every pixel: the division
 // is then by 1, and what comes out is the u and v that were stepped. Without
@@ -89,7 +93,7 @@
 // while that count is below the FIFO's size. The queue is as large, so it
 // has room too, whatever waits in it. And the FIFO must be larger than the
 // pipeline is long, or the walk would stop with the FIFO empty: 64 places
-// for the 37 stages.
+// for the 39 stages.
 //
 // Two pixels of the same address are never in the pipeline together (a
 // triangle has every pixel once, and the next one starts after this one has
@@ -122,7 +126,12 @@ module rast_engine #(
     input  logic                 persp,
     input  logic                 mip,
     input  logic                 morton,     // the surface is in Morton order
+    input  logic                 fog,
     input  logic [15:0]          color,
+    input  logic [15:0]          fog_color,
+    input  logic                 fog_we,     // one clock: an entry of the fog table (while not `working`)
+    input  logic [5:0]           fog_at,
+    input  logic [7:0]           fog_value,
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic [AW-1:0]        tex_base,   // where the texture is in the memory: a multiple of 2**BLOCK
     /* verilator lint_on UNUSEDSIGNAL */
@@ -423,6 +432,19 @@ module rast_engine #(
     endfunction
     /* verilator lint_on UNUSEDSIGNAL */
 
+    // A part moved towards the fog's: `step` is the fog's part less this
+    // one, `weight` (0..256) how many 256ths of that way it goes.
+    /* verilator lint_off UNUSEDSIGNAL */
+    function automatic logic [7:0] towards(input logic [7:0] part, input logic signed [8:0] step,
+                                           input logic [8:0] weight);
+        logic signed [18:0] share;
+        logic signed [10:0] sum;
+        share = step * $signed({1'b0, weight});
+        sum   = $signed({3'b000, part}) + 11'(share >>> 8);
+        return sum[7:0];
+    endfunction
+    /* verilator lint_on UNUSEDSIGNAL */
+
     // A pixel's number on a surface in Morton order (mode bit 8): the bits
     // of x and y in turn. It takes the place of row * width + x in all that
     // follows: the memory address, and the place in the depth buffer.
@@ -438,8 +460,9 @@ module rast_engine #(
     localparam int unsigned QIN = DIV + 1;    // 21: the stage that goes into the queue
     localparam int unsigned QO  = DIV + 4;    // 24: out of the queue
     localparam int unsigned HIT = QO + 5;     // 29: the cache's answer
-    localparam int unsigned MIX = HIT + 3;    // 32: has the texture's colour, and asks for the depth
-    localparam int unsigned CMP = MIX + 3;    // 35: the depth comparison
+    localparam int unsigned MIX = HIT + 3;    // 32: has the texture's colour
+    localparam int unsigned ASK = MIX + 2;    // 34: asks for the depth
+    localparam int unsigned CMP = ASK + 3;    // 37: the depth comparison
 
     // Up to the queue.
     logic           pv [0:QIN];        // there is a pixel in the stage
@@ -474,14 +497,14 @@ module rast_engine #(
     // After the queue.
     logic           sv [QO+1:CMP];     // there is a pixel in the stage
     logic [15:0]    sz [QO+1:CMP];     // its depth
-    logic [20:0]    sa [QO+1:MIX];     // its number on the surface
+    logic [20:0]    sa [QO+1:ASK];     // its number on the surface
     logic [23:0]    sc [QO+1:MIX];     // its own colour
-    logic [2:0]     st [QO+1:MIX+1];   // the dithering pattern's
+    logic [2:0]     st [QO+1:CMP-2];   // the dithering pattern's
     logic [3:0]     fu [QO+1:HIT+1];   // the fraction of u,
     logic [3:0]     fv [QO+1:HIT+2];   //   and of v
-    logic [AW-1:0]  sm [MIX+1:CMP];    // its memory address,
-    logic [DAW-1:0] pd [MIX+1:CMP];    //   its place in the depth buffer,
-    logic           pk [MIX+1:CMP];    //   if it has one
+    logic [AW-1:0]  sm [ASK+1:CMP];    // its memory address,
+    logic [DAW-1:0] pd [ASK+1:CMP];    //   its place in the depth buffer,
+    logic           pk [ASK+1:CMP];    //   if it has one
 
     logic [3:0]     k_25;              // the level is 2**k_25 texels a side
     logic [TB-1:0]  u0_25, v0_25;      // the upper left texel,
@@ -491,10 +514,26 @@ module rast_engine #(
     logic [11:0]    upper_31 [3];      // the upper two texels mixed, for each part; in sixteenths
     logic [11:0]    lower_31 [3];
     logic [7:0]     tex_32 [3];        // the texture's colour
+    logic [23:0]       c_33, c_34;     // the pixel's colour, lit
+    logic signed [8:0] step_34 [3];    // from it to the fog's colour, for each part
+    logic [8:0]        fog_34;         // how much of that way it goes: 0..256
+    logic [23:0]       c_35;           // in the fog
     /* verilator lint_off UNUSEDSIGNAL */
-    logic [23:0]    c_33, c_34;        // the pixel's colour, lit; with the pattern added
+    logic [23:0]       c_36;           // with the pattern added
     /* verilator lint_on UNUSEDSIGNAL */
-    logic [15:0]    c_35;              // as the memory takes it
+    logic [15:0]       c_37;           // as the memory takes it
+
+    wire [23:0]        fog_wide = wide(fog_color);
+
+    rast_fog u_fog (
+        .clk   (clk),
+        .we    (fog_we),
+        .at    (fog_at),
+        .value (fog_value),
+        .on    (fog),
+        .depth (sz[HIT+1]),
+        .weight(fog_34)
+    );
 
     rast_queue #(.WIDTH(QW), .DEPTH(FIFO_DEPTH)) u_queue (
         .clk      (clk),
@@ -552,12 +591,12 @@ module rast_engine #(
     wire [23:0]     t10 = wide(t10_30);
     wire [23:0]     t11 = wide(t11_30);
 
-    assign depth_raddr = sa[MIX][DAW-1:0];
+    assign depth_raddr = sa[ASK][DAW-1:0];
 
     wire nearer = pk[CMP] && (sz[CMP] < depth_rdata);
     wire pass   = !depth_test || nearer;
 
-    // Stage 36.
+    // Stage 38.
     logic          fifo_in_valid;
     logic [AW-1:0] fifo_in_addr;
     logic [15:0]   fifo_in_color;
@@ -608,17 +647,15 @@ module rast_engine #(
             else                   sv[i] <= sv[i-1] && !rst;
             sz[i] <= sz[i-1];
         end
-        for (int i = QO + 2; i <= MIX; i++) begin
-            sa[i] <= sa[i-1];
-            sc[i] <= sc[i-1];
-        end
-        for (int i = QO + 2; i <= MIX + 1; i++) st[i] <= st[i-1];
+        for (int i = QO + 2; i <= ASK; i++) sa[i] <= sa[i-1];
+        for (int i = QO + 2; i <= MIX; i++) sc[i] <= sc[i-1];
+        for (int i = QO + 2; i <= CMP - 2; i++) st[i] <= st[i-1];
         for (int i = QO + 2; i <= HIT + 1; i++) fu[i] <= fu[i-1];
         for (int i = QO + 2; i <= HIT + 2; i++) fv[i] <= fv[i-1];
-        sm[MIX+1] <= dst_base + AW'(sa[MIX]);
-        pd[MIX+1] <= sa[MIX][DAW-1:0];
-        pk[MIX+1] <= (sa[MIX] < 21'(DEPTH_WORDS));
-        for (int i = MIX + 2; i <= CMP; i++) begin
+        sm[ASK+1] <= dst_base + AW'(sa[ASK]);
+        pd[ASK+1] <= sa[ASK][DAW-1:0];
+        pk[ASK+1] <= (sa[ASK] < 21'(DEPTH_WORDS));
+        for (int i = ASK + 2; i <= CMP; i++) begin
             sm[i] <= sm[i-1];
             pd[i] <= pd[i-1];
             pk[i] <= pk[i-1];
@@ -656,19 +693,28 @@ module rast_engine #(
             tex_32[part]   <= down(upper_31[part], lower_31[part], fv[HIT+2]);
         end
 
-        // 33, 34, 35
+        // 33
         c_33 <= texture ? {lit(tex_32[2], sc[MIX][23:16]), lit(tex_32[1], sc[MIX][15:8]), lit(tex_32[0], sc[MIX][7:0])}
                         : sc[MIX];
-        c_34 <= {plus(c_33[23:16], st[MIX+1]), plus(c_33[15:8], {1'b0, st[MIX+1][2:1]}), plus(c_33[7:0], st[MIX+1])};
-        c_35 <= {c_34[23:19], c_34[15:10], c_34[7:3]};
 
-        // 36
+        // 34, 35: the fog
+        c_34 <= c_33;
+        for (int part = 0; part < 3; part++) begin
+            step_34[part]      <= $signed({1'b0, fog_wide[8*part +: 8]}) - $signed({1'b0, c_33[8*part +: 8]});
+            c_35[8*part +: 8]  <= towards(c_34[8*part +: 8], step_34[part], fog_34);
+        end
+
+        // 36, 37
+        c_36 <= {plus(c_35[23:16], st[CMP-2]), plus(c_35[15:8], {1'b0, st[CMP-2][2:1]}), plus(c_35[7:0], st[CMP-2])};
+        c_37 <= {c_36[23:19], c_36[15:10], c_36[7:3]};
+
+        // 38
         depth_wr      <= sv[CMP] && pass && depth_write && pk[CMP] && !rst;
         depth_waddr   <= pd[CMP];
         depth_wdata   <= sz[CMP];
         fifo_in_valid <= sv[CMP] && pass && !rst;
         fifo_in_addr  <= sm[CMP];
-        fifo_in_color <= c_35;
+        fifo_in_color <= c_37;
         rejected      <= sv[CMP] && !pass && !rst;
     end
 

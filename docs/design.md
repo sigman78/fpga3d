@@ -297,11 +297,22 @@ front to back, and the tiles' joints that run away from the eye are blurred more
 would need: the price of one level for both directions. The library can move the choice
 (`Raster.mip(bias=...)`), and the demo draws its floor one level sharper than the rule.
 
+**Fog.** What is far away can fade into one colour, the sky's, say: each pixel's colour is
+moved towards the fog's colour by an amount that goes by the pixel's depth
+(`rtl/rast/rast_fog.sv`). The amounts are the PC's to choose: a table of 64, one for every
+1024 depths, 0 for no fog to 255 for nothing but fog; between two entries the amount goes
+evenly from one to the next, so the fog has no steps. Since it goes by the depth that every
+pixel has anyway, fog costs no bytes per triangle, which is what is scarce. The depths are
+what the PC makes them, and the demo takes them from 1/distance (so that they change evenly
+across the screen): most of the table then covers what is near, and the demo's fog, from 7.5
+units away to 20, has five entries to itself. That is enough for a smooth ramp, and no more.
+
 **Inside** (`rtl/rast/rast_engine.sv`). Per row, four clocks of preparation, in which the edges
-step on. Then one pixel per clock goes into a pipeline of 37 stages: divide for u and v and
+step on. Then one pixel per clock goes into a pipeline of 39 stages: divide for u and v and
 choose the level (20 clocks), split them into texel numbers and fractions, work out where the
 four texels are in the memory, ask the cache (three clocks), mix the four texels, multiply by
-the pixel's colour, add the dithering pattern, cut to 16 bits; meanwhile ask the depth buffer
+the pixel's colour, move it towards the fog's (two clocks), add the dithering pattern, cut to
+16 bits; meanwhile ask the depth buffer
 (three clocks), compare, and if the pixel is nearer, write the new depth and put the pixel's
 memory address and colour into a small FIFO, from which the memory writes go out as fast as the
 SDRAM takes them. The stages cannot wait, so the engine counts the pixels between the start of

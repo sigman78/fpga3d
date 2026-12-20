@@ -129,9 +129,24 @@ triangle to begin with, so one number per triangle comes from here
 log2 of how many texels a step of one pixel crosses there, in the direction
 (across or down the screen) where that is more.
 
+Fog
+---
+With fog, what is far away fades into one colour: each pixel's colour is
+moved towards the fog's, by an amount that goes by the pixel's depth.
+
+    r.fog(color=rgb(16, 24, 56), amounts=lambda depth: (depth - 50000) / 15000)
+
+The amounts are a table of 64 in the FPGA, one for every 1024 depths, and
+between them it goes evenly; the function is asked at those depths. It
+costs no bytes per triangle. Depths here are what the corners are given
+(0 to 65535), which the demo takes from 1/distance: so most of the table
+covers what is near, and a fog that begins far away has few entries to
+itself (the demo's, five).
+
 From the shell (after `source scripts/env.sh`), on the board:
 
     python sw/host/raster.py demo          # solids turning over a tiled floor
+    python sw/host/raster.py demo --no-fog # the same without fog: see the floor end at a hard edge
     python sw/host/raster.py demo --affine # the same without perspective: see the textures bend
     python sw/host/raster.py demo --no-mip # the same without smaller copies: see the far floor sparkle
     python sw/host/raster.py demo --slow   # a frame being made, triangle by triangle, on the screen
@@ -160,11 +175,14 @@ RAST_TEX_FETCHES = RAST + 0x20
 COUNTERS = ("triangles", "pixels", "written", "fetched", "clocks", "cache_clocks")
 RAST_COUNTERS = RAST + 0x24
 CLOCK_HZ = 500_000_000 / 6   # the FPGA's clock, as the bitstream is built: SYS_DIV in the Makefile
+RAST_FOG_COLOR = RAST + 0x3C
+RAST_FOG_TABLE = RAST + 0x40
 
 CTRL_CLEAR_DEPTH = 1
 CTRL_FLUSH_TEX = 2
 CTRL_ZERO = 4
 MODE_MORTON = 256    # the surface is in Morton order, as textures are: see Raster.target
+MODE_FOG = 512
 CACHE_BLOCKS = 1024  # blocks of TEX_BLOCK words that the FPGA keeps
 TEX_BLOCK = 64       # the FPGA fetches a texture 64 words at a time; a texture's address is a multiple
 MODE_DEPTH_TEST = 1
@@ -592,6 +610,7 @@ class Raster:
                self._sent.get(RAST_TEX_BASE), self._tex_size, self._tex_levels)
         self.depth(test=False, write=False)
         self.dither(False)
+        self.fog(False)
         self.texture(base, size, filter=True, levels=True)
         at = base
         for level in range(1, size.bit_length()):
@@ -656,6 +675,31 @@ class Raster:
         drawn as a fine pattern of both. For triangles with a colour per
         corner: one flat colour that is dithered looks speckled."""
         self._set_mode((MODE_DITHER,), (on,))
+
+    def fog(self, on=True, color=None, amounts=None):
+        """Whether pixels are drawn in fog: each pixel's colour is moved
+        towards the fog's `color` (16 bits), the more the deeper it is.
+
+        `amounts` says how much: 64 numbers, 0 (no fog) to 255 (nothing but
+        fog), for the depths 0, 1024, 2048, ... 64512; between two of them
+        the FPGA goes evenly from one to the next, and beyond the last it
+        stays there. Or a function of the depth (0 to 65535) that gives the
+        amount as a fraction, 0 to 1: it is asked at those 64 depths. Colour
+        and amounts stay as they are when not given; the FPGA keeps them."""
+        if amounts is not None:
+            if callable(amounts):
+                amounts = [round(255 * min(1.0, max(0.0, amounts(1024 * n)))) for n in range(64)]
+            if len(amounts) != 64 or not all(0 <= amount <= 255 for amount in amounts):
+                raise ValueError("the fog's amounts are 64 numbers, 0 to 255")
+            words = [n << 8 | amount for n, amount in enumerate(amounts)]
+            if hasattr(self.link, "write_block"):
+                self.link.write_block(RAST_FOG_TABLE, words)
+            else:
+                for word in words:
+                    self.link.write(RAST_FOG_TABLE, word)
+        if color is not None:
+            self._set(RAST_FOG_COLOR, color)
+        self._set_mode((MODE_FOG,), (on,))
 
     def clear_depth(self):
         """Set the whole depth buffer to "far"."""
@@ -829,6 +873,11 @@ def rotate(p, ax, ay, az):
 NEAR, FAR_PLANE, FOCAL = 1.0, 30.0, 260.0   # the camera: at the origin, looking along +z
 
 
+def distance_at(depth):
+    """How far from the eye a pixel of this depth is: what project() does, backwards."""
+    return 1 / (1 / NEAR - depth / 65535 * (1 / NEAR - 1 / FAR_PLANE))
+
+
 def project(p, width=320, height=240):
     """A point in space to (x, y, depth) on the screen. The depth is taken
     from 1/z: that, not z, is what changes evenly across a flat triangle on
@@ -913,6 +962,7 @@ def draw_live(r, texture, tick):
     size, was = texture.size, r._mode
     r.target(texture)
     r.depth(test=False, write=False)
+    r.fog(False)
     r.triangle((0, 0, 0), (size, 0, 0), (0, size, 0), colors=[(10, 20, 70), (60, 20, 90), (20, 40, 110)])
     r.triangle((size, 0, 0), (size, size, 0), (0, size, 0), colors=[(60, 20, 90), (110, 40, 120), (20, 40, 110)])
     turn = tick * 0.05
@@ -921,10 +971,11 @@ def draw_live(r, texture, tick):
     r.triangle(*corners, colors=[(255, 70, 40), (70, 255, 90), (70, 130, 255)])
     r.make_levels(texture)
     r.depth(test=bool(was & MODE_DEPTH_TEST), write=bool(was & MODE_DEPTH_WRITE))
+    r.fog(bool(was & MODE_FOG))
 
 
 def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, perspective=True, floor=True, mip=True,
-         floor_bias=-1.0, slow=None, live=False):
+         floor_bias=-1.0, slow=None, live=False, fog=True):
     """Solids turning through each other over a tiled floor that slides
     past below. The PC turns
     the corners, works out the light at each and sends triangles; the FPGA
@@ -960,7 +1011,10 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     With `live` the first solid shows no picture from the PC but one that
     the FPGA draws anew before every frame, into a texture (draw_live): a
     surface in a texture's order, its smaller copies drawn from it, and the
-    FPGA told each time that a texture has changed."""
+    FPGA told each time that a texture has changed.
+
+    With `fog` everything fades into the sky's colour from 7.5 units away
+    to 20, where the floor ends: its far edge is then no edge."""
     from gfx import FRAMES, Gfx, rgb
 
     W, H = 320, 240
@@ -969,6 +1023,7 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     r.dither(smooth or textured)
     r.filter(filtered)
     sky = rgb(16, 24, 56)
+    r.fog(fog, sky, lambda depth: (distance_at(depth) - 7.5) / (20 - 7.5))
     TEX = 64
     shapes = [
         # shape, colour of its light, size, where, turns per frame about x, y, z, round, texture
@@ -1144,6 +1199,7 @@ def check(link, rounds, seed=1, screen=False, slow=None):
             g.show(base)
         r.slow(slow or 0)
         r.textures_changed()                      # new words where the texture is
+        r.fog(False, 0, [min(255, 5 * n) for n in range(64)])   # the board keeps its fog table: the model's the same
         r.clear_depth()
         r.texture(texture_at, 64)
         for _ in range(120):
@@ -1161,6 +1217,9 @@ def check(link, rounds, seed=1, screen=False, slow=None):
                 r.clear_depth()
             elif kind < 0.24:
                 r.dither(rng.random() < 0.5)
+            elif kind < 0.28:
+                r.fog(rng.random() < 0.7, rng.getrandbits(16),
+                      [rng.getrandbits(8) for _ in range(64)] if rng.random() < 0.3 else None)
             else:
                 spread = rng.choice([1.0, 1.0, 3.0])   # some reach far outside the surface
                 tri = [(rng.uniform(-spread * width / 2, (1 + spread / 2) * width),
@@ -1259,6 +1318,7 @@ def main():
     p.add_argument("--floor-bias", type=float, default=-1.0, metavar="LEVELS",
                    help="added to the floor's MIP level: 0 is the rule, smoother; default -1, sharper")
     p.add_argument("--no-floor", action="store_true", help="the solids only")
+    p.add_argument("--no-fog", action="store_true", help="no fog: the floor ends at a hard edge")
     p.add_argument("--live", action="store_true",
                    help="the first solid shows a picture that the FPGA draws anew for every frame, into a texture")
     p = sub.add_parser("check", help="random triangles off screen, compared with the reference model")
@@ -1272,7 +1332,8 @@ def main():
     with HostLink(args.port, args.baud) as link:
         if args.command == "demo":
             return demo(link, args.frames, args.solids, not args.flat, not args.plain, not args.blocky,
-                        not args.affine, not args.no_floor, not args.no_mip, args.floor_bias, args.slow, args.live)
+                        not args.affine, not args.no_floor, not args.no_mip, args.floor_bias, args.slow, args.live,
+                        not args.no_fog)
         return check(link, args.rounds, args.seed, args.screen, args.slow)
 
 

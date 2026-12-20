@@ -59,6 +59,9 @@ blue worked out for it (8 bits each: bits 23..16 of the 16.16 values). With
 texture on, each part is then multiplied by the texture's there (see below),
 where a colour's 255 stands for 1: white leaves the texture as it is.
 
+With fog on (mode bit 9), the colour is then moved towards the FOG_COLOR
+register's, the further the deeper the pixel is: see "Fog" below.
+
 That has 8 bits per part where the memory has 5, 6 and 5. Without dithering
 the lowest bits are cut off. With dithering a number that depends on where
 the pixel is (0 to 7, from a 4x4 pattern) is added first, so that an area of
@@ -101,6 +104,24 @@ the new, and the model does not say which.
 u and v are counted in texels, u to the right and v down, with texel (0, 0)
 covering 0..1 in both. They wrap around at the texture's size, so that the
 texture repeats in all directions.
+
+Fog
+---
+How much fog there is at a depth is the PC's to say, as a table of 64
+amounts, 0 (none) to 255 (nothing but fog): entry i is the amount at depth
+i * 1024. A write to FOG_TABLE sets one entry: bits 13..8 which, bits 7..0
+the amount. Between two entries the amount goes evenly from one to the
+next, by the depth's bits 9..2; after the last entry it stays that entry's.
+
+    i      = depth >> 10
+    amount = table[i] + (((table[i + 1] - table[i]) * ((depth >> 2) & 255)) >> 8)
+    weight = amount + (amount >> 7)                     0 .. 256
+    part   = part + (((fog's part - part) * weight) >> 8)       for red, green and blue
+
+(>> rounds down, also for negative numbers.) An amount of 0 leaves the
+colour as it is and 255 makes it the fog's exactly. The fog's colour is a
+16-bit colour, widened to 8 bits a part like COLOR. The table is in a memory
+of the hardware that a reset does not clear.
 
 Where a pixel is in the texture
 -------------------------------
@@ -216,6 +237,9 @@ TEX_FETCHES = 0x20       # hardware only: blocks of texture fetched from the mem
 # blocks of texture fetched (CachedRasterModel only). And two that only the
 # hardware has, which read 0 here: clocks busy, clocks waiting for the cache.
 TRIANGLES, PIXELS, WRITTEN, FETCHED, CLOCKS, CACHE_CLOCKS = 0x24, 0x28, 0x2C, 0x30, 0x34, 0x38
+FOG_COLOR = 0x3C         # the fog's colour, 16 bits
+FOG_TABLE = 0x40         # write only: [13:8] an entry of the fog table, [7:0] the amount of fog there
+FOG_ENTRIES = 64
 
 CTRL_CLEAR_DEPTH = 1
 CTRL_FLUSH_TEX = 2       # the hardware forgets the texture words it keeps: nothing to do here
@@ -231,7 +255,8 @@ MODE_FILTER = 32
 MODE_PERSP = 64
 MODE_MIP = 128
 MODE_MORTON = 256        # the surface is in Morton order, like a texture
-MODE_MASK = 0x1FF
+MODE_FOG = 512
+MODE_MASK = 0x3FF
 TEX_BITS = 8             # the largest texture is 256 x 256
 
 # The parameter words of a triangle, in the order they are written.
@@ -276,6 +301,15 @@ def to565(r, g, b, x, y, dither):
         t = BAYER[y & 3][x & 3]
         r, g, b = min(255, r + (t >> 1)), min(255, g + (t >> 2)), min(255, b + (t >> 1))
     return (r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)
+
+
+def fog_weight(table, depth):
+    """How far a pixel of this depth goes towards the fog's colour: 0 not at
+    all, 256 all the way."""
+    i = depth >> 10
+    here, after = table[i], table[min(i + 1, FOG_ENTRIES - 1)]
+    amount = here + (((after - here) * ((depth >> 2) & 0xFF)) >> 8)
+    return amount + (amount >> 7)
 
 
 def last_word(mode):
@@ -376,6 +410,8 @@ class RasterModel:
         self.params = [0] * PARAMS
         self.count = 0                   # parameter words received
         self.counters = {TRIANGLES: 0, PIXELS: 0, WRITTEN: 0, FETCHED: 0}
+        self.fog_color = 0
+        self.fog_table = [0] * FOG_ENTRIES
 
     # ---- registers ---------------------------------------------------------
     def write(self, addr, value):
@@ -395,6 +431,10 @@ class RasterModel:
             self.mode = value & MODE_MASK
         elif addr == COLOR:
             self.color = value & M16
+        elif addr == FOG_COLOR:
+            self.fog_color = value & M16
+        elif addr == FOG_TABLE:
+            self.fog_table[(value >> 8) % FOG_ENTRIES] = value & 0xFF
         elif addr == TEX_BASE:
             self.tex_base = value & MASK & -TEX_BLOCK
         elif addr == TEX_SIZE:
@@ -427,6 +467,7 @@ class RasterModel:
             MODE: self.mode,
             PARAM: self.count,
             COLOR: self.color,
+            FOG_COLOR: self.fog_color,
             TEX_BASE: self.tex_base,
             TEX_SIZE: self.tex_n | (TEX_LEVELS if self.tex_levels else 0),
             **self.counters,
@@ -489,6 +530,9 @@ class RasterModel:
         if texture:
             texel = self.texel(*self.texture_point(here))
             parts = [(t * (c + 1)) >> 8 for t, c in zip(texel, parts)]
+        if self.mode & MODE_FOG:
+            weight = fog_weight(self.fog_table, depth)
+            parts = [c + (((f - c) * weight) >> 8) for c, f in zip(parts, expand565(self.fog_color))]
         self.mem[(self.dst_base + at) & MASK] = to565(*parts, x, row, bool(self.mode & MODE_DITHER))
         self.counters[WRITTEN] += 1
 
