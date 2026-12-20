@@ -1,0 +1,30 @@
+# SymbiYosys job for rtl/common/delay_line.sv, for three delays: the shortest,
+# one that is no power of two, and one that is (the memory is then exactly as
+# large as the delay).
+#   prove - what comes out is what went in DELAY clocks before, whatever the
+#           memory starts with
+#   cover - two different values on their way at once
+
+[tasks]
+prove2 d2 prove
+prove5 d5 prove
+prove8 d8 prove
+cover5 d5 cover
+
+[options]
+prove: mode prove
+cover: mode cover
+depth 14
+
+[engines]
+smtbmc yices
+
+[script]
+d2: read_slang --top delay_line -D FORMAL -G WIDTH=3 -G DELAY=2 delay_line.sv ram_dual_clock.sv
+d5: read_slang --top delay_line -D FORMAL -G WIDTH=3 -G DELAY=5 delay_line.sv ram_dual_clock.sv
+d8: read_slang --top delay_line -D FORMAL -G WIDTH=3 -G DELAY=8 delay_line.sv ram_dual_clock.sv
+prep -top delay_line
+
+[files]
+rtl/common/delay_line.sv
+rtl/common/ram_dual_clock.sv

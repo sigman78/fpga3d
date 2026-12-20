@@ -1190,6 +1190,7 @@ def run(tex_bits, cache_sets, only=None):
             rtl / "common" / "fifo_sync.sv",
             rtl / "common" / "pipe_reg.sv",
             rtl / "common" / "promise.sv",
+            rtl / "common" / "delay_line.sv",
         ],
         hdl_toplevel="rasteriser",
         parameters={"DEPTH_WORDS": DEPTH_WORDS, "TEX_BITS": tex_bits, "CACHE_SETS": cache_sets},

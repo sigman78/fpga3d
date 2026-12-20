@@ -14,8 +14,10 @@
 //            stops (at the short edge, or the surface's side). Start the
 //            multiplication row * width, and the edges' step.
 //   S_ADDR   row * width is there: add the x, for the first pixel's number
-//            on the surface. How many pixels the walk has to go.
-//   S_STEP   the values (depth, colour) go on to the next row's first pixel.
+//            on the surface. How many pixels the walk has to go. The values
+//            (depth, colour) go a row down,
+//   S_STEP   and a pixel to the right if the long edge took its extra one:
+//            they are at the next row's first pixel.
 //   S_SPAN   walk along the row, one pixel a clock: to the right if the long
 //            edge is the left one, else to the left.
 //
@@ -37,7 +39,8 @@
 //           stepped for the texture) go into the division
 //   1..19   ... which takes 20 clocks (rtl/rast/rast_persp.sv), and also
 //           chooses among the texture's smaller copies ("MIP levels").
-//           Everything else about the pixel waits alongside
+//           Everything else about the pixel waits alongside, in a
+//           small memory (rtl/common/delay_line.sv)
 //   20      u = S / Q and v = T / Q are there, in sixteenths of a texel of
 //           the level chosen (less half a texel if the texture is
 //           filtered), and how large that level is
@@ -345,6 +348,7 @@ module rast_engine #(
     // 32 bits: unlike a sum, a quotient's lower bits do depend on the upper
     // bits of what went in.
     wire row_begin = (state == S_ROW);
+    wire row_add   = (state == S_ADDR);
     wire row_next  = (state == S_STEP);
 
     /* verilator lint_off UNUSEDSIGNAL */
@@ -355,32 +359,32 @@ module rast_engine #(
 
     rast_attr #(.W(32)) u_z (
         .clk(clk), .load(start), .start(p_z[31:0]), .per_row(p_z[63:32]), .per_px(p_z[95:64]),
-        .dir(p_dir), .row_begin(row_begin), .row_next(row_next), .extra(extra), .advance(advance), .value(z)
+        .dir(p_dir), .row_begin(row_begin), .row_add(row_add), .row_next(row_next), .extra(extra), .advance(advance), .value(z)
     );
     rast_attr #(.W(24)) u_r (
         .clk(clk), .load(start), .start(p_r[23:0]), .per_row(p_r[55:32]), .per_px(p_r[87:64]),
-        .dir(p_dir), .row_begin(row_begin), .row_next(row_next), .extra(extra), .advance(advance), .value(r)
+        .dir(p_dir), .row_begin(row_begin), .row_add(row_add), .row_next(row_next), .extra(extra), .advance(advance), .value(r)
     );
     rast_attr #(.W(24)) u_g (
         .clk(clk), .load(start), .start(p_g[23:0]), .per_row(p_g[55:32]), .per_px(p_g[87:64]),
-        .dir(p_dir), .row_begin(row_begin), .row_next(row_next), .extra(extra), .advance(advance), .value(g)
+        .dir(p_dir), .row_begin(row_begin), .row_add(row_add), .row_next(row_next), .extra(extra), .advance(advance), .value(g)
     );
     rast_attr #(.W(24)) u_b (
         .clk(clk), .load(start), .start(p_b[23:0]), .per_row(p_b[55:32]), .per_px(p_b[87:64]),
-        .dir(p_dir), .row_begin(row_begin), .row_next(row_next), .extra(extra), .advance(advance), .value(b)
+        .dir(p_dir), .row_begin(row_begin), .row_add(row_add), .row_next(row_next), .extra(extra), .advance(advance), .value(b)
     );
 
     rast_attr #(.W(32)) u_s (
         .clk(clk), .load(start), .start(p_s[31:0]), .per_row(p_s[63:32]), .per_px(p_s[95:64]),
-        .dir(p_dir), .row_begin(row_begin), .row_next(row_next), .extra(extra), .advance(advance), .value(s)
+        .dir(p_dir), .row_begin(row_begin), .row_add(row_add), .row_next(row_next), .extra(extra), .advance(advance), .value(s)
     );
     rast_attr #(.W(32)) u_t (
         .clk(clk), .load(start), .start(p_t[31:0]), .per_row(p_t[63:32]), .per_px(p_t[95:64]),
-        .dir(p_dir), .row_begin(row_begin), .row_next(row_next), .extra(extra), .advance(advance), .value(t)
+        .dir(p_dir), .row_begin(row_begin), .row_add(row_add), .row_next(row_next), .extra(extra), .advance(advance), .value(t)
     );
     rast_attr #(.W(32)) u_q (
         .clk(clk), .load(start), .start(p_q[31:0]), .per_row(p_q[63:32]), .per_px(p_q[95:64]),
-        .dir(p_dir), .row_begin(row_begin), .row_next(row_next), .extra(extra), .advance(advance), .value(q)
+        .dir(p_dir), .row_begin(row_begin), .row_add(row_add), .row_next(row_next), .extra(extra), .advance(advance), .value(q)
     );
 
     // ---- the place in the texture ---------------------------------------------------
@@ -518,13 +522,27 @@ module rast_engine #(
     localparam int unsigned ASK = TEX + 2;    // 35: asks for the depth
     localparam int unsigned CMP = ASK + 3;    // 38: the depth comparison
 
-    // Up to the queue.
+    // Up to the queue. What a pixel has from the walk and needs again after
+    // the division waits in a delay line (rtl/common/delay_line.sv): given to
+    // it in the clock before stage 0 and out of it in stage 21, as if it had
+    // gone through the stages' registers. Only "there is a pixel" does that.
     logic           pv [0:QIN];        // there is a pixel in the stage
-    logic [15:0]    pz [0:QIN];        // its depth
-    logic [20:0]    pa [0:QIN];        // its number on the surface
-    logic [23:0]    pc [0:QIN];        // its own colour: red, green, blue
-    logic [2:0]     pt [0:QIN];        // half the dithering pattern's number here, or 0
-    logic           ph [0:QIN];        // with two levels: it is here for the first time
+    logic [15:0]    z_21;              // its depth
+    logic [20:0]    a_21;              // its number on the surface
+    logic [23:0]    c_21;              // its own colour: red, green, blue
+    logic [2:0]     t_21;              // half the dithering pattern's number here, or 0
+    logic           h_21;              // with two levels: it is here for the first time
+    logic           h_0;               //   (and in stage 0, for the count of pixels)
+
+    delay_line #(.WIDTH(16 + 21 + 24 + 3 + 1), .DELAY(QIN + 1)) u_wait (
+        .clk,
+        .in ({z[31:16],
+              morton ? {1'b0, in_turn(px[9:0], row_now, dst_turns)} : at,
+              shade ? {r[23:16], g[23:16], b[23:16]} : wide(color),
+              dither ? 3'(bayer(row_now[1:0], px[1:0]) >> 1) : 3'd0,
+              two && !again}),
+        .out({z_21, a_21, c_21, t_21, h_21})
+    );
 
     /* verilator lint_off UNUSEDSIGNAL */
     logic [11:0]    uq_20, vq_20;      // u and v: 8 whole bits, 4 of the fraction
@@ -610,7 +628,7 @@ module rast_engine #(
         .clk      (clk),
         .rst      (rst),
         .in_valid (pv[QIN]),
-        .in_data  ({pz[QIN], pa[QIN], pc[QIN], pt[QIN], ph[QIN], fl_21, ku_21, kv_21, turns_21, u0_21, v0_21, fu_21, fv_21}),
+        .in_data  ({z_21, a_21, c_21, t_21, h_21, fl_21, ku_21, kv_21, turns_21, u0_21, v0_21, fu_21, fv_21}),
         .hold     (cache_busy),
         .back     (lk_miss),
         .out_valid(v_24),
@@ -725,19 +743,8 @@ module rast_engine #(
     always_ff @(posedge clk) begin
         // What every stage up to the queue passes on.
         pv[0] <= emit && !rst;
-        pz[0] <= z[31:16];
-        pa[0] <= morton ? {1'b0, in_turn(px[9:0], row_now, dst_turns)} : at;
-        pc[0] <= shade ? {r[23:16], g[23:16], b[23:16]} : wide(color);
-        pt[0] <= dither ? 3'(bayer(row_now[1:0], px[1:0]) >> 1) : 3'd0;
-        ph[0] <= two && !again;
-        for (int i = 1; i <= QIN; i++) begin
-            pv[i] <= pv[i-1] && !rst;
-            pz[i] <= pz[i-1];
-            pa[i] <= pa[i-1];
-            pc[i] <= pc[i-1];
-            pt[i] <= pt[i-1];
-            ph[i] <= ph[i-1];
-        end
+        h_0   <= two && !again;
+        for (int i = 1; i <= QIN; i++) pv[i] <= pv[i-1] && !rst;
 
         // 20: a filtered texel is the mix of those whose *centres* are around
         // the pixel, and a texel's centre is half a texel in from its corner.
@@ -891,7 +898,7 @@ module rast_engine #(
     assign working = (state != S_IDLE) || (on_the_way != '0) || depth_wr;
 
     // For the counters (rtl/rast/rast_regs.sv): both are flip-flops.
-    assign pixel_in  = pv[0] && !ph[0];
+    assign pixel_in  = pv[0] && !h_0;
     assign pixel_out = fifo_in_valid;
 
     // ---- the engine's own claims, checked in simulation ---------------------------

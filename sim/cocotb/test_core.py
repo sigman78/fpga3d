@@ -584,6 +584,7 @@ def test_core():
             rtl / "common" / "fifo_sync.sv",
             rtl / "common" / "pipe_reg.sv",
             rtl / "common" / "promise.sv",
+            rtl / "common" / "delay_line.sv",
             rtl / "common" / "sync_ff.sv",
             rtl / "common" / "cdc_event.sv",
             rtl / "common" / "ram_dual_clock.sv",

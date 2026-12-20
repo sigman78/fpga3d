@@ -340,6 +340,13 @@ Phase 6:
     loaded in every clock of an open row. 4 of 8 seeds (82.1 to 87.1 MHz) before, 8 of 8
     (88.9 to 91.4) after. What limits now, on 5 of 8 seeds: the two-level texture mix at
     stage 33 (family C of the review, not cut). `make seeds` prints the table.
+14. Done: the simplification round's flip-flops that only carried values
+    (`docs/hist/2026-12-19-fewer-flip-flops.md`). The steppers add in two of a row's four
+    clocks and keep no sums (400); a pixel's depth, address and colour wait for the division
+    in a small memory, `rtl/common/delay_line.sv`, with a proof of its own (1,430 in the
+    review's count). 12,486 flip-flops to 10,727, no block RAM more, the same pixels;
+    8 of 8 seeds (84.9 to 91.7 MHz). Open from the review's list: the same 65 bits after the
+    queue, the block RAMs' own output registers, the reciprocal, the small ones.
 
 Next (see "Changes from the original outline", 8):
 

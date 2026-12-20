@@ -384,7 +384,10 @@ SDRAM takes them. The stages cannot wait, so the engine counts the pixels betwee
 the pipeline and the exit of the FIFO, and stops walking while that count equals the FIFO's
 size (64: more than the pipeline is long, or the walk would stop with the FIFO empty). A pixel
 that fails the depth test costs one clock and no memory access. A pixel without a texture goes
-the same way and asks the cache for nothing.
+the same way and asks the cache for nothing. What a pixel has from the start and needs again
+after the division (depth, address, colour: 65 bits) does not go through the 22 stages'
+registers but waits in a small memory, `rtl/common/delay_line.sv`: written in every clock, read
+at the place written 21 clocks ago. Only the bit "there is a pixel" goes from stage to stage.
 
 **When a texel is not in the cache**, the pixels behind it must wait, and they must stay in
 order (two triangles' pixels at the same place must be written in the order they were drawn).
