@@ -52,6 +52,7 @@ JOBS ?= $(shell nproc)
 help:
 	@echo "setup:   bootstrap  docs  diagrams (render docs/diagrams/*.mmd, see scripts/bootstrap_diagrams.sh)"
 	@echo "checks:  lint  sim  test  formal  check (= all four); run side by side, JOBS=N to limit"
+	@echo "         test and formal pass over what has not changed since it passed; FRESH=1 runs all"
 	@echo "view:    live window showing the simulated video output (needs libsdl2-dev)"
 	@echo "build:   synth  pnr  bit;  seeds (place with 8 seeds, print each one's worst path)"
 	@echo "board:   prog (load into SRAM, lost at power-off)  flash (write SPI flash)"
@@ -116,19 +117,40 @@ view:
 	$(BUILD)/sim/view/sim_video
 
 # Each test file builds in its own directory, so they can run side by side.
-test:
-	pytest -n $(JOBS)
+# A test file is passed over while nothing it reads has changed since it last
+# passed (sim/cocotb/conftest.py keeps the list); FRESH=1 runs them all.
+FRESH ?=
 
-# The .sby files run JOBS at a time; sby runs the tasks inside each in parallel
-# too. A job that fails makes the target fail once all have finished.
-# To run one file only: make formal SBY=formal/pipe_reg.sby
+test:
+	pytest -n $(JOBS) $(if $(FRESH),--fresh)
+
+# One proof job per .sby file, JOBS at a time (the tasks inside a file run one
+# after another: docs/speedup-loop.md, step 3). A job that passes leaves build/formal/<name>.ok behind and is
+# passed over until its .sby file, a file in its [files] section or the
+# toolchain changes. A job that fails makes the target fail once all have
+# finished.
+#   make formal SBY=formal/pipe_reg.sby      one file only
+#   make formal FRESH=1                      all of them, changed or not
 SBY ?= $(sort $(wildcard formal/*.sby))
+FORMAL_OK := $(patsubst formal/%.sby,$(BUILD)/formal/%.ok,$(SBY))
+sby_files  = $(shell awk '/^\[files\]/ {f=1; next} /^\[/ {f=0} f && NF && substr($$1,1,1) != "\#" {print $$NF}' $(1))
+
+define formal_needs
+$(BUILD)/formal/$(1).ok: formal/$(1).sby $(call sby_files,formal/$(1).sby) $(wildcard $(TOOLS)/oss-cad-suite/VERSION)
+endef
+$(foreach s,$(SBY),$(eval $(call formal_needs,$(basename $(notdir $(s))))))
+
+$(BUILD)/formal/%.ok:
+	@echo "$*" >> $(BUILD)/formal/ran
+	@set -o pipefail; sby -f --prefix $(BUILD)/formal/$* formal/$*.sby \
+	    | grep --line-buffered -E "DONE|reached cover|failed assertion|ERROR"
+	@touch $@
 
 formal:
 	@mkdir -p $(BUILD)/formal
-	@printf '%s\n' $(SBY) | xargs -P $(JOBS) -I{} bash -c 'set -o pipefail; \
-	    sby -f --prefix $(BUILD)/formal/$$(basename {} .sby) {} \
-	        | grep --line-buffered -E "DONE|reached cover|failed assertion|ERROR"'
+	@: > $(BUILD)/formal/ran
+	@$(MAKE) -s -k -j $(JOBS) $(if $(FRESH),-B) $(FORMAL_OK)
+	@echo "formal: pass, $(words $(SBY)) job files; run now: $$(sort $(BUILD)/formal/ran | xargs echo | sed 's/^$$/none (nothing they read has changed)/')"
 
 check: lint sim test formal
 
@@ -145,8 +167,9 @@ $(BUILD)/$(TOP).json: $(BOARD_RTL) $(RTL)
 	        synth_ecp5 -top $(TOP) -json $@"
 
 # Place and route with several seeds side by side, and print each one's worst
-# path on the system clock (scripts/seed_table.py): how much of the timing is
-# the design and how much the luck of one placement.
+# path on the system clock, then the registers where the slow paths end over
+# all the seeds (scripts/seed_table.py): how much of the timing is the design
+# and how much the luck of one placement.
 #   make seeds            make seeds SEEDS="1 2 3"
 SEEDS ?= 1 2 3 4 5 6 7 8
 
@@ -154,7 +177,8 @@ seeds: $(BUILD)/$(TOP).json $(LPF)
 	@mkdir -p $(BUILD)/seeds
 	@for n in $(SEEDS); do \
 	    nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --seed $$n \
-	        --textcfg $(BUILD)/seeds/$$n.config -q -l $(BUILD)/seeds/$$n.log > /dev/null 2>&1 & \
+	        --textcfg $(BUILD)/seeds/$$n.config --report $(BUILD)/seeds/$$n.json --detailed-timing-report \
+	        -q -l $(BUILD)/seeds/$$n.log > /dev/null 2>&1 & \
 	done; wait
 	@python scripts/seed_table.py $(patsubst %,$(BUILD)/seeds/%.log,$(SEEDS))
 
