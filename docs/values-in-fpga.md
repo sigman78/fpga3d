@@ -5,9 +5,10 @@ sending triangles as corners (`plan.md`). Four things in it were the user's to d
 had a recommendation, and the user took all four the same day ("go with all four
 recommendations").*
 
-*Built so far: steps 1 and 2 of 4 (the same day; see "The order of work"): the list in the
-model and the library, and the module `rast_values`, which gives the model's words in
-simulation. Not wired in, not on the board.*
+*Built so far: steps 1 to 3 of 4 (the same day; see "The order of work"): the list in the
+model and the library, the module `rast_values`, and its wiring into the register block
+behind mode bit 12. All of it in simulation, and placed and routed (7 of 8 seeds at 83.33
+MHz); not yet on the board, which gets it together with stage 4 (`corners-kept.md`).*
 
 Stage 2 (`edges-in-fpga.md`) took the rows and edges off the line: a triangle's list begins
 with its three corners' x and y. What still goes over the line ready-made is every stepped
@@ -244,8 +245,27 @@ one to plan with.
    - The divider proved at 68 by 32 bits (`formal/div_serial.sby`, task `values`).
    - No proof of `rast_values` itself, as for `rast_setup`: the arithmetic is the model's,
      and a solver does not multiply 50 by 18 bits.
-3. Wiring: `rast_regs`, the mode bit, the rasteriser's and the system's tests.
-4. Timing, bitstream, board, measurements.
+3. **Done** (2026-12-20). Wired into `rast_regs`: mode bit 12, the shorter list's count,
+   the edges' set-up, then the values', then the drawing.
+   - Every test of the rasteriser a third time with every triangle sent this way (30 of
+     30), among them "any parameters" with any words at the corners; a test of its own for
+     the list (`lists_of_values_at_the_corners`: every set of values, nothing to draw, the
+     bit turned off within a list, bit 12 without bit 11, the three kinds of list after
+     each other, how long a write waits, a reset in the middle of either set-up). The
+     system test draws its shaded and textured triangles this way.
+   - A write behind a triangle of six pixels waits 427 clocks (175 for a list from
+     corners), 1,173 with colours. Two triangles of 2,944 pixels: 4,131 clocks, of which
+     2,944 are pixels (3,627 from corners, 3,405 as rows and edges).
+   - 29 deliberate faults in the wiring, all stopped. One needed a new triangle first:
+     the area's top bit cut off passed until a triangle with an area of 2**31 or more was
+     among the test's.
+   - The library asks the design which lists it takes (`way_of`), and the demo and the
+     check send the shortest (`--way` picks another).
+4. Timing: **done** (2026-12-20). 7 of 8 seeds meet 83.33 MHz (82.4 to 94.2; the build's
+   seed 84.0); before, 8 of 8 (88.6 to 96.8). The design is 940 flip-flops, 2,070 LUTs and
+   3 multiplier blocks larger. The seed that misses does so on a path of the engine that
+   was there before (`c_34`), which a fuller chip routes worse. Bitstream, board and
+   measurements: with stage 4, in one loading of the board.
 
 Each is a step of its own with a walk through the code, as before.
 

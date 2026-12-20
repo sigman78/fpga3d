@@ -81,11 +81,23 @@ C++ player, later the FPGA itself):
 sim/models/setup_study.py; a test holds the library to the rule.
 
 (Raster.values(True) sends each value as it is at the three corners, for
-the FPGA to work the words out: docs/values-in-fpga.md. No hardware has that
-yet, only the model. The words are then exact for the corner values as they
+the FPGA to work the words out: docs/values-in-fpga.md, for a design that
+has it, which way_of(link) finds out. The words are then exact for the corner values as they
 are sent: depth and colour are whole numbers there anyway, and the texture's
 numbers are rounded to 2**-16 at each corner, as the start word is at the
 first pixel now.)
+
+Corners kept in the FPGA
+------------------------
+(docs/corners-kept.md; for a design that has it, which way_of(link) finds
+out.) The FPGA has a memory of 256 corners. Raster.keep() writes corners
+there, each with what is given at it: the place on the screen, depth,
+colour, the place in the texture, and how near it is. Raster.draw() then
+draws triangles by the corners' numbers, two bytes a number: every three a
+triangle, or a strip, or a fan. A corner that six triangles meet in is sent
+once. The FPGA sorts a triangle's corners, scales Q for it and makes S and
+T; of that only the level's word is still worked out here, and for it the
+sort and the scaling are done here once more.
 
 Textures
 --------
@@ -220,6 +232,15 @@ RAST_COUNTERS = RAST + 0x24
 CLOCK_HZ = 500_000_000 / 6   # the FPGA's clock, as the bitstream is built: SYS_DIV in the Makefile
 RAST_FOG_COLOR = RAST + 0x3C
 RAST_FOG_TABLE = RAST + 0x40
+RAST_CORNER_AT = RAST + 0x44   # the number of the kept corner written next
+RAST_CORNER = RAST + 0x48      # a kept corner's next word
+RAST_KIND = RAST + 0x4C        # how numbers make triangles, and which are left out
+RAST_DRAW = RAST + 0x50        # a kept corner's number: the one that completes a triangle draws it
+KEPT = 256                     # corners that the FPGA keeps
+KINDS = {"list": 0, "strip": 1, "fan": 2}
+KIND_CULL = 4                  # leave triangles out by the way their corners go round
+KIND_OTHERS = 8                # those that do not go clockwise on the screen (without: those that do)
+DRAW_ANEW = 0x8000             # with a number: forget the numbers before it
 
 CTRL_CLEAR_DEPTH = 1
 CTRL_FLUSH_TEX = 2
@@ -352,12 +373,12 @@ def around_zero(values, period):
     return [value - shift for value in values]
 
 
-def perspective_values(uvs, ws, wrap=None):
-    """What the FPGA steps across a triangle drawn in perspective: S, T and
-    Q at the three corners, as the values whose 16.16 fixed point form is
-    sent. `uvs` are the corners' (u, v) in texels and `ws` their distances
-    from the eye; `wrap` is the texture's (width, height), or one number for
-    both, if u and v may be moved by multiples of them."""
+def near_corners(uvs, ws, wrap=None):
+    """A triangle's corners for perspective: their u, their v, and how near
+    each is, as a whole number that is 2**31 at the nearest of the three.
+    `uvs` are the corners' (u, v) in texels and `ws` their distances from the
+    eye; `wrap` is the texture's (width, height), or one number for both, if
+    u and v may be moved by multiples of them."""
     ws = [float(w) for w in ws]
     nearest = min(ws)
     if nearest <= 0:
@@ -370,9 +391,90 @@ def perspective_values(uvs, ws, wrap=None):
         us, vs = around_zero(us, across), around_zero(vs, down)
     if max(abs(part) for part in us + vs) > MAX_UV_PERSP:
         raise ValueError(f"texture coordinates {uvs} are out of range")
+    return us, vs, [round(Q_NEAR * nearest / w) for w in ws]
+
+
+def perspective_values(uvs, ws, wrap=None):
+    """What the FPGA steps across a triangle drawn in perspective: S, T and
+    Q at the three corners, as the values whose 16.16 fixed point form is
+    sent. `uvs`, `ws` and `wrap`: see near_corners."""
+    us, vs, near = near_corners(uvs, ws, wrap)
     # Q as whole numbers, 2**31 at the nearest corner; then as 16.16 values.
-    qs = [round(Q_NEAR * nearest / w) / 65536 for w in ws]
+    qs = [q / 65536 for q in near]
     return ([u * q / 4096 for u, q in zip(us, qs)], [v * q / 4096 for v, q in zip(vs, qs)], qs)
+
+
+Kept = collections.namedtuple("Kept", "x y z colour u v w")
+Kept.__doc__ = """A corner as the FPGA keeps it: x and y in sub-pixels, depth;
+(red, green, blue) or None; u and v as whole numbers of 1/65536 of a texel,
+or None; w, how near, a whole number that is 2**31 at the nearest distance
+there is, or None."""
+
+
+def kept_corner(point, colour=None, uv=None, near=None):
+    """A Kept from a corner (x, y, z) in sub-pixels, with what is given at
+    it: (red, green, blue), 0..255 each; (u, v) in texels; and how near it
+    is, a whole number, 2**31 at most."""
+    x, y, z = point
+    if not (abs(x) <= MAX_COORD and abs(y) <= MAX_COORD and 0 <= z <= 65535):
+        raise ValueError(f"corner {point} is out of range")
+    if colour is not None and not all(0 <= part <= 255 for part in colour):
+        raise ValueError(f"colour {colour} is out of range")
+    if uv is not None and max(abs(part) for part in uv) > (MAX_UV if near is None else MAX_UV_PERSP):
+        raise ValueError(f"texture coordinates {uv} are out of range")
+    if near is not None and not 1 <= near <= Q_NEAR:
+        raise ValueError("a corner is nearer than the nearest distance, or too far away for it")
+    u, v = (math.floor(part * 65536 + 0.5) for part in uv) if uv is not None else (None, None)
+    return Kept(x, y, z, tuple(colour) if colour is not None else None, u, v, near if uv is not None else None)
+
+
+def kept_words(corner):
+    """The words of a Kept, as they are written to RAST_CORNER in the mode
+    that has what it has."""
+    words = [corner.x & M16, corner.y & M16, corner.z]
+    if corner.colour is not None:
+        words += [corner.colour[0] << 8 | corner.colour[1], corner.colour[2]]
+    if corner.u is not None:
+        words += [corner.u & M16, (corner.u >> 16) & M16, corner.v & M16, (corner.v >> 16) & M16]
+    if corner.w is not None:
+        words += [corner.w & M16, corner.w >> 16]
+    return words
+
+
+def by_numbers(numbers, kind):
+    """The triangles that a run of corners' numbers makes, as a "list" (every
+    three), a "strip" (each with the two before it) or a "fan" (each with the
+    first and the one before it): for each, the place in the run of the
+    number that completes it, and its three numbers in the order the FPGA
+    takes them in. (A strip's every second triangle goes round the other
+    way; the FPGA knows.)"""
+    if kind == "list":
+        return [(at + 2, tuple(numbers[at:at + 3])) for at in range(0, len(numbers) - 2, 3)]
+    if kind == "strip":
+        return [(at + 2, tuple(numbers[at:at + 3])) for at in range(len(numbers) - 2)]
+    return [(at + 2, (numbers[0], numbers[at + 1], numbers[at + 2])) for at in range(len(numbers) - 2)]
+
+
+def gathered(three, perspective):
+    """What the FPGA makes of three kept corners, in the order their numbers
+    came (rtl/rast/rast_gather.sv; `gather` in sim/models/raster_model.py):
+    the corners (x, y) from top to bottom, and from left to right where two
+    have the same y; and at each what is stepped across the texture, as
+    mip_base wants it: (u, v), or (S, T, Q) with `perspective`. For that the
+    three w are moved left by the same number of bits, as far as the largest
+    stays below 2**31, and are Q; S is u * Q / 2**28 to the nearest whole
+    number, and T the same of v."""
+    a, b, c = sorted(three, key=lambda corner: (corner.y, corner.x))
+    if not perspective:
+        return [(k.x, k.y) for k in (a, b, c)], [(k.u / 65536, k.v / 65536) for k in (a, b, c)]
+    most, n = a.w | b.w | c.w, 0
+    while n < 30 and not (most << n) & 0xC0000000:
+        n += 1
+    stepped = []
+    for k in (a, b, c):
+        q = (k.w << n) & M32
+        stepped.append((((k.u * q + (1 << 27)) >> 28) / 65536, ((k.v * q + (1 << 27)) >> 28) / 65536, q / 65536))
+    return [(k.x, k.y) for k in (a, b, c)], stepped
 
 
 def mip_base(a, b, c, stepped, bias=0, still=False):
@@ -641,15 +743,38 @@ class Textures:
         return self.blocks > CACHE_BLOCKS
 
 
-def has_corners(link):
-    """Whether the design on the board takes a triangle as its three corners
-    (docs/edges-in-fpga.md): its mode register keeps bit 11 then. The mode
-    register is left as it was."""
+# How a triangle is sent: as rows and edges and each value's steps, all
+# worked out here; as its three corners, with the values' steps; with each
+# value as it is at the corners too; or as three corners written into the
+# FPGA's memory of corners, and their numbers. Each later way needs a design
+# that has it.
+WAYS = ("edges", "corners", "values", "kept")
+SENT_AS = {"edges": "rows and edges", "corners": "corners", "values": "corners with their values",
+           "kept": "numbers of corners kept in the FPGA"}
+
+
+def way_of(link):
+    """The last of WAYS that the design on the board has: its mode register
+    keeps bit 11 if it takes a triangle as its three corners
+    (docs/edges-in-fpga.md), and bit 12 if it takes the stepped values as
+    they are at the corners (docs/values-in-fpga.md); and it has a register
+    RAST_KIND if it keeps corners (docs/corners-kept.md). Both registers are
+    left as they were (a strip or fan that was begun is not: writing
+    RAST_KIND begins anew)."""
     before = link.read(RAST_MODE)
-    link.write(RAST_MODE, before | MODE_CORNERS)
-    kept = bool(link.read(RAST_MODE) & MODE_CORNERS)
+    link.write(RAST_MODE, before | MODE_CORNERS | MODE_VALUES)
+    kept = link.read(RAST_MODE)
     link.write(RAST_MODE, before)
-    return kept
+    kind = link.read(RAST_KIND)
+    link.write(RAST_KIND, kind ^ 1)
+    keeps = link.read(RAST_KIND) == kind ^ 1
+    link.write(RAST_KIND, kind)
+    return "kept" if keeps else "values" if kept & MODE_VALUES else "corners" if kept & MODE_CORNERS else "edges"
+
+
+def has_corners(link):
+    """Whether the design on the board takes a triangle as its three corners."""
+    return way_of(link) != "edges"
 
 
 class Raster:
@@ -666,6 +791,11 @@ class Raster:
         self._level = None   # the copy to draw from whatever the size, see mip()
         self._drawn = False  # triangles have gone to a surface in Morton order: a texture has changed
         self._pause = 0      # seconds to wait after each triangle, see slow()
+        self._by_numbers = False   # triangle() writes its corners into the FPGA's memory and draws by numbers
+        self._kept = {}      # what keep() has written: number -> Kept
+        self._kept_at = None       # the corner that the FPGA writes next, if known
+        self._next = 0       # where triangle() keeps its next three corners
+        self._nearest = 1.0  # see nearest()
         self.triangles = 0   # sent so far (those with no pixels are not sent)
         self.width, self.height, self.morton = width, height, False
         # Whatever a program before this one left in the FPGA's parameter
@@ -723,15 +853,142 @@ class Raster:
         kind. The demo and the check here send corners if the design has
         them."""
         self._set_mode((MODE_CORNERS, MODE_VALUES), (on, on and bool(self._mode & MODE_VALUES)))
+        self._by_numbers = False
 
     def values(self, on=True):
         """Send each value (depth, colour, the place in the texture) as it
         is at the three corners, and let the FPGA work out what it steps
         with: with everything on, 34 words a triangle for 49. That is on
         top of corners(), which this turns on too; values(False) leaves the
-        corners on. No hardware has it yet (docs/values-in-fpga.md): for
-        the model made with `values=True`."""
+        corners on. For a design that has it (docs/values-in-fpga.md;
+        way_of(link) says)."""
         self._set_mode((MODE_CORNERS, MODE_VALUES), (on or bool(self._mode & MODE_CORNERS), on))
+        self._by_numbers = False
+
+    def send_as(self, way):
+        """Send triangles one of WAYS from now on. (With "kept", triangle()
+        writes its three corners into the FPGA's memory of corners and
+        draws them by their numbers: nothing is shared, but it is drawn
+        that way. keep() and draw() are there for sharing.)"""
+        self._set_mode((MODE_CORNERS, MODE_VALUES), (way != "edges", way in ("values", "kept")))
+        self._by_numbers = way == "kept"
+
+    def nearest(self, distance):
+        """The distance from the eye that no corner given to keep() is
+        nearer than (1 at first): a corner there is kept with w = 2**31,
+        one twice as far with half that. Corners up to some thousand times
+        as far keep enough of w (4,096 times: 19 bits). Corners kept before
+        are not changed: set it before the first."""
+        if distance <= 0:
+            raise ValueError("the nearest distance is above 0")
+        self._nearest = float(distance)
+
+    def _block(self, addr, words):
+        if hasattr(self.link, "write_block"):
+            self.link.write_block(addr, words)
+        else:
+            for word in words:
+                self.link.write(addr, word)
+
+    def _keep(self, first, corners):
+        """Write Kepts, which all have the same things given, from number
+        `first` on."""
+        if not corners:
+            return
+        has = corners[0]
+        self._set_mode((MODE_SHADE, MODE_TEXTURE, MODE_PERSP), (has.colour is not None, has.u is not None, has.w is not None))
+        first %= KEPT
+        if self._kept_at != first:
+            self.link.write(RAST_CORNER_AT, first)
+        self._block(RAST_CORNER, [word for corner in corners for word in kept_words(corner)])
+        self._kept.update(((first + i) % KEPT, corner) for i, corner in enumerate(corners))
+        self._kept_at = (first + len(corners)) % KEPT
+
+    def keep(self, first, points, colors=None, uvs=None, ws=None):
+        """Write corners into the FPGA's memory of corners, numbers `first`,
+        `first` + 1 and so on (after 255 comes 0). `points` are (x, y, z)
+        as for triangle(); `colors`, `uvs` and `ws`, if given, have one
+        entry for each: (red, green, blue), 0..255; the place in the
+        texture, (u, v) in texels; the distance from the eye, not nearer
+        than nearest() says. A corner stays as it is until it is written
+        again, and draw() draws triangles of them.
+
+        With `ws` (perspective), u and v are within 2,048 texels of 0: they
+        are not moved by whole textures here, as triangle() does it, since
+        a corner has one place in the texture for all its triangles."""
+        points = list(points)
+        if any(given is not None and len(given) != len(points) for given in (colors, uvs, ws)):
+            raise ValueError("one entry for each corner")
+        if uvs is None:
+            ws = None
+        corners = []
+        for i, (x, y, z) in enumerate(points):
+            near = None
+            if ws is not None:
+                if ws[i] < self._nearest:
+                    raise ValueError(f"a corner at distance {ws[i]} is nearer than the nearest, {self._nearest}")
+                near = round(Q_NEAR * self._nearest / ws[i])
+            corners.append(kept_corner((round(x * SUB), round(y * SUB), round(z)),
+                                       [round(part) for part in colors[i]] if colors is not None else None,
+                                       [round(part * 256) / 256 for part in uvs[i]] if uvs is not None else None, near))
+        self._keep(first, corners)
+
+    def draw(self, numbers, kind="list", leave_out=None, color=0xFFFF):
+        """Draw triangles of kept corners: `numbers` are the corners'
+        numbers, and `kind` says how they make triangles: "list", every
+        three are one; "strip", each with the two before it; "fan", each
+        with the first and the one before it. Returns how many.
+
+        What is drawn goes by what the corners were kept with: colours,
+        the texture, perspective, each if all of them have it. Without
+        colours every triangle has `color`, 16 bits.
+
+        `leave_out`: "clockwise" or "anticlockwise": triangles whose
+        corners go round that way on the screen, in the order of their
+        numbers, are not drawn (for a strip, the order of its first
+        triangle: every second one is turned over in a strip). For a
+        closed solid whose faces are all given the same way round, that is
+        the faces on its far side."""
+        numbers = [number % KEPT for number in numbers]
+        triangles = by_numbers(numbers, kind)
+        if not triangles:
+            return 0
+        missing = [number for number in numbers if number not in self._kept]
+        if missing:
+            raise ValueError(f"corner {missing[0]} has not been kept")
+        used = [self._kept[number] for number in numbers]
+        shade = all(corner.colour is not None for corner in used)
+        texture = all(corner.u is not None for corner in used)
+        persp = texture and all(corner.w is not None for corner in used)
+        mip = self._mip if texture and self._tex_levels else None
+        if mip is not None and self._mode & MODE_TRILINEAR:
+            mip -= 0.5                   # (see triangle())
+        if not shade:
+            self._set(RAST_COLOR, color & M16)
+        self._set_mode((MODE_SHADE, MODE_TEXTURE, MODE_PERSP, MODE_MIP), (shade, texture, persp, mip is not None))
+        self._set(RAST_KIND, KINDS[kind] | {None: 0, "clockwise": KIND_CULL, "anticlockwise": KIND_CULL | KIND_OTHERS}[leave_out])
+        words = [number | (DRAW_ANEW if at == 0 else 0) for at, number in enumerate(numbers)]
+        if mip is not None:
+            # The level's word of each triangle goes after the number that completes it.
+            for at, three in reversed(triangles):
+                words.insert(at + 1, self._level_word([self._kept[number] for number in three], mip, persp))
+        self._block(RAST_DRAW, words)
+        self.triangles += len(triangles)
+        self._drawn = self._drawn or self.morton
+        if self._pause:
+            self.sync()
+            time.sleep(self._pause)
+        return len(triangles)
+
+    def _level_word(self, three, mip, persp):
+        """The level's base for a triangle of three Kepts (see mip_base)."""
+        if self._level is not None and not persp:
+            return (round(16 * self._level) - 96) & M16          # (see triangle())
+        (a, b, c), stepped = gathered(three, persp)
+        if (b[0] - a[0]) * (c[1] - a[1]) == (c[0] - a[0]) * (b[1] - a[1]):
+            return 0                     # no area: nothing is drawn
+        still = len({(corner.u, corner.v) for corner in three}) == 1
+        return mip_base(a, b, c, stepped, mip, still)
 
     def texture(self, base, size=None, filter=None, levels=False):
         """Draw textured triangles with a Texture (from Textures), or with
@@ -910,6 +1167,18 @@ class Raster:
         words = triangle_words(*corners, colors, uvs, self.height, ws, self._tex_size, mip,
                                bool(self._mode & MODE_CORNERS), bool(self._mode & MODE_VALUES))
         if words is None:
+            return
+        if self._by_numbers:
+            # Three corners of its own: Q's scale and u and v moved by whole
+            # textures are this triangle's, as in the other ways.
+            near = [None] * 3
+            if ws is not None:
+                us, vs, near = near_corners(uvs, ws, self._tex_size)
+                uvs = list(zip(us, vs))
+            self._keep(self._next, [kept_corner(corners[i], colors[i] if colors is not None else None,
+                                                uvs[i] if uvs is not None else None, near[i]) for i in range(3)])
+            self.draw(range(self._next, self._next + 3), color=color)
+            self._next = (self._next + 3) % KEPT
             return
         if mip is not None and self._level is not None and ws is None:
             # Without perspective the FPGA's level is (this word + 96) / 16:
@@ -1195,7 +1464,7 @@ def draw_live(r, texture, tick):
 
 
 def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, perspective=True, floor=True, mip=True,
-         floor_bias=-1.0, slow=None, live=False, fog=True, trilinear=True, frieze=True, corners=None):
+         floor_bias=-1.0, slow=None, live=False, fog=True, trilinear=True, frieze=True, way=None):
     """Solids turning through each other over a tiled floor that slides
     past below. The PC turns
     the corners, works out the light at each and sends triangles; the FPGA
@@ -1245,8 +1514,8 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     W, H = 320, 240
     pages = [0, W * H]
     g, r = Gfx(link, pages[0], W, H), Raster(link, pages[0], W, H)
-    corners = has_corners(link) if corners is None else corners     # None: as the design has it
-    r.corners(corners)
+    way = way or way_of(link)                    # None: the last that the design has
+    r.send_as(way)
     r.dither(smooth or textured)
     r.filter(filtered)
     sky = rgb(16, 24, 56)
@@ -1335,7 +1604,7 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     seconds = time.perf_counter() - started
     shown = (link.read(FRAMES) - first_frame) & 0xFFFFFFFF
     print(f"{drawn} frames drawn in {seconds:.1f} s ({drawn / seconds:.1f} a second), {triangles / max(drawn, 1):.1f} "
-          f"triangles a frame, sent as {'corners' if corners else 'rows and edges'}; "
+          f"triangles a frame, sent as {SENT_AS[way]}; "
           f"the display showed {shown} frames meanwhile")
     count()
     print(stats_text(counted, max(drawn, 1), seconds))
@@ -1356,7 +1625,7 @@ def stats_text(counted, frames, seconds):
     return "\n".join(lines)
 
 
-def check(link, rounds, seed=1, screen=False, slow=None, corners=None):
+def check(link, rounds, seed=1, screen=False, slow=None, way=None):
     """Random triangles, and rectangles between them, on the board and on the
     reference models, in a part of the memory that is not on screen; then the
     board's memory is read back and compared with the models'.
@@ -1366,8 +1635,8 @@ def check(link, rounds, seed=1, screen=False, slow=None, corners=None):
     screen it has a random size and place, and random words to start with).
     `slow` is a pause in seconds after each triangle, as in the demo, and
     five times that over the finished round; the comparison is the same.
-    `corners`: triangles sent as their three corners, or as rows and edges;
-    None is "as the design has it"."""
+    `way`: how triangles are sent, one of WAYS; None is the last that the
+    design has."""
     import random
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sim" / "models"))
@@ -1375,7 +1644,7 @@ def check(link, rounds, seed=1, screen=False, slow=None, corners=None):
     import gfx
     import raster_model
 
-    corners = has_corners(link) if corners is None else corners
+    way = way or way_of(link)
 
     class Both:
         """Register writes go to the board and to the models, and memory
@@ -1433,7 +1702,7 @@ def check(link, rounds, seed=1, screen=False, slow=None, corners=None):
 
         both = Both(mem, (gfx.BLT, blit_model.BlitModel(mem)), (RAST, raster_model.RasterModel(mem)))
         g, r = gfx.Gfx(both, base, width, height), Raster(both, base, width, height)
-        r.corners(corners)
+        r.send_as(way)
         r.target(base, width, height, morton=morton)
         if screen:
             g.clear(gfx.rgb(24, 24, 32))          # on the board and in the model: every word is known
@@ -1501,7 +1770,7 @@ def check(link, rounds, seed=1, screen=False, slow=None, corners=None):
     mem = {}
     both = Both(mem, (RAST, raster_model.RasterModel(mem)))
     r = Raster(both, at, width, height)
-    r.corners(corners)
+    r.send_as(way)
     textures = Textures(r, at + width * height)
     given, drawn = textures.room(32), [textures.room(64), textures.room(32), textures.room((64, 16)), textures.room((4, 32))]
     both.mem_write(at, [rng.getrandbits(16) for _ in range(textures.next - at)])   # every word is known
@@ -1545,7 +1814,7 @@ def check(link, rounds, seed=1, screen=False, slow=None, corners=None):
     detail = f": {len(wrong)} words differ, first at 0x{at + wrong[0]:06x}" if wrong else ""
     print(f"drawn textures: 64x64, 32x32, 64x16 and 4x32 with their copies, on {width}x{height}, {r.triangles} triangles, "
           f"{r.fetches()} blocks fetched since the last change  {'FAIL' + detail if wrong else 'ok'}")
-    print(("FAILED" if failures else "all ok") + f" (triangles sent as {'corners' if corners else 'rows and edges'})")
+    print(("FAILED" if failures else "all ok") + f" (triangles sent as {SENT_AS[way]})")
     return 1 if failures else 0
 
 
@@ -1578,11 +1847,15 @@ def main():
     p.add_argument("--live", action="store_true",
                    help="the first solid shows a picture that the FPGA draws anew for every frame, into a texture")
     p.add_argument("--no-frieze", action="store_true", help="without the band at the back (a texture of 128 x 16)")
-    p.add_argument("--edges", action="store_true",
-                   help="send a triangle's rows and edges, worked out here, also to a design that takes its corners")
+    p.add_argument("--way", choices=WAYS, default=None,
+                   help="how a triangle is sent: its rows and edges and steps, worked out here; its corners; or its "
+                        "corners with each value as it is there (default: the last of these that the design has)")
+    p.add_argument("--edges", action="store_const", dest="way", const="edges", help="the same as --way edges")
     p = sub.add_parser("check", help="random triangles off screen, compared with the reference model")
-    p.add_argument("--edges", action="store_true",
-                   help="send a triangle's rows and edges, worked out here, also to a design that takes its corners")
+    p.add_argument("--way", choices=WAYS, default=None,
+                   help="how a triangle is sent: its rows and edges and steps, worked out here; its corners; or its "
+                        "corners with each value as it is there (default: the last of these that the design has)")
+    p.add_argument("--edges", action="store_const", dest="way", const="edges", help="the same as --way edges")
     p.add_argument("--rounds", type=int, default=5)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--screen", action="store_true", help="draw on the screen, to be watched, and compare all the same")
@@ -1594,8 +1867,8 @@ def main():
         if args.command == "demo":
             return demo(link, args.frames, args.solids, not args.flat, not args.plain, not args.blocky,
                         not args.affine, not args.no_floor, not args.no_mip, args.floor_bias, args.slow, args.live,
-                        not args.no_fog, not args.no_trilinear, not args.no_frieze, False if args.edges else None)
-        return check(link, args.rounds, args.seed, args.screen, args.slow, False if args.edges else None)
+                        not args.no_fog, not args.no_trilinear, not args.no_frieze, args.way)
+        return check(link, args.rounds, args.seed, args.screen, args.slow, args.way)
 
 
 if __name__ == "__main__":

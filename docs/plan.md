@@ -419,8 +419,13 @@ the stepped values, designed in `docs/values-in-fpga.md` (2026-12-20; its four d
 taken by the user as recommended). Its step 1 of 4 is done: the list of values at the corners
 in the model and the library, no hardware (`docs/hist/2026-12-20-values-in-the-model.md`).
 Step 2 is done: the module `rast_values`, the model's words in simulation, not wired in
-(`docs/hist/2026-12-20-values-module.md`). Next: step 3, wiring it into the register block
-behind mode bit 12; then timing and the board.
+(`docs/hist/2026-12-20-values-module.md`). Step 3 is done: wired into the register block
+behind mode bit 12, the rasteriser's tests a third way, 7 of 8 seeds at 83.33 MHz
+(`docs/hist/2026-12-20-values-wired-in.md`); not on the board yet. And the last of the four
+stages is designed (`docs/corners-kept.md`: the FPGA keeps 256 corners, and triangles are
+sent as lists, strips and fans of their numbers) and is in the model and the library
+(`docs/hist/2026-12-20-corners-kept-in-the-model.md`). Next: its module and wiring, then the
+board for both stages at once.
 
 Not built, noted on 2026-12-19 when the user asked whether an alpha test or mask could stand
 in for blending: **a stipple mask** ("screen door"). A pixel is thrown away when the alpha is

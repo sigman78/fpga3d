@@ -15,8 +15,8 @@ which this document is the second:
 | --- | --- | --- |
 | 1 | Settle the arithmetic on the PC: what precision is needed, with numbers of what size | done (`hist/2026-12-20-setup-without-fractions.md`, `-float-setup.md`, `-precision-rule.md`) |
 | 2 | **The edges in the FPGA**: the PC sends the corners' x and y, the FPGA works out the nineteen words about rows and edges | this document |
-| 3 | The stepped values in the FPGA: the PC sends each value at the three corners | after 2; sketched at the end |
-| 4 | Corners shared between triangles (strips, numbered corners) | after 3 |
+| 3 | The stepped values in the FPGA: the PC sends each value at the three corners | `values-in-fpga.md` |
+| 4 | Corners shared between triangles (strips, numbered corners) | `corners-kept.md` |
 
 ## Decided before this step
 

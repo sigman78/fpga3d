@@ -279,8 +279,7 @@ line. The surface's height is the DST_SIZE register's at that moment.
 
 The list of values at the corners
 ---------------------------------
-(docs/values-in-fpga.md. Not in the hardware yet: a model made with
-`values=True` has it, and only such a model's mode register keeps bit 12.)
+(docs/values-in-fpga.md; in the hardware it is rtl/rast/rast_values.sv.)
 
 With mode bits 11 and 12 the list has, after the corners, each stepped value
 as it is at the three corners, and the six words that the drawing steps
@@ -310,6 +309,55 @@ A value's six words are the exact ones (the rule of sw/host/raster.py, "How
 precise") for the plane through the three corner values as they were sent.
 Where a word does not fit its 32 bits (a steep value on a narrow triangle),
 it is the low 32 bits of the right number.
+
+Kept corners, and triangles by their numbers
+--------------------------------------------
+(docs/corners-kept.md.)
+
+The rasteriser has a memory of 256 corners, 16 words each:
+
+    0, 1     x and y, in sixteenths of a pixel (signed)
+    2        depth: 0 to 65535
+    3, 4     red in the upper half and green in the lower; blue in the lower
+             half of the next (the upper is not looked at)
+    5..8     u and v in texels: 32 bits each, low half first, signed, 16.16
+    9, 10    w, how near: 32 bits, not signed; 2**31 at the nearest distance
+             there is, half of that twice as far
+
+    CORNER_AT  write [7:0]: the number of the corner whose first word is
+               written next. Reads as that number, with the word within the
+               corner in [11:8].
+    CORNER     write: the next word of that corner. Which words a corner has
+               goes by the mode at each word, like a list's: 0, 1, 2; with
+               shading 3 and 4; with texture 5 to 8; with texture and
+               perspective 9 and 10. After a corner's last word comes the
+               next corner's first, after corner 255 corner 0.
+    KIND       [1:0] how the numbers written to DRAW make triangles: 0 (and
+               3) every three are one; 1 each with the two before it (a
+               strip); 2 each with the first and the one before it (a fan)
+               [2] triangles are left out by the way their corners go round
+               on the screen, in the order their numbers came (for a strip's
+               every second triangle: the other way)
+               [3] which are left out: 0 those that go clockwise, 1 the others
+               A write begins anew: numbers written before are forgotten.
+    DRAW       write [7:0]: the number of a kept corner; with [15], begin
+               anew before it. The number that completes a triangle starts
+               it; or, with texture and MIP levels on then, the word written
+               to DRAW after it does: the level's base for that triangle
+               (all 16 bits, as the list's word 61).
+
+A triangle by numbers is drawn like a list of values at the corners,
+whatever mode bits 11 and 12 say, and the list is made of the three kept
+corners (`gather` below): the three are sorted from top to bottom by y (of
+two with the same y the one further left is first; two at the same place
+stay in the order their numbers came in), and x, y, depth, colour, and u
+and v go to the list's places as they are. In perspective the
+three w are moved left by the same number of bits, as far as the largest
+stays below 2**31, and are Q; S and T are u * Q / 2**28 and v * Q / 2**28,
+rounded to the nearest whole number (halves up), the low 32 bits. The
+parameter list is afterwards at its first word. A corner's words are as they
+were last written, whatever the mode was then; what they are before any
+write is not defined (0 here).
 """
 
 AW = 24
@@ -331,6 +379,14 @@ TRIANGLES, PIXELS, WRITTEN, FETCHED, CLOCKS, CACHE_CLOCKS = 0x24, 0x28, 0x2C, 0x
 FOG_COLOR = 0x3C         # the fog's colour, 16 bits
 FOG_TABLE = 0x40         # write only: [13:8] an entry of the fog table, [7:0] the amount of fog there
 FOG_ENTRIES = 64
+CORNER_AT, CORNER, KIND, DRAW = 0x44, 0x48, 0x4C, 0x50     # kept corners, and triangles by their numbers
+KEPT = 256               # corners that are kept
+K_X, K_Y, K_Z, K_RG, K_B, K_U, K_V, K_W = 0, 1, 2, 3, 4, 5, 7, 9   # a kept corner's words (u, v and w are two each)
+KIND_LIST, KIND_STRIP, KIND_FAN = 0, 1, 2
+KIND_CULL = 4            # leave triangles out by the way their corners go round
+KIND_OTHERS = 8          # 0: those that go clockwise on the screen; 1: the others
+KIND_MASK = 0xF
+DRAW_ANEW = 0x8000       # with a number: forget the numbers before it
 
 CTRL_CLEAR_DEPTH = 1
 CTRL_FLUSH_TEX = 2       # the hardware forgets the texture words it keeps: nothing to do here
@@ -350,7 +406,7 @@ MODE_FOG = 512
 MODE_TRILINEAR = 1024    # with MIP levels: a mix of two copies of the texture
 MODE_CORNERS = 2048      # the list begins with the corners
 MODE_VALUES = 4096       # with that: the stepped values are sent as they are at the corners
-MODE_MASK = 0xFFF        # the bits that the hardware keeps
+MODE_MASK = 0x1FFF       # the bits that the hardware keeps
 TEX_BITS = 8             # the largest texture is 256 x 256
 
 # The parameter words of a triangle, in the order they are written.
@@ -552,6 +608,67 @@ def value_words(corners, head, values, half):
     return [word for value in (start, per_row, per_px) for word in (value & M16, (value >> 16) & M16)]
 
 
+def kept_last(mode):
+    """The last word that a kept corner has in this mode."""
+    if mode & MODE_TEXTURE:
+        return K_W + 1 if mode & MODE_PERSP else K_V + 1
+    return K_B if mode & MODE_SHADE else K_Z
+
+
+def kept_next(word, mode):
+    """The word of a kept corner that comes after `word`, which is not its
+    last."""
+    return K_U if word == K_Z and not mode & MODE_SHADE else word + 1
+
+
+def top_to_bottom(xys):
+    """Three corners' places in the order they came in, sorted from top to
+    bottom by their y, then from left to right by their x (both signed), two
+    at the same place in the order they came in; and whether that changes
+    the way they go round (an odd number of pairs has changed places). It
+    is the order in which sw/host/raster.py sends a list's corners."""
+    keys = [(signed16(y), signed16(x)) for x, y in xys]
+    order = sorted(range(3), key=lambda i: keys[i])
+    swaps = sum(order.index(i) > order.index(j) for i in range(3) for j in range(i + 1, 3))
+    return order, bool(swaps & 1)
+
+
+def scaled_q(ws):
+    """Q at three corners from their w: all three moved left by the same
+    number of bits, as far as the largest of them stays below 2**31 (and not
+    at all if one is 2**30 or more)."""
+    most, n = ws[0] | ws[1] | ws[2], 0
+    while n < 30 and not (most << n) & 0xC0000000:
+        n += 1
+    return [(w << n) & M32 for w in ws]
+
+
+def gather(kept, mode, level=0):
+    """The words of a list of values at the corners, made of three kept
+    corners (each its 11 words or more, in the order their numbers came):
+    {place: word}, and whether sorting them changed the way they go round.
+    `level`: the level's base, for a mode that has it."""
+    order, swapped = top_to_bottom([(corner[K_X], corner[K_Y]) for corner in kept])
+    kept = [kept[i] for i in order]
+    words = {}
+    for k, corner in enumerate(kept):
+        words[2 * k], words[2 * k + 1], words[P_Z + k] = corner[K_X], corner[K_Y], corner[K_Z]
+        if mode & MODE_SHADE:
+            words[P_R + 2 * k], words[P_R + 2 * k + 1] = corner[K_RG], corner[K_B]
+    if mode & MODE_TEXTURE:
+        both = lambda corner, at: corner[at] | corner[at + 1] << 16  # noqa: E731
+        us, vs = ([both(corner, at) for corner in kept] for at in (K_U, K_V))
+        if mode & MODE_PERSP:
+            qs = scaled_q([both(corner, K_W) for corner in kept])
+            us, vs = ([((signed32(part) * q + (1 << 27)) >> 28) & M32 for part, q in zip(parts, qs)] for parts in (us, vs))
+        for place, values in ((P_U, us), (P_V, vs)) + (((P_Q, qs),) if mode & MODE_PERSP else ()):
+            for k, value in enumerate(values):
+                words[place + 2 * k], words[place + 2 * k + 1] = value & M16, value >> 16
+        if mode & MODE_MIP:
+            words[P_LOD] = level & M16
+    return words, swapped
+
+
 def reciprocal(mantissa):
     """2**31 divided by a 16-bit number whose top bit is set and whose other
     15 bits are `mantissa`, rounded down: 32768 .. 65536."""
@@ -660,14 +777,16 @@ def perspective(s, t, q):
 
 
 class RasterModel:
-    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, values=False):
+    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS):
         """`mem` is indexed by word address, for writing pixels and for
-        reading textures (a word that is not there reads as 0). `values`:
-        the model takes the list of values at the corners (mode bit 12),
-        which the hardware does not have yet."""
+        reading textures (a word that is not there reads as 0)."""
         self.mem = mem
-        self.mode_mask = MODE_MASK | (MODE_VALUES if values else 0)
         self.nothing = 0                 # lists from corners that had nothing to draw (no register: for the tests)
+        self.culled = 0                  # triangles by numbers left out for the way they go round (the same)
+        self.kept = [[0] * 16 for _ in range(KEPT)]   # the kept corners' words
+        self.corner_at = self.corner_word = 0         # where the next word written to CORNER goes
+        self.kind = 0
+        self._anew()
         self.depth = [0] * depth_words   # as a block RAM is after configuration
         self.tex_bits = tex_bits         # the largest texture is 1 << tex_bits texels a side
         self.tex_base = 0
@@ -682,6 +801,40 @@ class RasterModel:
         self.counters = {TRIANGLES: 0, PIXELS: 0, WRITTEN: 0, FETCHED: 0}
         self.fog_color = 0
         self.fog_table = [0] * FOG_ENTRIES
+
+    def _anew(self):
+        """No numbers of corners have come yet."""
+        self.numbers = []                # of the corners that the next triangle is made with
+        self.odd = False                 # a strip's every second triangle goes round the other way
+        self.waiting = None              # a triangle's numbers and its `odd`, waiting for its level's word
+
+    def _set_up(self, values, odd=None):
+        """The list has its corners in places 0 to 5 (and with `values` the
+        stepped values as they are at the corners): work out the words that
+        the drawing steps with, and draw. `odd`: for a triangle by numbers,
+        whether its corners go round the other way than their numbers came."""
+        corners = self.params[:6]
+        head = corner_words(corners, self.dst_h)
+        if head is None:
+            self.nothing += 1
+            return
+        if odd is not None and self.kind & KIND_CULL:
+            others = bool(head[P_FLAGS] & FLAG_DIR) != odd        # as the numbers came: not clockwise
+            if others == bool(self.kind & KIND_OTHERS):
+                self.culled += 1
+                return
+        self.params[:P_Z] = head
+        if values:
+            for place, at_corners, half in corner_values(self.params, self.mode):
+                self.params[place:place + 6] = value_words(corners, head, at_corners, half)
+        self._triangle()
+
+    def _by_numbers(self, numbers, odd, level=0):
+        words, swapped = gather([self.kept[n] for n in numbers], self.mode, level)
+        for place, word in words.items():
+            self.params[place] = word
+        self.count = 0
+        self._set_up(True, odd != swapped)
 
     # ---- registers ---------------------------------------------------------
     def write(self, addr, value):
@@ -698,7 +851,7 @@ class RasterModel:
         elif addr == DST_SIZE:
             self.dst_w, self.dst_h = size(value), size(value >> 16)
         elif addr == MODE:
-            self.mode = value & self.mode_mask
+            self.mode = value & MODE_MASK
         elif addr == COLOR:
             self.color = value & M16
         elif addr == FOG_COLOR:
@@ -717,18 +870,45 @@ class RasterModel:
             if self.count >= last_word(self.mode):
                 self.count = 0
                 if self.mode & MODE_CORNERS:
-                    corners = self.params[:6]
-                    head = corner_words(corners, self.dst_h)
-                    if head is None:
-                        self.nothing += 1
-                        return
-                    self.params[:P_Z] = head
-                    if values_at_corners(self.mode):
-                        for place, values, half in corner_values(self.params, self.mode):
-                            self.params[place:place + 6] = value_words(corners, head, values, half)
-                self._triangle()
+                    self._set_up(values_at_corners(self.mode))
+                else:
+                    self._triangle()
             else:
                 self.count = next_place(self.count, self.mode)
+        elif addr == CORNER_AT:
+            self.corner_at, self.corner_word = value % KEPT, 0
+        elif addr == CORNER:
+            self.kept[self.corner_at][self.corner_word] = value & M16
+            # (>= and not ==: the mode may have been changed within a corner.)
+            if self.corner_word >= kept_last(self.mode):
+                self.corner_at, self.corner_word = (self.corner_at + 1) % KEPT, 0
+            else:
+                self.corner_word = kept_next(self.corner_word, self.mode)
+        elif addr == KIND:
+            self.kind = value & KIND_MASK
+            self._anew()
+        elif addr == DRAW:
+            if self.waiting:                         # the level's word of the triangle before
+                (numbers, odd), self.waiting = self.waiting, None
+                self._by_numbers(numbers, odd, value)
+                return
+            if value & DRAW_ANEW:
+                self._anew()
+            self.numbers.append(value % KEPT)
+            if len(self.numbers) < 3:
+                return
+            triangle = (tuple(self.numbers), self.odd)
+            kind = self.kind & 3
+            if kind == KIND_STRIP:
+                self.numbers, self.odd = self.numbers[1:], not self.odd
+            elif kind == KIND_FAN:
+                self.numbers = [self.numbers[0], self.numbers[2]]
+            else:
+                self.numbers = []
+            if self.mode & MODE_TEXTURE and self.mode & MODE_MIP:
+                self.waiting = triangle
+            else:
+                self._by_numbers(*triangle)
 
     def _mem_read(self, addr):
         try:
@@ -743,6 +923,8 @@ class RasterModel:
             DST_SIZE: self.dst_h << 16 | self.dst_w,
             MODE: self.mode,
             PARAM: self.count,
+            CORNER_AT: self.corner_word << 8 | self.corner_at,
+            KIND: self.kind,
             COLOR: self.color,
             FOG_COLOR: self.fog_color,
             TEX_BASE: self.tex_base,
@@ -924,8 +1106,8 @@ class CachedRasterModel(RasterModel):
     for its texels, whether the depth test then lets it pass or not; the
     cache looks for them in the order of their addresses' lowest two bits."""
 
-    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, sets=CACHE_SETS, ways=1, values=False):
-        super().__init__(mem, depth_words, tex_bits, values)
+    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, sets=CACHE_SETS, ways=1):
+        super().__init__(mem, depth_words, tex_bits)
         self.cache = BlockCache(sets, ways)
         self.fetched = []        # numbers of the blocks fetched, in order
         self.since_flush = 0     # what TEX_FETCHES reads

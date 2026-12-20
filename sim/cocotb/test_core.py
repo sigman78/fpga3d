@@ -497,6 +497,10 @@ async def triangles_and_rectangles(dut):
     g.fill(160, 170, 50, 25, 0xFFFF)
     g.sync()
 
+    # From here on each stepped value is sent as it is at the corners too,
+    # and the rasteriser works its steps out (rtl/rast/rast_values.sv).
+    r.values()
+
     # A triangle with a colour per corner, dithered.
     r.dither()
     r.triangle((200, 5, 10), (315, 5, 10), (315, 60, 10), colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)])
@@ -507,8 +511,9 @@ async def triangles_and_rectangles(dut):
     # (in the order the rasteriser wants them), and drawn enlarged and
     # filtered, lit by a colour per corner. The rasteriser fetches the
     # texture's four blocks of 64 words when the first pixels need them.
-    # (Each triangle is 89 bytes, more than this test bench's input buffer
-    # holds: each must find the rasteriser idle, so that its words are taken
+    # (As rows and edges each triangle was 89 bytes, more than this test
+    # bench's input buffer of 64 holds; with the values at the corners it is
+    # 59. Each still finds the rasteriser idle, so that its words are taken
     # as they come.)
     await link.send(pc)
     rng = random.Random(11)
@@ -561,7 +566,7 @@ async def triangles_and_rectangles(dut):
     assert await pc.read(raster.RAST_PARAM) == 3
     await pc.write(raster.RAST_CTRL, 0)
     assert await pc.read(raster.RAST_PARAM) == 0
-    assert await pc.read(raster.RAST_MODE) == raster.MODE_FILTER | raster.MODE_CORNERS
+    assert await pc.read(raster.RAST_MODE) == raster.MODE_FILTER | raster.MODE_CORNERS | raster.MODE_VALUES
     assert await pc.read(raster.RAST_COLOR) == 0x2104
     assert await pc.read(raster.RAST_TEX_BASE) == texture_at and await pc.read(raster.RAST_TEX_SIZE) == 0x44
     assert await pc.read(raster.RAST_TEX_FETCHES) == 4
@@ -610,6 +615,7 @@ def test_core():
             rtl / "rast" / "rasteriser.sv",
             rtl / "rast" / "rast_regs.sv",
             rtl / "rast" / "rast_setup.sv",
+            rtl / "rast" / "rast_values.sv",
             rtl / "common" / "div_serial.sv",
             rtl / "rast" / "rast_engine.sv",
             rtl / "rast" / "rast_edge.sv",

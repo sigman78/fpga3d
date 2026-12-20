@@ -41,6 +41,10 @@
 //                        [11] the parameter list begins with the triangle's
 //                            three corners, and the rows and edges (words 0
 //                            to 18) are worked out here: see below
+//                        [12] with bit 11: the list has each stepped value
+//                            (depth, colour, the place in the texture) as it
+//                            is at the three corners, and what the drawing
+//                            steps with is worked out here: see below
 //   +0x10 RAST_PARAM     write  [15:0] the next parameter word of a triangle;
 //                               the last one starts the drawing
 //                        read   [5:0] how many words of the list are there
@@ -110,6 +114,22 @@
 // Nothing is drawn, and no triangle counted, if the corners are not in
 // order, if no row's centre on the surface is between the top and the bottom
 // one, or if the three are on one line.
+//
+// With mode bits 11 and 12 the stepped values follow the corners as they are
+// at the three corners (top, middle, bottom), in the places where a value's
+// six words begin:
+//   19..21   depth, a word a corner
+//   25..30   with shading: a corner's red in the upper half of a word and
+//            green in the lower, then blue in the lower half of the next
+//   43..54   with texture: u (or S) at the three corners, 32 bits each, low
+//            half first, signed; then v (or T) the same
+//   55..60   with perspective: Q the same, not signed
+//   61       with MIP levels: the level's base, as ever
+// After word 21 comes 25, or 43 without shading, or the end; after 30 comes
+// 43 or the end. When the list is complete and rast_setup has made words 0
+// to 18, rtl/rast/rast_values.sv makes each value's six words from its three
+// (250 clocks a value), and then the drawing starts. Bit 12 without bit 11
+// changes nothing.
 //
 // Keep this in step with sw/host/raster.py and sim/models/raster_model.py.
 //
@@ -198,6 +218,9 @@ module rast_regs #(
     localparam logic [5:0] FIRST_Z  = 6'd19;
     localparam logic [5:0] LAST_Z   = 6'd24;
     localparam logic [5:0] LAST_RGB = 6'd42;
+    localparam logic [5:0] LAST_Z_AT   = 6'd21;   // the same two in a list of values at the corners
+    localparam logic [5:0] FIRST_RGB   = 6'd25;
+    localparam logic [5:0] LAST_RGB_AT = 6'd30;
     localparam logic [5:0] FIRST_UV = 6'd43;
     localparam logic [5:0] LAST_UV  = 6'd54;
     localparam logic [5:0] LAST_Q   = 6'd60;
@@ -240,8 +263,14 @@ module rast_regs #(
         dst_turns <= log2(dst_short);
     end
 
+    logic       corners;      // mode bit 11
+    logic       values;       // mode bit 12
+    wire        at_corners = corners && values;   // the list has the stepped values as they are at the corners
+
     logic [5:0] count;   // the place in the list of the next parameter word
-    wire  [5:0] last = texture ? (mip ? LOD : persp ? LAST_Q : LAST_UV) : shade ? LAST_RGB : LAST_Z;
+    wire  [5:0] last = texture    ? (mip ? LOD : persp ? LAST_Q : LAST_UV)
+                     : at_corners ? (shade ? LAST_RGB_AT : LAST_Z_AT)
+                     :              (shade ? LAST_RGB : LAST_Z);
 
     // A parameter word is not written into the list straight from the bus:
     // "is this write taken?" comes late in the clock (it depends on who is
@@ -259,9 +288,13 @@ module rast_regs #(
     // words 0 to 18 by the way a word from the bus takes, through the
     // registers above. Its `done` comes after its last word, so that word
     // is in the list when `start` follows two clocks later.
-    logic        corners;      // mode bit 11
+    //
+    // With the values at the corners too, the values' set-up comes between:
+    // the edges' `done` starts it, and its own `done` starts the drawing. It
+    // reads its corner words from the list and writes its six words a value
+    // by the same way.
     logic        setup_go;     // the last word of a list from corners has been taken
-    logic        setting_up;   // from that clock to the set-up's `done`: one flip-flop for `busy`,
+    logic        setting_up;   // from that clock to the last set-up's `done`: one flip-flop for `busy`,
                                //   which is in the way of every write (the set-up's own `busy`
                                //   is a comparison of its state: 80.7 MHz in the worst of eight
                                //   placements when `busy` was made from that)
@@ -271,6 +304,14 @@ module rast_regs #(
     logic        setup_wr, setup_done, setup_none;
     logic [4:0]  setup_at;
     logic [15:0] setup_word;
+
+    // What the edges' set-up hands to the values'.
+    logic [95:0]        setup_kept;
+    logic [31:0]        setup_area;
+    logic               setup_left;
+    logic [10:0]        setup_top;
+    logic signed [15:0] setup_x;
+    logic signed [16:0] setup_step;
 
     rast_setup u_setup (
         .clk,
@@ -284,16 +325,45 @@ module rast_regs #(
         .wr_data(setup_word),
         .done   (setup_done),
         .none   (setup_none),
-        // For the stepped values' set-up (rtl/rast/rast_values.sv), which is
-        // not wired in yet.
-        /* verilator lint_off PINCONNECTEMPTY */
-        .kept     (),
-        .area     (),
-        .left     (),
-        .top_row  (),
-        .long_x   (),
-        .long_step()
-        /* verilator lint_on PINCONNECTEMPTY */
+        .kept     (setup_kept),
+        .area     (setup_area),
+        .left     (setup_left),
+        .top_row  (setup_top),
+        .long_x   (setup_x),
+        .long_step(setup_step)
+    );
+
+    logic        values_go;    // the edges' set-up is done and there is something to draw
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic        values_busy;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic        values_wr, values_done;
+    logic [5:0]  values_rd_at, values_at;
+    logic [15:0] values_word;
+
+    // (The list has 62 places and a place's number 6 bits.)
+    wire [1023:0] params_and_more = {{(1024 - 16*PARAMS){1'b0}}, params};
+
+    rast_values u_values (
+        .clk,
+        .rst,
+        .go       (values_go),
+        .shade,
+        .texture,
+        .persp,
+        .corners  (setup_kept),
+        .area     (setup_area),
+        .left     (setup_left),
+        .top_row  (setup_top),
+        .long_x   (setup_x),
+        .long_step(setup_step),
+        .rd_at    (values_rd_at),
+        .rd_data  (params_and_more[16*values_rd_at +: 16]),
+        .wr       (values_wr),
+        .wr_at    (values_at),
+        .wr_data  (values_word),
+        .busy     (values_busy),
+        .done     (values_done)
     );
 
     // `start`, `clear` and `tex_flush` are registers, so the rest sees them
@@ -332,17 +402,31 @@ module rast_regs #(
         fog_we     <= 1'b0;
         param_we   <= 1'b0;
         setup_go   <= 1'b0;
-        if (setup_done) setting_up <= 1'b0;
+        values_go  <= 1'b0;
         if (param_we) params[16*param_at +: 16] <= param_word;
-        if (setup_wr) begin                 // (never with a word from the bus: `busy` keeps those away)
-            param_we   <= 1'b1;
-            param_at   <= 6'(setup_at);
-            param_word <= setup_word;
+        if (setup_wr || values_wr) begin    // (never with a word from the bus: `busy` keeps those away;
+            param_we   <= 1'b1;             //   and never both: one set-up runs after the other)
+            param_at   <= setup_wr ? 6'(setup_at) : values_at;
+            param_word <= setup_wr ? setup_word : values_word;
         end
-        if (setup_done && !setup_none && !rst) start_next <= 1'b1;
+        // The edges' set-up is done: nothing to draw, or on to the values'
+        // set-up, or to the drawing. The values' is done: the drawing.
+        if (setup_done && !rst) begin
+            if (setup_none)      setting_up <= 1'b0;
+            else if (at_corners) values_go  <= 1'b1;
+            else begin
+                setting_up <= 1'b0;
+                start_next <= 1'b1;
+            end
+        end
+        if (values_done && !rst) begin
+            setting_up <= 1'b0;
+            start_next <= 1'b1;
+        end
         if (rst) begin
             count       <= '0;
             corners     <= 1'b0;
+            values      <= 1'b0;
             setting_up  <= 1'b0;
             dst_base    <= '0;
             dst_w       <= 11'(WIDTH);
@@ -377,8 +461,8 @@ module rast_regs #(
                     dst_w <= size(bus_wdata[10:0]);
                     dst_h <= size(bus_wdata[26:16]);
                 end
-                A_MODE:  {corners, trilin, fog, morton, mip, persp, filter, texture, dither, shade, depth_write, depth_test}
-                             <= bus_wdata[11:0];
+                A_MODE:  {values, corners, trilin, fog, morton, mip, persp, filter, texture, dither, shade, depth_write, depth_test}
+                             <= bus_wdata[12:0];
                 A_FOG_COLOR: fog_color <= bus_wdata[15:0];
                 A_FOG_TABLE: begin
                     fog_we    <= 1'b1;
@@ -402,6 +486,10 @@ module rast_regs #(
                         else         start_next <= 1'b1;
                     end else if (count == LAST_XY && corners) begin
                         count <= FIRST_Z;
+                    end else if (count == LAST_Z_AT && at_corners) begin
+                        count <= shade ? FIRST_RGB : FIRST_UV;
+                    end else if (count == LAST_RGB_AT && at_corners) begin
+                        count <= FIRST_UV;
                     end else if (count == LAST_Z && !shade) begin
                         count <= FIRST_UV;
                     end else if (count == LAST_UV && !persp) begin
@@ -420,7 +508,7 @@ module rast_regs #(
             A_CTRL:     bus_rdata = {31'd0, busy};
             A_DST_BASE: bus_rdata = 32'(dst_base);
             A_DST_SIZE: bus_rdata = {5'd0, dst_h, 5'd0, dst_w};
-            A_MODE:     bus_rdata = {20'd0, corners, trilin, fog, morton, mip, persp, filter, texture, dither, shade,
+            A_MODE:     bus_rdata = {19'd0, values, corners, trilin, fog, morton, mip, persp, filter, texture, dither, shade,
                                      depth_write, depth_test};
             A_FOG_COLOR: bus_rdata = {16'd0, fog_color};
             A_PARAM:    bus_rdata = {26'd0, count};
