@@ -268,6 +268,11 @@ All four as recommended (2026-12-20, "go with all four recommendations"). What e
 ## What this does not do
 
 - No shared corners yet: three whole corners a triangle. Stage 4.
+- Q is still scaled for each triangle on the PC (the nearest corner's is 2**31), and u and v
+  are moved by whole textures for each triangle. A corner that two triangles share cannot
+  carry both triangles' numbers, so stage 4 has to move that scaling into the FPGA; S and T
+  would then be made there too, as u and v times Q (noted 2026-12-20, on the user's
+  question whether the FPGA could do the corners' arithmetic). Not designed.
 - The PC still sorts corners and still divides by the distance for perspective.
 - Nothing for triangles thinner than a pixel beyond what holds now: their words wrap as
   today's do.
