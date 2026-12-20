@@ -36,14 +36,17 @@ SUB, HALF = raster.SUB, raster.HALF
 CORNERS = False
 
 
-@pytest.fixture(autouse=True, params=[False, True], ids=["edges", "corners"])
+@pytest.fixture(autouse=True)
 def both_ways(request):
     global CORNERS
-    if request.param and request.node.get_closest_marker("once"):
-        pytest.skip("run once")
     CORNERS = request.param
     yield
     CORNERS = False
+
+
+def pytest_generate_tests(metafunc):
+    ways = [False] if metafunc.definition.get_closest_marker("once") else [False, True]
+    metafunc.parametrize("both_ways", ways, ids=["corners" if way else "edges" for way in ways], indirect=True)
 
 
 once = pytest.mark.once
