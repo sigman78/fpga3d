@@ -11,7 +11,9 @@ w" for each) and work the words out itself, it has to do that with numbers
 of a fixed size. This file sets the same triangles up in several ways and
 compares each with the exact words:
 
-  exact    raster.triangle_words: fractions. The reference.
+  exact    raster.triangle_words with `exact`: fractions. The reference.
+           (Without `exact` the library now does what `float` does here:
+           that came out of this study.)
   whole    the same definitions with whole numbers of any size: must give
            the same words. (How long the numbers get is printed: that is
            what "exact" costs.)
@@ -62,6 +64,14 @@ import cache_study  # noqa: E402
 
 SUB, HALF, M16, M32 = raster.SUB, raster.HALF, raster.M16, raster.M32
 Q_NEAR, Q_ONE = raster.Q_NEAR, raster.Q_ONE
+
+
+library_words = raster.triangle_words        # kept: parts of the study put another in its place for a while
+
+
+def exact_words(*args):
+    """The reference: the library's set-up in fractions."""
+    return library_words(*args, exact=True)
 
 
 def rdiv(n, d):
@@ -455,7 +465,7 @@ def random_triangles(rng, count, kind):
         ws = [2.0 ** rng.uniform(0, math.log2(far)) for _ in range(3)]
         args = (*corners, colors, uvs, height, ws, None if kind != "on screen" else 64, 0)
         try:
-            if raster.triangle_words(*args) is not None:
+            if exact_words(*args) is not None:
                 calls.append(args)
         except ValueError:
             pass
@@ -468,7 +478,7 @@ def ways():
 
 
 def compare(name, calls):
-    exact = [raster.triangle_words(*args) for args in calls]
+    exact = [exact_words(*args) for args in calls]
     known = [truth(*args) for args in calls]
     kinds = ("depth", "colour", "texture")
 
@@ -510,7 +520,7 @@ def compare(name, calls):
 
 def timing(calls):
     print(f"\nTime for the demo's {len(calls)} triangles, microseconds each (best of 3):")
-    runs = [("exact", lambda args: raster.triangle_words(*args))]
+    runs = [("exact", lambda args: exact_words(*args)), ("the library", lambda args: raster.triangle_words(*args))]
     runs += [(way.name, lambda args, way=way: set_up(way, *args)) for way in ways() if not isinstance(way, (Recip, Float32))]
     for name, run in runs:
         best = float("inf")
@@ -548,7 +558,7 @@ def pictures(name, scene, frames):
         r.dither(True)
         r.filter(True)
         r.trilinear(True)
-        raster.triangle_words = original if way is None else (lambda *args: set_up(way, *args))
+        raster.triangle_words = exact_words if way is None else original if way == "the library" else (lambda *args: set_up(way, *args))
         try:
             r.clear_depth()
             scene(r, mem, frame)
@@ -560,7 +570,7 @@ def pictures(name, scene, frames):
     print(f"\n{name}, {len(frames)} frames of {cache_study.W} x {cache_study.H}: pixels that differ from the exact way's")
     print(f"  {'':10} {'colour':>8} {'by more than 1 of a part':>26} {'depth':>8}")
     exact = [draw(None, frame) for frame in frames]
-    for way in ways():
+    for way in ["the library"] + ways():
         colour = far = depth = 0
         for frame, (pixels, depths) in zip(frames, exact):
             got_pixels, got_depths = draw(way, frame)
@@ -570,23 +580,24 @@ def pictures(name, scene, frames):
                     parts = [abs(((g >> s) & m) - ((e >> s) & m)) for s, m in ((11, 31), (5, 63), (0, 31))]
                     far += max(parts) > 1
             depth += sum(g != e for g, e in zip(got_depths, depths))
-        print(f"  {way.name:10} {colour:8d} {far:26d} {depth:8d}")
+        print(f"  {getattr(way, 'name', way):11} {colour:7d} {far:26d} {depth:8d}")
 
 
 def hunt(count):
-    """64-bit floating point against the exact way, words only, on many triangles."""
-    rng, way = random.Random(2), Float()
+    """The library's set-up (64-bit floating point) against the exact way,
+    words only, on many triangles."""
+    rng = random.Random(2)
     for kind in ("on screen", "extreme"):
         calls = random_triangles(rng, count, kind)
         differ, most, words = 0, 0, 0
         for args in calls:
-            exact, got = raster.triangle_words(*args), set_up(way, *args)
+            exact, got = exact_words(*args), raster.triangle_words(*args)
             words += len(exact)
             if got != exact:
                 differ += 1
                 most = max([most] + [abs((signed(got[i], got[i + 1]) - signed(exact[i], exact[i + 1]) + (1 << 31)) % (1 << 32) - (1 << 31))
                                      for i in range(19, len(exact) - 1, 2)] + [abs(got[-1] - exact[-1])])
-        print(f"float, {kind}: {differ} of {len(calls)} triangles ({words} words) with a word that differs; the largest difference {most}")
+        print(f"the library, {kind}: {differ} of {len(calls)} triangles ({words} words) with a word that differs; the largest difference {most}")
 
 
 if __name__ == "__main__":

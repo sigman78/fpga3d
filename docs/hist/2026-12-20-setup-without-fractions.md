@@ -126,7 +126,8 @@ What I read from it:
 ## What follows
 
 1. The library can use floating point for its set-up now: the same words, 7.7 times faster
-   (20 against 157 microseconds). Not done here: this is a study.
+   (20 against 157 microseconds). Not done here: this is a study. (Done next:
+   `2026-12-20-float-setup.md`.)
 2. For corners in the FPGA: fixed point with a 32-bit reciprocal of the area and 32 × 32
    multiplications, or a 64 by 32 divider. Corner values as 16.16 words.
 

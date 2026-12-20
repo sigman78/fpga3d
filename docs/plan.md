@@ -398,8 +398,10 @@ arithmetic without exact fractions** (`sim/models/setup_study.py`,
 exact words (0 of 100,000 triangles around the screen differ; 7.7 times faster in Python);
 fixed point on corner values of 16.16, with a 64 by 32 bit division or a 32-bit reciprocal of
 the area and 32 × 32 multiplications, changes 2 or 3 pixels of 76,800 by one step of a colour;
-24 bits (32-bit floating point) are not enough. Next, not started: the library's set-up in
-floating point; then edges in the FPGA; then the steps in the FPGA.
+24 bits (32-bit floating point) are not enough. **The library's set-up in floating point**:
+done the same day (`docs/hist/2026-12-20-float-setup.md`), 17.7 against 156.6 microseconds a
+triangle, the exact way kept as `exact=True` and compared in a test. Next, not started: edges
+in the FPGA; then the steps in the FPGA.
 
 Not built, noted on 2026-12-19 when the user asked whether an alpha test or mask could stand
 in for blending: **a stipple mask** ("screen door"). A pixel is thrown away when the alpha is
