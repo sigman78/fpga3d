@@ -303,12 +303,33 @@ Phase 6:
 
 Next (see "Changes from the original outline", 8):
 
-1. Alpha blend, which completes Phase 6's list. A blended pixel must read what is in the
-   framebuffer: a unit after the pixel FIFO that reads, mixes and writes in runs, and shares
-   the memory port's reads with the texture cache. Alpha is one value per triangle at first;
-   not planned for the first step: alpha per corner (six more parameter words), alpha in
-   textures (they are 16-bit colours without it), an alpha test.
-2. Asked about by the user on 2026-12-19, not yet asked for: **the model as a stand-in for the
+1. **Alpha blend: built, and parked on 2026-12-19** (`docs/hist/2026-12-19-alpha-blend-parked.md`;
+   local branch `alpha-blend`). A unit after the pixel FIFO that reads what is in the
+   framebuffer, mixes and writes, in runs, and shares the memory port's reads with the texture
+   cache. It matches the model in simulation and its control logic is proved; it never ran on
+   the board. With it, three of eight seeds meet 83.3 MHz (77.4 to 86.8), and the user's word
+   was to postpone it if it does not fit the timing, with trilinear filtering and non-square
+   textures ahead of it. The paths that fail are the old ones of item 7, not the new unit's:
+   **bring it back after the simplification round has dealt with those.** Alpha is one value
+   per triangle; not built: alpha per corner, alpha in textures, an alpha test.
+2. **Next.** Asked for by the user on 2026-12-19, while the alpha blend was being built:
+   **trilinear filtering, as an option.** As it is, a pixel is drawn from one copy of the texture, the one
+   that fits, filtered between four texels; where the choice changes from one copy to the
+   next, there is a line across a floor at which it gets blurrier. Trilinear mixes the two
+   nearest copies by the fraction of the level, which the engine works out and throws away.
+   Two ways: eight texels a pixel (the cache answers four a clock, so such a pixel goes through
+   it twice, at half the pixel rate, plus one mixing stage), or one copy per pixel chosen by
+   the fraction plus the dithering pattern (nearly free, but a pattern and not a mix). To be
+   decided at the start of that step; Claude's recommendation is the first.
+3. Asked for by the user on 2026-12-19, with the trilinear filtering and ahead of anything
+   more for alpha: **textures that are not square.** `TEX_SIZE` has one size, a power of two,
+   for both directions. Wanted: a width and a height, each a power of two. What it touches:
+   the wrapping (a mask per direction), the texels' order in the memory (Morton order
+   interleaves u and v bit by bit, which only works while both have bits left: the longer
+   side's upper bits go on top), the smaller copies (the shorter side stops at 1 while the
+   longer goes on), the choice of level, and `texture_words`, `Textures` and `make_levels` in
+   the library.
+4. Asked about by the user on 2026-12-19, not yet asked for: **the model as a stand-in for the
    board**, for trying out demos and for debugging without it. The model already draws what
    the FPGA draws, and the library already runs on it in the tests; missing are a `--sim`
    switch (a link with the board's registers and memory), a window or picture files to look
@@ -324,6 +345,13 @@ forgetting only an address range of the texture cache and not all of it (a textu
 frame costs 311 fetches a frame as it is); `TEX_FETCHES` and the `fetched` counter count the
 same thing with different resets; `Raster.target()` keeps the last size when none is given,
 which is a trap after drawing into a texture.
+
+Not built, noted on 2026-12-19 when the user asked whether an alpha test or mask could stand
+in for blending: **a stipple mask** ("screen door"). A pixel is thrown away when the alpha is
+below the dithering pattern's number at its place, so that a share of the pixels shows what
+is behind. No reads, a comparison in the pipeline; it looks like a mesh and not like glass,
+and two such things over each other need different patterns. A cheap stand-in while the
+blending is parked, and a companion to it afterwards.
 
 To try (the user's note of 2026-12-19, with the texture cache): **walking a triangle block by
 block instead of row by row**, so that pixels that follow each other are near each other in
