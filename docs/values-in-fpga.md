@@ -1,12 +1,13 @@
 # Stepped values worked out in the FPGA: design
 
 *2026-12-20. A plan, written before any model or hardware. Third of the four steps towards
-sending triangles as corners (`plan.md`). Four things in it are the user's to decide and are
-marked so; each has a recommendation.*
+sending triangles as corners (`plan.md`). Four things in it were the user's to decide; each
+had a recommendation, and the user took all four the same day ("go with all four
+recommendations").*
 
-*Built so far: step 1 of 4, the list in the model and the library (the same day; see "The
-order of work"). It follows the four recommendations, which are still the user's to
-confirm or change. No hardware.*
+*Built so far: steps 1 and 2 of 4 (the same day; see "The order of work"): the list in the
+model and the library, and the module `rast_values`, which gives the model's words in
+simulation. Not wired in, not on the board.*
 
 Stage 2 (`edges-in-fpga.md`) took the rows and edges off the line: a triangle's list begins
 with its three corners' x and y. What still goes over the line ready-made is every stepped
@@ -137,7 +138,7 @@ any size (`div_serial`, proved at 64 by 32 bits; here about 67 by 34).
 So the divider is 68 by 32 bits if it is to be right for any words, 64 by 32 for what the
 library sends.
 
-## How precise: the rule read for corner values *(the user's to decide)*
+## How precise: the rule read for corner values *(decided)*
 
 The rule says "within 1 in the last bit of the exact ones". Exact for what input? Today the
 PC rounds once, at the end. After this stage it rounds a value at each corner to what the
@@ -149,7 +150,8 @@ list carries, and the FPGA is exact from there.
   through the values *before* that rounding, start and step words were up to 15 off in the
   study. Against the plane through the values *as sent* they are exact.
 
-**Recommended reading: "exact" means exact for the corner values as the list carries them.**
+**Decided (user, 2026-12-20; it was the recommendation): "exact" means exact for the corner
+values as the list carries them.**
 The corner's rounding is the same grain as today's start word (1/65536 of what is stepped),
 so a texture sits as exactly at a corner as it does at a triangle's first pixel now. The
 alternative, more bits a corner for the texture, costs words on the line.
@@ -165,6 +167,28 @@ alternative, more bits a corner for the texture, costs words on the line.
 - **`rast_regs`**: bit 12; with it the list has the corner values in places of their own,
   and the last word starts the edges' set-up and then the values'.
 - **`rast_engine`**, the steppers, the pixels' path: unchanged.
+
+**As built** (step 2, `rtl/rast/rast_values.sv`):
+
+- One value after another, in the order depth, blue, green, red, S, T, Q. A value's corner
+  words are all read before its six are written, and red is the last colour, because its
+  six words go where the three colours' corner words were.
+- The multiplier is 50 by 18 bits: three of the chip's blocks side by side (17, 17 and 16
+  bits of the long number), each into a register, their sum into one more. Seven products
+  a value: four for across and down, one for the step times "per pixel", two for the start.
+- The divider is `div_serial` with a quotient of 68 bits and a divisor of 32 (a dividend
+  register of 100). Half the area is added to a dividend for the rounding, and area * 2**67
+  to make it positive: that changes the quotient by 2**67, which the low 32 bits do not
+  see. For that the dividend must be below 2**67 either way. Worked out for any words: the
+  largest, the start's, is below 2**65.6. (The table above has 68 bits for it; that was a
+  bound, not the largest.)
+- `rast_setup` gives the triangle: the corners as it kept them, the area without its sign
+  (32 bits), the direction, the top row, the long edge's x there and its step with all 17
+  bits. Sixty-five flip-flops more there (not in the design yet: nothing reads them).
+- Measured: 250 clocks for a value of one word a corner, 255 for one of two; 250 for depth
+  only, 1,762 for all seven (estimated: 1,600). 804 flip-flops, 1,180 LUTs and 278 carry
+  cells, 3 multiplier blocks, synthesised alone (estimated: 600 to 900, three to five).
+  Placed alone, one placement: 109 MHz. That is a first look, not the design's timing.
 
 **Time**, estimated: a division of about 67 clocks, three a value, and the multiplications:
 about 230 clocks a value, 1,600 for seven, on top of the edges' 150. That is 21 microseconds
@@ -208,17 +232,26 @@ one to plan with.
      (which round once, at the end) around a screen; 14 of 35,748 are more than 1 off.
    - Words sent for the demo's first frame (11 triangles): 646 as rows and edges, 503 with
      corners, 362 with values at the corners.
-2. `rast_values` with its test against the model (and the divider's proof at its size).
+2. **Done** (2026-12-20). `rast_values`, in simulation only. Not wired in: the design on
+   the board is as it was.
+   - `sim/cocotb/test_rast_values.py` on `tb_values.sv` (the edges' set-up, then the
+     values', on one list of 62 words, written the way the register block writes): 8,760
+     triangles with 32,925 values, every word of the list as the model's; 1,302 of the
+     values with a change per pixel outside 32 bits. 11,240 lists with nothing to draw: no
+     word written. Sixteen examples by hand; a reset at every clock of a short set-up.
+   - 56 of 56 deliberate faults stopped (49 in the module, 7 in what `rast_setup` gives; two
+     more changes that are no faults passed, as they should).
+   - The divider proved at 68 by 32 bits (`formal/div_serial.sby`, task `values`).
+   - No proof of `rast_values` itself, as for `rast_setup`: the arithmetic is the model's,
+     and a solver does not multiply 50 by 18 bits.
 3. Wiring: `rast_regs`, the mode bit, the rasteriser's and the system's tests.
 4. Timing, bitstream, board, measurements.
 
 Each is a step of its own with a walk through the code, as before.
 
-## For the user to decide
+## Decided by the user
 
-(Step 1 is built on the four recommendations. Changing 1 or 4 later changes nothing in
-the model; changing 2 is one function in the model and four lines in the library; taking
-3 the other way would leave the texture's places as they are today.)
+All four as recommended (2026-12-20, "go with all four recommendations"). What each was:
 
 1. **The rule's reading** (above). Recommended: exact for the corner values as sent.
 2. **Colour at a corner: 8 bits a colour, two words a corner.** That is what the library

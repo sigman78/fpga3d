@@ -283,7 +283,17 @@ module rast_regs #(
         .wr_at  (setup_at),
         .wr_data(setup_word),
         .done   (setup_done),
-        .none   (setup_none)
+        .none   (setup_none),
+        // For the stepped values' set-up (rtl/rast/rast_values.sv), which is
+        // not wired in yet.
+        /* verilator lint_off PINCONNECTEMPTY */
+        .kept     (),
+        .area     (),
+        .left     (),
+        .top_row  (),
+        .long_x   (),
+        .long_step()
+        /* verilator lint_on PINCONNECTEMPTY */
     );
 
     // `start`, `clear` and `tex_flush` are registers, so the rest sees them

@@ -23,6 +23,17 @@ module tb_setup (
     logic [4:0]  wr_at;
     logic [15:0] wr_data;
 
+    // What the set-up has for the stepped values' set-up: not looked at
+    // here (tb_values.sv has the two together).
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [95:0]        kept;
+    logic [31:0]        area;
+    logic               left;
+    logic [10:0]        top_row;
+    logic signed [15:0] long_x;
+    logic signed [16:0] long_step;
+    /* verilator lint_on UNUSEDSIGNAL */
+
     rast_setup u_setup (.*);
 
     logic counting;

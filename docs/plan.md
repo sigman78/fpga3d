@@ -415,11 +415,12 @@ model's words in simulation, `docs/hist/2026-12-20-setup-module.md`), and step 4
 the register block, mode bit 11, the rasteriser's and the system's tests with corners,
 `docs/hist/2026-12-20-corners-wired-in.md`), and step 5 (timing, the board, measurements,
 `docs/hist/2026-12-20-corners-on-the-board.md`): the edges are worked out in the FPGA. Next:
-the stepped values, designed in `docs/values-in-fpga.md` (2026-12-20; four decisions there
-are the user's and open). Its step 1 of 4 is done on the recommendations: the list of values
-at the corners in the model and the library, no hardware
-(`docs/hist/2026-12-20-values-in-the-model.md`).
-Then the stepped values in the FPGA.
+the stepped values, designed in `docs/values-in-fpga.md` (2026-12-20; its four decisions
+taken by the user as recommended). Its step 1 of 4 is done: the list of values at the corners
+in the model and the library, no hardware (`docs/hist/2026-12-20-values-in-the-model.md`).
+Step 2 is done: the module `rast_values`, the model's words in simulation, not wired in
+(`docs/hist/2026-12-20-values-module.md`). Next: step 3, wiring it into the register block
+behind mode bit 12; then timing and the board.
 
 Not built, noted on 2026-12-19 when the user asked whether an alpha test or mask could stand
 in for blending: **a stipple mask** ("screen door"). A pixel is thrown away when the alpha is

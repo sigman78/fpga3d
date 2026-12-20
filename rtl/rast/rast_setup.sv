@@ -58,6 +58,12 @@
 //
 // About 150 clocks for a triangle. A word is written in the clock in which
 // `wr` is high; `done` comes after the last one, never with it.
+//
+// For the stepped values' set-up (rtl/rast/rast_values.sv), which comes
+// after this one and needs the same triangle: the corners as kept here, and
+// what was worked out on the way and is in no word of the list, or not all
+// of it (the direction's sum; the long edge's step, of which word 5 has the
+// lower 16 bits of 17).
 module rast_setup (
     input  logic        clk,
     input  logic        rst,       // synchronous, active high
@@ -71,7 +77,15 @@ module rast_setup (
     output logic [4:0]  wr_at,     // its place, 0 to 18
     output logic [15:0] wr_data,
     output logic        done,      // one clock
-    output logic        none       // with `done`, and until the next `go`: nothing to draw
+    output logic        none,      // with `done`, and until the next `go`: nothing to draw
+
+    // With a `done` without `none`, and until the next `go`:
+    output logic [95:0]        kept,       // the corners as they were at `go`
+    output logic [31:0]        area,       // the direction's sum without its sign: above 0
+    output logic               left,       // its sign: the long edge is the right one (word 0)
+    output logic [10:0]        top_row,    // word 1
+    output logic signed [15:0] long_x,     // the long edge in the top row: its x (word 4),
+    output logic signed [16:0] long_step   //   and its whole step per row: -65535 to 65535
 );
     typedef enum logic [4:0] {
         S_IDLE,
@@ -107,7 +121,9 @@ module rast_setup (
     logic signed [12:0] top, bottom, middle;   // rows; if there is something to draw: 0 <= top <= middle <= bottom <= 1024
     logic signed [12:0] b_row;                 // b's first row, before it is held between top and bottom
     logic               in_order;
-    logic               left;                  // the direction: the long edge is the right one
+
+    assign kept    = {cy, cx, by, bx, ay, ax};
+    assign top_row = top[10:0];
 
     wire signed [12:0] last_row = 13'({2'b00, rows_max});
 
@@ -156,8 +172,8 @@ module rast_setup (
     logic        div_start, div_done;
     /* verilator lint_off UNUSEDSIGNAL */
     logic        div_busy;
-    logic [16:0] div_q;           // bit 16 is what the added dy * 65536 made of the sign: not kept
     /* verilator lint_on UNUSEDSIGNAL */
+    logic [16:0] div_q;           // bit 16 is what the added dy * 65536 made of the sign: not in the list's word
     logic [15:0] div_r;
 
     assign div_start = state == S_DIV_X || state == S_PUT_E;
@@ -253,8 +269,11 @@ module rast_setup (
             end
 
             // Job 0's sum: its sign is the direction; 0 is three corners on one line.
+            // (The sum is the long side c - a against b's distance from it:
+            // at most 65535 * 65535 either way, so 32 bits without the sign.)
             S_AREA: begin
                 left  <= sum[35];
+                area  <= sum[35] ? 32'(36'sd0 - sum) : sum[31:0];
                 none  <= sum == 36'sd0;
                 k     <= 3'd0;
                 state <= sum == 36'sd0 ? S_END : S_HEAD;
@@ -277,14 +296,17 @@ module rast_setup (
             S_DIV_X: state <= S_WAIT_X;
             S_WAIT_X: if (div_done) begin
                 put(base, div_q[15:0]);
+                if (job == 2'd1) long_x <= div_q[15:0];
                 state <= S_PUT_E;
             end
             S_PUT_E: begin                     // (and the second division starts)
                 put(base + 5'd2, div_r);
                 state <= S_WAIT_STEP;
             end
+            // (The quotient is the step plus 65536: bit 16 is low for a step below 0.)
             S_WAIT_STEP: if (div_done) begin
                 put(base + 5'd1, div_q[15:0]);
+                if (job == 2'd1) long_step <= {!div_q[16], div_q[15:0]};
                 state <= S_PUT_N;
             end
             S_PUT_N: begin
