@@ -1,0 +1,45 @@
+# SymbiYosys job for rtl/common/div_serial.sv.
+#   edge, wide  - at the sizes the design uses (33 by 16 bits for a triangle's
+#           edge, 64 by 32), for all time: a result's remainder is below the
+#           divisor, and the dividend is that remainder plus the divisor
+#           taken as often as the quotient says, added up bit by bit beside
+#           the quotient; busy for as many clocks as the quotient has bits,
+#           then `done` for one
+#   small.. - the same at sizes where a solver can multiply (F_MULTIPLY), and
+#           there also: quotient * divisor + remainder is the dividend. More
+#           bits of quotient than of divisor, fewer, one bit only, and the
+#           largest that still takes seconds (at 17 by 16 bits this did not
+#           end in four minutes)
+#   cover   - a quotient of all ones with the largest remainder; a quotient
+#           of 0; one division started in the clock another is done
+
+[tasks]
+edge    w1716 prove
+wide    w3232 prove
+small43 w43 prove
+small34 w34 prove
+small16 w16 prove
+small86 w86 prove
+cover   w43 cover
+
+[options]
+prove: mode prove
+cover: mode cover
+prove: depth 4
+cover: depth 20
+
+[engines]
+smtbmc yices
+
+[script]
+w1716: read_slang --top div_serial -D FORMAL -G QW=17 -G DW=16 div_serial.sv promise.sv
+w3232: read_slang --top div_serial -D FORMAL -G QW=32 -G DW=32 div_serial.sv promise.sv
+w43:   read_slang --top div_serial -D FORMAL -D F_MULTIPLY -G QW=4 -G DW=3 div_serial.sv promise.sv
+w34:   read_slang --top div_serial -D FORMAL -D F_MULTIPLY -G QW=3 -G DW=4 div_serial.sv promise.sv
+w16:   read_slang --top div_serial -D FORMAL -D F_MULTIPLY -G QW=1 -G DW=6 div_serial.sv promise.sv
+w86:   read_slang --top div_serial -D FORMAL -D F_MULTIPLY -G QW=8 -G DW=6 div_serial.sv promise.sv
+prep -top div_serial
+
+[files]
+rtl/common/div_serial.sv
+rtl/common/promise.sv

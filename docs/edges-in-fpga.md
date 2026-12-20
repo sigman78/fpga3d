@@ -1,8 +1,8 @@
 # Edges worked out in the FPGA: design
 
 *2026-12-20. The plan for the step, written before any hardware. Of its five steps of work
-(at the end) the first is done: the model and the library have the list from corners. No
-hardware yet.*
+(at the end) two are done: the model and the library have the list from corners, and the
+divider is written and proved. Nothing of it is in the design on the board yet.*
 
 Today the PC sends a triangle as numbers that are ready to step with: for each edge where it
 is in the first row and how it moves per row, for each value (depth, colour, texture) where it
@@ -161,7 +161,8 @@ by d, and the divider's proof says a remainder is below the divisor.
    (`hist/2026-12-20-corners-in-the-model.md`): `corner_words` in the model is the
    definition of what the FPGA works out; a model made with `corners=True` has the list, the
    library sends it after `Raster.corners(True)`.
-2. `div_serial` with its proof.
+2. `div_serial` with its proof. **Done** (`hist/2026-12-20-serial-divider.md`): 55 flip-flops
+   at the edge's size, a division in 17 clocks; not used by anything yet.
 3. `rast_setup` with its test against the model.
 4. Wiring: `rast_regs`, the mode bit, the system's tests.
 5. Timing, bitstream, board, measurements; the library sends corners by default.
