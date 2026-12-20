@@ -61,16 +61,31 @@ to less than a tenth of a texel.
 Textures
 --------
 A texture is a square picture, 1 to 256 pixels a side (a power of two), of
-16-bit colours like the framebuffer's, anywhere in the FPGA's memory: put
-there with link.mem_write, at an address that is a multiple of 64, as
-texture_words gives it: not row after row but square within square ("Morton
-order"), so that 64 words in a row are an 8 x 8 square of it.
-Raster.texture(address, size) makes it the one triangles are drawn with. That
-costs nothing: the FPGA fetches the squares a triangle needs when it needs
-them, and keeps them (of all textures together, 32,768 texels). So after
-writing texture words that it may have, tell it: textures_changed(). uvs
-gives each corner its place in the texture, in texels; places beyond the
-texture repeat it.
+16-bit colours like the framebuffer's, in the FPGA's memory at an address
+that is a multiple of 64, as texture_words gives it: not row after row but
+square within square ("Morton order"), so that 64 words in a row are an
+8 x 8 square of it. Raster.texture makes one the texture that triangles are
+drawn with. That costs nothing: the FPGA fetches the squares a triangle
+needs when it needs them, and keeps them (of all textures together, 1024
+squares, 65,536 texels). uvs gives each corner its place in the texture, in
+texels; places beyond the texture repeat it.
+
+    textures = Textures(r, 2 * 320 * 240)      # where they go: behind the two pages
+    crate = textures.add(picture)              # rows of 16-bit colours
+    r.texture(crate, filter=True)
+
+Textures puts them one right after the other, and that is not only to save
+room: where a square is kept in the FPGA is decided by the lowest ten bits
+of its number in the memory (its address / 64), so two textures at round
+addresses, 0x40000 and 0x50000, would want the same places and push each
+other's squares out with every triangle. One after the other, up to 1024
+squares' worth of textures have a place each. (By hand: link.mem_write of
+texture_words, then textures_changed(), which tells the FPGA that what it
+keeps may be out of date.)
+
+A texture can also be drawn: Textures.room gives a place without writing
+anything, Raster.target(that) makes triangles go there, in the texture's
+order, and Raster.make_levels draws its smaller copies.
 
 Perspective
 -----------
@@ -124,6 +139,7 @@ From the shell (after `source scripts/env.sh`), on the board:
     python sw/host/raster.py check --screen --slow   # the same where it can be watched
 """
 
+import collections
 import math
 import sys
 import time
@@ -140,9 +156,16 @@ RAST_COLOR = RAST + 0x14
 RAST_TEX_BASE = RAST + 0x18
 RAST_TEX_SIZE = RAST + 0x1C
 RAST_TEX_FETCHES = RAST + 0x20
+# Counters, see Raster.stats: the registers from RAST + 0x24 on, in this order.
+COUNTERS = ("triangles", "pixels", "written", "fetched", "clocks", "cache_clocks")
+RAST_COUNTERS = RAST + 0x24
+CLOCK_HZ = 500_000_000 / 6   # the FPGA's clock, as the bitstream is built: SYS_DIV in the Makefile
 
 CTRL_CLEAR_DEPTH = 1
 CTRL_FLUSH_TEX = 2
+CTRL_ZERO = 4
+MODE_MORTON = 256    # the surface is in Morton order, as textures are: see Raster.target
+CACHE_BLOCKS = 1024  # blocks of TEX_BLOCK words that the FPGA keeps
 TEX_BLOCK = 64       # the FPGA fetches a texture 64 words at a time; a texture's address is a multiple
 MODE_DEPTH_TEST = 1
 MODE_DEPTH_WRITE = 2
@@ -413,6 +436,64 @@ def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=No
     return words
 
 
+Texture = collections.namedtuple("Texture", "base size levels")
+Texture.__doc__ = """A texture in the memory: its address, its size (texels
+a side), and whether its smaller copies follow it."""
+
+
+def texture_room(size, levels=True):
+    """The words that a texture takes in the memory, in whole blocks."""
+    words = (4 * size * size - 1) // 3 if levels else size * size
+    return -(-words // TEX_BLOCK) * TEX_BLOCK
+
+
+class Textures:
+    """Where textures go in the memory: one right after the other from
+    `start` (rounded up to a block), each from a new block. So their blocks
+    have numbers that follow each other, and as long as there are no more of
+    them than the FPGA keeps (CACHE_BLOCKS; see `crowded`), no two want the
+    same place there."""
+
+    def __init__(self, raster, start):
+        self.raster = raster
+        self.start = self.next = -(-start // TEX_BLOCK) * TEX_BLOCK
+        self.all = []
+
+    def room(self, size, levels=True):
+        """Room for a texture of `size` texels a side, and with `levels` its
+        smaller copies. Nothing is written: for a texture that is drawn
+        (Raster.target, Raster.make_levels)."""
+        if size & (size - 1) or not 1 <= size <= 256:
+            raise ValueError("a texture is 1, 2, 4, ... 256 texels a side")
+        texture = Texture(self.next, size, bool(levels))
+        self.next += texture_room(size, levels)
+        self.all.append(texture)
+        return texture
+
+    def add(self, rows, size=None, levels=True):
+        """Put a picture into the memory as a texture (rows of 16-bit
+        colours, or all the words in one list with `size`), with `levels`
+        its smaller copies after it, and tell the FPGA that texture words
+        have changed. Returns the Texture, for Raster.texture."""
+        words = texture_words(rows, size, levels)
+        texture = self.room(len(rows) if size is None else size, levels)
+        self.raster.link.mem_write(texture.base, words)
+        self.raster.textures_changed()
+        return texture
+
+    @property
+    def blocks(self):
+        """How many of the FPGA's blocks all the textures take together."""
+        return (self.next - self.start) // TEX_BLOCK
+
+    @property
+    def crowded(self):
+        """True if the textures are more than the FPGA keeps at a time:
+        some then share a place, and drawing with both in turn fetches them
+        again and again. It is slower, never wrong."""
+        return self.blocks > CACHE_BLOCKS
+
+
 class Raster:
     def __init__(self, link, base=0, width=320, height=240):
         """Draws triangles into the surface of `width` x `height` pixels at
@@ -424,9 +505,11 @@ class Raster:
         self._tex_size = None
         self._tex_levels = False
         self._mip = 0        # what is added to the level, or None for no smaller copies
+        self._level = None   # the copy to draw from whatever the size, see mip()
+        self._drawn = False  # triangles have gone to a surface in Morton order: a texture has changed
         self._pause = 0      # seconds to wait after each triangle, see slow()
         self.triangles = 0   # sent so far (those with no pixels are not sent)
-        self.width, self.height = width, height
+        self.width, self.height, self.morton = width, height, False
         self.target(base, width, height)
         self._set(RAST_MODE, self._mode)
 
@@ -440,25 +523,44 @@ class Raster:
             self._mode = self._mode | bit if value else self._mode & ~bit
         self._set(RAST_MODE, self._mode)
 
-    def target(self, base, width=None, height=None):
-        """The surface drawn into from now on."""
-        self.base = base
-        self.width = self.width if width is None else width
-        self.height = self.height if height is None else height
+    def target(self, base, width=None, height=None, morton=False):
+        """The surface drawn into from now on: `width` x `height` pixels at
+        memory address `base`, row after row.
+
+        Or a texture: target(a Texture) draws into it (not into its smaller
+        copies: make_levels() does those afterwards). `morton` is what that
+        sets: the surface is square, a power of two a side, and its pixels
+        are in the order of a texture's texels and not row after row. When
+        the drawing then goes somewhere else again, the FPGA is told that a
+        texture has changed. The depth buffer is one for all surfaces, as
+        ever: clear it when going from one to another."""
+        if isinstance(base, Texture):
+            base, width, height, morton = base.base, base.size, base.size, True
+        width = self.width if width is None else width
+        height = self.height if height is None else height
+        if morton and (width != height or width & (width - 1)):
+            raise ValueError("a surface in a texture's order is square, and a power of two a side")
+        if self._drawn:
+            self.textures_changed()
+        self.base, self.width, self.height, self.morton = base, width, height, bool(morton)
         self._set(RAST_DST_BASE, base)
         self._set(RAST_DST_SIZE, self.height << 16 | self.width)
+        self._set_mode((MODE_MORTON,), (morton,))
 
     def depth(self, test=True, write=True):
         """Whether pixels are compared with the depth buffer (drawn only if
         nearer), and whether drawn pixels put their depth into it."""
         self._set_mode((MODE_DEPTH_TEST, MODE_DEPTH_WRITE), (test, write))
 
-    def texture(self, base, size, filter=None, levels=False):
-        """Draw textured triangles with the square picture of `size` x `size`
-        words at memory address `base`, a multiple of 64, where it is as
-        texture_words makes it. `filter`: see filter(). `levels`: its
-        smaller copies follow it there, and triangles are drawn with them:
-        see mip(). Going from one texture to another costs nothing."""
+    def texture(self, base, size=None, filter=None, levels=False):
+        """Draw textured triangles with a Texture (from Textures), or with
+        the square picture of `size` x `size` words at memory address
+        `base`, a multiple of 64, where it is as texture_words makes it.
+        `filter`: see filter(). `levels`: its smaller copies follow it
+        there, and triangles are drawn with them: see mip(). Going from one
+        texture to another costs nothing."""
+        if isinstance(base, Texture):
+            base, size, levels = base
         if size & (size - 1) or not 1 <= size <= 256:
             raise ValueError("a texture is 1, 2, 4, ... 256 texels a side")
         if base % TEX_BLOCK:
@@ -474,18 +576,75 @@ class Raster:
         FPGA may have fetched them: it forgets all that it keeps, and
         fetches again what the next triangles need."""
         self.link.write(RAST_CTRL, CTRL_FLUSH_TEX)
+        self._drawn = False
+
+    def make_levels(self, texture):
+        """Draw the smaller copies of a Texture that was drawn (one that
+        has room for them: Textures.room). Each copy is drawn from the one
+        before it, as a square in which every pixel's centre is where four
+        texels of that one meet: with filtering that is their mean. Target,
+        texture and modes are afterwards as they were; the depth buffer is
+        not used."""
+        base, size, levels = texture
+        if not levels:
+            raise ValueError("this texture has no room for smaller copies")
+        was = (self.base, self.width, self.height, self.morton, self._mode, self._mip, self._level,
+               self._sent.get(RAST_TEX_BASE), self._tex_size, self._tex_levels)
+        self.depth(test=False, write=False)
+        self.dither(False)
+        self.texture(base, size, filter=True, levels=True)
+        at = base
+        for level in range(1, size.bit_length()):
+            at += (size >> (level - 1)) ** 2          # this copy comes after the one before
+            side = size >> level
+            self.target(at, side, side, morton=True)  # (and the copy before is known to have changed)
+            self.mip(level=level - 1)
+            self.triangle((0, 0, 0), (side, 0, 0), (0, side, 0), uvs=[(0, 0), (size, 0), (0, size)])
+            self.triangle((side, 0, 0), (side, side, 0), (0, side, 0), uvs=[(size, 0), (size, size), (0, size)])
+        self.target(*was[:4])
+        self._mip, self._level = was[5:7]
+        if was[7] is not None:
+            self._set(RAST_TEX_BASE, was[7])
+            self._tex_size, self._tex_levels = was[8:10]
+            self._set(RAST_TEX_SIZE, was[8].bit_length() - 1 | (TEX_LEVELS if was[9] else 0))
+        self._mode = was[4]
+        self._set(RAST_MODE, self._mode)
 
     def fetches(self):
         """How many blocks of 64 texture words the FPGA has fetched from the
         memory since textures_changed() was last called (or since reset)."""
         return self.link.read(RAST_TEX_FETCHES)
 
-    def mip(self, on=True, bias=0):
+    def stats(self):
+        """What the FPGA has counted since clear_stats() (or reset), after
+        waiting for everything sent to be drawn:
+            triangles     started
+            pixels        of them, on the surface
+            written       of those, the ones that went to the memory; the
+                          others were behind something (depth test)
+            fetched       blocks of 64 texture words fetched from the memory
+            clocks        clocks in which the rasteriser was busy, of
+                          CLOCK_HZ a second
+            cache_clocks  of those, the clocks spent waiting for texture
+                          words to be fetched (or forgotten)
+        Each is 32 bits and goes round to 0 after 4,294,967,295: the clocks
+        do that in 51 seconds of drawing without a break."""
+        self.sync()
+        return {name: self.link.read(RAST_COUNTERS + 4 * n) for n, name in enumerate(COUNTERS)}
+
+    def clear_stats(self):
+        """Set the counters to 0."""
+        self.link.write(RAST_CTRL, CTRL_ZERO)
+
+    def mip(self, on=True, bias=0, level=None):
         """Whether a texture that has its smaller copies is drawn with them:
         each pixel from the copy whose texels are about a pixel large there.
         `bias` moves the choice: 1 is a level smaller (smoother), -0.5 half
-        a level larger (sharper, sparkles sooner)."""
+        a level larger (sharper, sparkles sooner). `level` instead names the
+        copy, 0 for the texture itself, whatever the size on the screen;
+        that is for triangles without perspective."""
         self._mip = bias if on else None
+        self._level = level if on else None
 
     def filter(self, on=True):
         """Whether a pixel takes a mix of the four texels around it (smooth)
@@ -524,11 +683,15 @@ class Raster:
         words = triangle_words(*corners, colors, uvs, self.height, ws, self._tex_size, mip)
         if words is None:
             return
+        if mip is not None and self._level is not None and ws is None:
+            # Without perspective the FPGA's level is (this word + 96) // 16.
+            words[-1] = (16 * self._level - 96) & M16
         if colors is None:
             self._set(RAST_COLOR, color & M16)
         self._set_mode((MODE_SHADE, MODE_TEXTURE, MODE_PERSP, MODE_MIP),
                        (colors is not None, uvs is not None, ws is not None, mip is not None))
         self.send(words)
+        self._drawn = self._drawn or self.morton
         if self._pause:
             self.sync()
             time.sleep(self._pause)
@@ -743,8 +906,25 @@ def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False
     return drawn
 
 
+def draw_live(r, texture, tick):
+    """A small picture that moves, drawn into a texture: a turning triangle
+    in three colours on a ground that goes from dark blue to violet; then
+    the texture's smaller copies. The depth buffer is left alone."""
+    size, was = texture.size, r._mode
+    r.target(texture)
+    r.depth(test=False, write=False)
+    r.triangle((0, 0, 0), (size, 0, 0), (0, size, 0), colors=[(10, 20, 70), (60, 20, 90), (20, 40, 110)])
+    r.triangle((size, 0, 0), (size, size, 0), (0, size, 0), colors=[(60, 20, 90), (110, 40, 120), (20, 40, 110)])
+    turn = tick * 0.05
+    corners = [(size / 2 + 0.45 * size * math.cos(turn + k * 2.0944), size / 2 + 0.45 * size * math.sin(turn + k * 2.0944), 0)
+               for k in range(3)]
+    r.triangle(*corners, colors=[(255, 70, 40), (70, 255, 90), (70, 130, 255)])
+    r.make_levels(texture)
+    r.depth(test=bool(was & MODE_DEPTH_TEST), write=bool(was & MODE_DEPTH_WRITE))
+
+
 def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, perspective=True, floor=True, mip=True,
-         floor_bias=-1.0, slow=None):
+         floor_bias=-1.0, slow=None, live=False):
     """Solids turning through each other over a tiled floor that slides
     past below. The PC turns
     the corners, works out the light at each and sends triangles; the FPGA
@@ -775,7 +955,12 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     and after each triangle there is a pause of that long (and five times
     that over the finished frame). The first thing seen of each frame is the
     cleared page. Each frame is one sixtieth of a second on from the one
-    before, however long it took."""
+    before, however long it took.
+
+    With `live` the first solid shows no picture from the PC but one that
+    the FPGA draws anew before every frame, into a texture (draw_live): a
+    surface in a texture's order, its smaller copies drawn from it, and the
+    FPGA told each time that a texture has changed."""
     from gfx import FRAMES, Gfx, rgb
 
     W, H = 320, 240
@@ -794,19 +979,31 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
         (icosahedron(), (255, 255, 255) if textured else (130, 230, 100), 0.55, None, (0.03, 0.02, 0.01),
          True, texture_stripes(TEX)),
     ][:solids]
-    # Each texture with its smaller copies after it: a third more words.
-    room = 2 * TEX * TEX
-    floor_at = 2 * W * H + 3 * room
+    # The textures, each with its smaller copies, one after the other behind
+    # the two pages: so placed they do not get in each other's way in the FPGA.
+    textures = Textures(r, 2 * W * H)
     if textured:
-        for n, shape in enumerate(shapes):
-            link.mem_write(2 * W * H + n * room, texture_words(shape[-1]))
-        link.mem_write(floor_at, texture_words(texture_tiles(TEX)))
-        r.textures_changed()
+        placed = [textures.add(shape[-1]) for shape in shapes]
+        floor_texture = textures.add(texture_tiles(TEX))
+        live_texture = textures.room(TEX) if live else None
 
     if slow:
         g.show(pages[0])
         r.slow(slow)
     first_frame = link.read(FRAMES)
+    # The FPGA's counters, read every 17 seconds and added up here: they are
+    # 32 bits, and the clocks would go round after 51 seconds of drawing
+    # without a break. (Not more often: the reading is seven questions to
+    # the board, about 7 ms, and the frame it falls into is late for that.)
+    counted, last = dict.fromkeys(COUNTERS, 0), dict.fromkeys(COUNTERS, 0)
+
+    def count():
+        now = r.stats()
+        for name in COUNTERS:
+            counted[name] += (now[name] - last[name]) & M32
+        last.update(now)
+
+    r.clear_stats()
     started = time.perf_counter()
     back, drawn, triangles = 0, 0, 0
     try:
@@ -815,8 +1012,10 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
             # and not by the number of frames drawn: a frame that takes two
             # sixtieths then shows things two steps on, and nothing slows down.
             tick = drawn if slow else (time.perf_counter() - started) * 60
+            if textured and live:
+                draw_live(r, live_texture, tick)
             g.target(pages[back])
-            r.target(pages[back])
+            r.target(pages[back], W, H)
             g.clear(sky)
             r.clear_depth()
             if slow:
@@ -827,15 +1026,17 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
                     centre = (2.6 * math.cos(tick * 0.02), 0.8 * math.sin(tick * 0.031),
                               6.5 + 2.6 * math.sin(tick * 0.02))
                 if textured:
-                    r.texture(2 * W * H + n * room, TEX, levels=mip)
+                    r.texture((live_texture if live and n == 0 else placed[n])._replace(levels=mip))
                 triangles += draw_solid(r, shape, colour, size, centre, tuple(tick * t for t in turn),
                                         smooth, round_, TEX if textured else None, perspective)
             if textured and floor:
-                r.texture(floor_at, TEX, levels=mip)
+                r.texture(floor_texture._replace(levels=mip))
                 r.mip(bias=floor_bias)
                 triangles += draw_floor(r, TEX, perspective, slide=tick * 0.02)
                 r.mip()
             drawn += 1
+            if drawn % 1024 == 0:
+                count()
             if slow:
                 time.sleep(5 * slow)
                 continue
@@ -848,7 +1049,23 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     shown = (link.read(FRAMES) - first_frame) & 0xFFFFFFFF
     print(f"{drawn} frames drawn in {seconds:.1f} s ({drawn / seconds:.1f} a second), {triangles / max(drawn, 1):.1f} "
           f"triangles a frame; the display showed {shown} frames meanwhile")
+    count()
+    print(stats_text(counted, max(drawn, 1), seconds))
     return 0
+
+
+def stats_text(counted, frames, seconds):
+    """What the FPGA's counters say about `frames` frames drawn in `seconds`."""
+    per = {name: value / frames for name, value in counted.items()}
+    lines = [
+        f"the FPGA, a frame: {per['triangles']:.1f} triangles, {per['pixels']:.0f} pixels of which "
+        f"{per['written']:.0f} written ({100 * counted['written'] / max(counted['pixels'], 1):.0f}%; the rest were behind)",
+        f"  busy {per['clocks'] / CLOCK_HZ * 1000:.2f} ms a frame, {100 * counted['clocks'] / (seconds * CLOCK_HZ):.1f}% "
+        f"of the time; {counted['clocks'] / max(counted['pixels'], 1):.2f} clocks a pixel, all told",
+        f"  textures: {per['fetched']:.1f} blocks fetched a frame, {per['cache_clocks'] / CLOCK_HZ * 1000:.2f} ms a frame "
+        f"waiting for them ({100 * counted['cache_clocks'] / max(counted['clocks'], 1):.0f}% of the busy time)",
+    ]
+    return "\n".join(lines)
 
 
 def check(link, rounds, seed=1, screen=False, slow=None):
@@ -869,9 +1086,14 @@ def check(link, rounds, seed=1, screen=False, slow=None):
     import raster_model
 
     class Both:
-        """Register writes go to the board and to the models."""
-        def __init__(self, *units):
-            self.units = units
+        """Register writes go to the board and to the models, and memory
+        writes to the board's memory and the models'."""
+        def __init__(self, mem, *units):
+            self.mem, self.units = mem, units
+
+        def mem_write(self, addr, words):
+            link.mem_write(addr, words)
+            self.mem.update(enumerate(words, addr))
 
         def _model(self, addr, value):
             for first, model in self.units:
@@ -893,12 +1115,15 @@ def check(link, rounds, seed=1, screen=False, slow=None):
     rng = random.Random(seed)
     failures = 0
     for n in range(rounds):
+        morton = not screen and rng.random() < 0.3    # a square surface in a texture's order
         if screen:
             (width, height), base = link.fb_size(), 0
             texture_at = 2 * width * height       # behind the two pages that the demos use
             mem = {}
         else:
             width, height = rng.randint(8, 250), rng.randint(8, 150)
+            if morton:
+                width = height = rng.choice([8, 16, 32, 64, 128])
             base = rng.randrange(0x100000, 0xF00000)
             texture_at = (base - 0x2000) & -TEX_BLOCK
             mem = dict(enumerate([rng.getrandbits(16) for _ in range(width * height)], base))
@@ -911,8 +1136,9 @@ def check(link, rounds, seed=1, screen=False, slow=None):
         mem.update(enumerate([rng.getrandbits(16) for _ in range(texture_len)], texture_at))
         link.mem_write(texture_at, [mem[texture_at + i] for i in range(texture_len)])
 
-        both = Both((gfx.BLT, blit_model.BlitModel(mem)), (RAST, raster_model.RasterModel(mem)))
+        both = Both(mem, (gfx.BLT, blit_model.BlitModel(mem)), (RAST, raster_model.RasterModel(mem)))
         g, r = gfx.Gfx(both, base, width, height), Raster(both, base, width, height)
+        r.target(base, width, height, morton=morton)
         if screen:
             g.clear(gfx.rgb(24, 24, 32))          # on the board and in the model: every word is known
             g.show(base)
@@ -963,8 +1189,49 @@ def check(link, rounds, seed=1, screen=False, slow=None):
             i = wrong[0]
             detail = (f": {len(wrong)} pixels differ, first at {i % width}, {i // width}: "
                       f"board 0x{got[i]:04x}, model 0x{mem[base + i]:04x}")
-        print(f"round {n + 1}: {width}x{height} at 0x{base:06x}, {r.triangles} triangles  "
+        order = ", in a texture's order" if morton else ""
+        print(f"round {n + 1}: {width}x{height} at 0x{base:06x}{order}, {r.triangles} triangles  "
               f"{'FAIL' + detail if wrong else 'ok'}")
+
+    # Textures that are drawn: triangles into one; that one and a given one
+    # into a second; the smaller copies of both; and both on a surface.
+    at, width, height = 0x180000, 100, 80
+    mem = {}
+    both = Both(mem, (RAST, raster_model.RasterModel(mem)))
+    r = Raster(both, at, width, height)
+    textures = Textures(r, at + width * height)
+    given, drawn = textures.room(32), [textures.room(64), textures.room(32)]
+    both.mem_write(at, [rng.getrandbits(16) for _ in range(textures.next - at)])   # every word is known
+    both.mem_write(given.base, texture_words([[rng.getrandbits(16) for _ in range(32)] for _ in range(32)]))
+    r.textures_changed()
+    r.clear_depth()
+    r.target(drawn[0])
+    r.dither()
+    for _ in range(8):
+        r.triangle(*[(rng.uniform(-8, 72), rng.uniform(-8, 72), rng.randrange(65536)) for _ in range(3)],
+                   colors=[[rng.randrange(256) for _ in range(3)] for _ in range(3)])
+    r.make_levels(drawn[0])
+    r.clear_depth()
+    r.target(drawn[1])
+    for texture in (drawn[0], given):
+        r.texture(texture, filter=True)
+        r.triangle(*[(rng.uniform(-8, 40), rng.uniform(-8, 40), rng.randrange(65536)) for _ in range(3)],
+                   uvs=[(rng.uniform(-90, 90), rng.uniform(-90, 90)) for _ in range(3)], ws=[1, 2.5, 4])
+    r.make_levels(drawn[1])
+    r.target(at, width, height)
+    r.clear_depth()
+    for _ in range(30):
+        r.texture(rng.choice(drawn + [given]), filter=rng.random() < 0.7)
+        r.mip(rng.random() < 0.8)
+        more = {"ws": [rng.uniform(1, 9) for _ in range(3)]} if rng.random() < 0.5 else {}
+        r.triangle(*[(rng.uniform(-20, 120), rng.uniform(-20, 100), rng.randrange(65536)) for _ in range(3)],
+                   uvs=[(rng.uniform(-200, 200), rng.uniform(-200, 200)) for _ in range(3)], **more)
+    got = link.mem_read(at, textures.next - at)
+    wrong = [i for i in range(textures.next - at) if got[i] != mem[at + i]]
+    failures += bool(wrong)
+    detail = f": {len(wrong)} words differ, first at 0x{at + wrong[0]:06x}" if wrong else ""
+    print(f"drawn textures: 64x64 and 32x32 with their copies, on {width}x{height}, {r.triangles} triangles, "
+          f"{r.fetches()} blocks fetched since the last change  {'FAIL' + detail if wrong else 'ok'}")
     print("FAILED" if failures else "all ok")
     return 1 if failures else 0
 
@@ -992,6 +1259,8 @@ def main():
     p.add_argument("--floor-bias", type=float, default=-1.0, metavar="LEVELS",
                    help="added to the floor's MIP level: 0 is the rule, smoother; default -1, sharper")
     p.add_argument("--no-floor", action="store_true", help="the solids only")
+    p.add_argument("--live", action="store_true",
+                   help="the first solid shows a picture that the FPGA draws anew for every frame, into a texture")
     p = sub.add_parser("check", help="random triangles off screen, compared with the reference model")
     p.add_argument("--rounds", type=int, default=5)
     p.add_argument("--seed", type=int, default=1)
@@ -1003,7 +1272,7 @@ def main():
     with HostLink(args.port, args.baud) as link:
         if args.command == "demo":
             return demo(link, args.frames, args.solids, not args.flat, not args.plain, not args.blocky,
-                        not args.affine, not args.no_floor, not args.no_mip, args.floor_bias, args.slow)
+                        not args.affine, not args.no_floor, not args.no_mip, args.floor_bias, args.slow, args.live)
         return check(link, args.rounds, args.seed, args.screen, args.slow)
 
 

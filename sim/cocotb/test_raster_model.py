@@ -66,6 +66,12 @@ class ModelLink:
     def read(self, addr):
         return self.model.read(addr - raster.RAST) if raster.RAST <= addr < raster.RAST + 0x100 else 0
 
+    def mem_write(self, addr, words):
+        """As the PC writes to the memory: not counted as drawing."""
+        self.uploaded = True
+        for n, word in enumerate(words):
+            dict.__setitem__(self.model.mem, addr + n, word)
+
 
 def setup(width=64, height=48, base=0, depth_words=rm.DEPTH_WORDS, tex_bits=rm.TEX_BITS):
     mem = CountingMemory()
@@ -1344,3 +1350,263 @@ def test_texture_calls():
     # The model itself keeps nothing: it reads the memory for every pixel,
     # and the count is 0.
     assert model.read(rm.TEX_FETCHES) == 0
+
+
+# ---- where textures go, and textures that are drawn ---------------------------
+def test_textures_one_after_the_other():
+    """Textures puts textures into the memory one right after the other in
+    whole blocks, in the order the FPGA wants the words, tells the FPGA
+    each time, and knows when they are more than the FPGA keeps. Blocks
+    that follow each other have a place each there."""
+    import pytest
+    rng = random.Random(40)
+    mem, model, link, r = setup()
+    textures = raster.Textures(r, 0x25801)                  # not a multiple of 64: rounded up
+    del link.sent[:]
+    pictures = [random_texture(rng, size) for size in (16, 64, 8)]
+    crate, tiles = textures.add(pictures[0]), textures.add(pictures[1], levels=False)
+    small = textures.add(sum(pictures[2], []), 8)           # all the words in one list
+    assert crate == (0x25840, 16, True) and tiles == (0x25840 + 384, 64, False) and small == (0x25840 + 384 + 4096, 8, True)
+    for texture, picture in zip((crate, tiles, small), pictures):
+        words = raster.texture_words(picture, levels=texture.levels)
+        assert [dict.__getitem__(mem, texture.base + n) for n in range(len(words))] == words
+        assert texture.base % 64 == 0
+    assert link.sent == [(raster.RAST_CTRL - raster.RAST, raster.CTRL_FLUSH_TEX)] * 3
+    assert textures.blocks == 6 + 64 + 2 and not textures.crowded and textures.all == [crate, tiles, small]
+
+    # Room for one that will be drawn: nothing is written, nothing is said.
+    written = len(mem)
+    drawn = textures.room(32)
+    assert drawn == (small.base + 128, 32, True) and len(mem) == written and len(link.sent) == 3
+    assert [raster.texture_room(size) for size in (1, 8, 16, 64, 256)] == [64, 128, 384, 5504, 87424]
+    assert raster.texture_room(64, levels=False) == 4096
+    for wrong in (0, 3, 512):
+        with pytest.raises(ValueError):
+            textures.room(wrong)
+
+    # A Texture is taken where an address and a size were.
+    r.texture(tiles, filter=True)
+    assert (model.tex_base, model.tex_n, model.tex_levels, bool(model.mode & rm.MODE_FILTER)) == (tiles.base, 6, False, True)
+    r.texture(crate)
+    assert (model.tex_base, model.tex_n, model.tex_levels) == (crate.base, 4, True)
+
+    # As many 64 x 64 textures with their copies as the FPGA keeps blocks
+    # for: 11 of 86 blocks fit with those above, the twelfth does not. Until
+    # then every block has its own place.
+    for n in range(11):
+        textures.room(64)
+        places = [block % raster.CACHE_BLOCKS for block in range(textures.start // 64, textures.next // 64)]
+        assert (len(set(places)) == len(places)) == (not textures.crowded)
+        assert textures.crowded == (n == 10)
+    assert raster.CACHE_BLOCKS == 1 << rm.CACHE_SETS
+    # Exactly as many blocks as the FPGA keeps are not too many; one more is.
+    full = raster.Textures(r, 0x100000)
+    full.room(256, levels=False)
+    assert full.blocks == raster.CACHE_BLOCKS and not full.crowded
+    full.room(1)
+    assert full.crowded
+
+
+def test_textures_keep_out_of_each_others_way():
+    """Eight textures on rectangles next to each other, drawn twice: placed
+    by Textures, the second time not one block is fetched. At round
+    addresses, as one would choose them by hand, every rectangle fetches."""
+    rng = random.Random(41)
+    fetched = {}
+    for how in ("one after the other", "round addresses"):
+        mem = CountingMemory()
+        model = rm.CachedRasterModel(mem)
+        link = ModelLink(model)
+        r = raster.Raster(link, 0, 64, 64)
+        r.depth(test=False, write=False)
+        if how == "round addresses":
+            used = [raster.Texture(0x40000 + n * 0x10000, 16, True) for n in range(8)]
+            for texture in used:
+                link.mem_write(texture.base, raster.texture_words(random_texture(rng, 16)))
+        else:
+            textures = raster.Textures(r, 0x40000)
+            used = [textures.add(random_texture(rng, 16)) for _ in range(8)]
+        counts = []
+        for _ in range(2):
+            before = len(model.fetched)
+            for n, texture in enumerate(used):
+                r.texture(texture, filter=True)
+                quad(r, 8 * n, 0, 8 * n + 8, 64, 0, 0, 16, 128)
+            counts.append(len(model.fetched) - before)
+        fetched[how] = counts
+    # (Two texels to a pixel: drawn from the copy of 8 x 8, which is one block.)
+    assert fetched["one after the other"] == [8, 0]
+    assert fetched["round addresses"] == [8, 8]
+
+
+def test_surface_in_a_textures_order():
+    """With `morton` a surface's pixel (x, y) is at the surface's address +
+    the bits of x and y in turn. Everything else is as on a surface that is
+    row after row: the same triangles give the same pixel the same word,
+    with depth test, shading and dithering."""
+    import pytest
+    for size, seed in ((16, 50), (64, 51), (1, 52), (2, 53)):
+        pictures = []
+        for morton in (False, True):
+            rng = random.Random(seed)
+            mem, model, link, r = setup(size, size, 0x3000)
+            r.target(0x3000, size, size, morton=morton)
+            assert bool(model.mode & rm.MODE_MORTON) == morton
+            r.clear_depth()
+            r.dither()
+            for _ in range(12):
+                tri = random_triangle(rng, size, size)
+                if rng.random() < 0.5:
+                    r.triangle(*tri, colors=random_colours(rng))
+                else:
+                    r.triangle(*tri, color=rng.getrandbits(16))
+            place = (lambda x, y: rm.morton(x, y)) if morton else (lambda x, y: y * size + x)
+            assert all(0x3000 <= addr < 0x3000 + size * size for addr in mem)
+            pictures.append([[mem.get(0x3000 + place(x, y)) for x in range(size)] for y in range(size)])
+            written = len(mem)
+        assert pictures[0] == pictures[1] and (written > size * size // 5 or size < 16)
+    assert rm.morton(5, 3) == 0b011011 and raster.MODE_MORTON == rm.MODE_MORTON == 256
+    # The largest: 1024 a side, a few pixels in its far corner and where its halves meet.
+    mem, model, link, r = setup(1024, 1024, 0x100000)
+    r.target(0x100000, 1024, 1024, morton=True)
+    r.depth(test=False, write=False)
+    for x, y in ((1020, 1021), (510, 511), (767, 255), (0, 1022)):
+        r.triangle((x, y, 0), (x + 3, y, 0), (x, y + 3, 0), color=x)
+        assert all(mem[0x100000 + rm.morton(x + dx, y + dy)] == x for dx, dy in ((0, 0), (1, 0), (0, 1)))
+    assert len(mem) == 4 * 3 and max(mem) == 0x100000 + rm.morton(1020, 1022) == 0x1FFFF8
+    mem, model, link, r = setup(40, 30)
+    for width, height in ((40, 30), (32, 16), (24, 24)):
+        with pytest.raises(ValueError, match="square"):
+            r.target(0, width, height, morton=True)
+
+
+def mean565(words):
+    """Four texels' mean as the FPGA's filter gives it, exactly between them."""
+    parts = [rm.expand565(word) for word in words]
+    return rm.to565(*[(sum(part[n] for part in parts) + 2) >> 2 for n in range(3)], 0, 0, False)
+
+
+def test_a_drawn_texture_and_its_copies():
+    """A texture that is drawn. Its words are where a texture's are: one
+    texture drawn into another, texel for pixel, makes a copy of it word
+    for word. make_levels then draws the smaller copies, each texel the mean
+    of four of the copy before; the FPGA is told that textures have changed
+    whenever the drawing leaves one, and afterwards everything is as it
+    was."""
+    import pytest
+    rng = random.Random(60)
+    mem, model, link, r = setup(64, 48, 0)
+    textures = raster.Textures(r, 0x8000)
+    first = textures.add(random_texture(rng, 16), levels=False)
+    drawn = textures.room(16)
+    r.depth(test=False, write=False)
+    r.dither()
+    r.filter(False)
+    r.texture(first)
+    r.mip(bias=1.5)
+    del link.sent[:]
+    r.target(drawn)
+    assert (model.dst_base, model.dst_w, model.dst_h, bool(model.mode & rm.MODE_MORTON)) == (drawn.base, 16, 16, True)
+    r.dither(False)
+    quad(r, 0, 0, 16, 16, 0, 0, 16, 16)
+    r.dither()
+    assert [mem[drawn.base + n] for n in range(256)] == [dict.__getitem__(mem, first.base + n) for n in range(256)]
+    flush = (raster.RAST_CTRL - raster.RAST, raster.CTRL_FLUSH_TEX)
+    assert flush not in link.sent
+
+    # The copies are drawn whatever the depth buffer says (here it is as a
+    # block RAM starts, all zeros: with the test on nothing would pass).
+    r.depth()
+    r.make_levels(drawn)
+    assert link.sent.count(flush) == 5                    # before each copy is drawn, and after the last
+    at, level = drawn.base, [[mem[drawn.base + rm.morton(u, v)] for u in range(16)] for v in range(16)]
+    for side in (8, 4, 2, 1):
+        at += 4 * side * side
+        level = [[mean565([level[2 * v + dv][2 * u + du] for dv in (0, 1) for du in (0, 1)]) for u in range(side)]
+                 for v in range(side)]
+        assert [[mem[at + rm.morton(u, v)] for u in range(side)] for v in range(side)] == level, f"the copy of {side}"
+    assert at + 1 == drawn.base + rm.pyramid_words(4)
+    # As it was: the surface, the texture, the modes, and the choice of copy.
+    assert (model.dst_base, model.dst_w, model.dst_h) == (drawn.base, 16, 16) and r.morton
+    assert model.mode & (rm.MODE_DITHER | rm.MODE_MORTON) == rm.MODE_DITHER | rm.MODE_MORTON
+    assert not model.mode & rm.MODE_FILTER and model.mode & rm.MODE_DEPTH_TEST and model.mode & rm.MODE_DEPTH_WRITE
+    assert model.depth == [0] * len(model.depth)
+    r.depth(test=False, write=False)
+    assert (model.tex_base, model.tex_n, model.tex_levels) == (first.base, 4, False)
+    assert (r._mip, r._level, r._tex_size, r._tex_levels) == (1.5, None, 16, False)
+
+    # Back to the screen: said once more only if something was drawn into a texture since.
+    del link.sent[:]
+    r.target(0, 64, 48)
+    assert flush not in link.sent and not model.mode & rm.MODE_MORTON
+    r.target(drawn)
+    r.triangle((0, 0, 0), (16, 0, 0), (0, 16, 0), color=0x1234)
+    r.target(0, 64, 48)
+    assert link.sent.count(flush) == 1
+    # The drawn texture on the screen, with its copies. Drawing on the
+    # screen changes no texture: going on to another surface says nothing.
+    r.texture(drawn, filter=True)
+    r.mip()
+    quad(r, 0, 0, 5, 5, 0, 0, 16, 16)
+    assert all(addr in mem for addr in range(0, 5))
+    r.target(0x2000, 64, 48)
+    assert link.sent.count(flush) == 1
+    with pytest.raises(ValueError, match="no room"):
+        r.make_levels(first)
+
+
+def test_a_copy_by_name():
+    """mip(level=...) draws from that copy whatever the size on the screen:
+    each copy texel for pixel, and then the smallest one all over."""
+    rng = random.Random(61)
+    mem, model, link, r = setup(64, 48)
+    levels = random_levels(rng, 32)
+    put_levels(mem, levels)
+    r.depth(test=False, write=False)
+    r.texture(TEX_AT, 32, levels=True)
+    for level, picture in enumerate(levels):
+        side = 32 >> level
+        r.mip(level=level)
+        quad(r, 0, 0, side, side, 0, 0, 32, 32)
+        assert [[mem[y * 64 + x] for x in range(side)] for y in range(side)] == picture, f"level {level}"
+    quad(r, 0, 0, 64, 48, 0, 0, 3, 3)                      # enlarged ten times, and still the one texel
+    assert {mem[y * 64 + x] for x in range(64) for y in range(48)} == {levels[5][0][0]}
+    r.mip()                                                # by size again: enlarged, so the texture itself
+    quad(r, 0, 0, 32, 32, 0, 0, 32, 32)
+    assert [[mem[y * 64 + x] for x in range(32)] for y in range(32)] == levels[0]
+    # In perspective the copy goes by the size at each pixel, name or no name.
+    sent = []
+    for level in (None, None, 4):                          # (the first sets the mode)
+        r.mip(level=level)
+        del link.sent[:]
+        r.triangle((0, 0, 0), (40, 0, 0), (0, 40, 0), uvs=[(0, 0), (32, 0), (0, 32)], ws=[1, 2, 3])
+        sent.append(list(link.sent))
+    assert sent[1] == sent[2] and len(sent[1]) > 40
+
+
+def test_counters():
+    """Raster.stats gives the counters by name; clear_stats sets them to 0.
+    A triangle behind another one has its pixels counted, and none written."""
+    mem = CountingMemory()
+    model = rm.CachedRasterModel(mem)
+    link = ModelLink(model)
+    r = raster.Raster(link, 0, 64, 48)
+    put_texture(mem, random_texture(random.Random(70), 16))
+    r.clear_depth()
+    nothing = dict.fromkeys(raster.COUNTERS, 0)
+    assert r.stats() == nothing and raster.RAST_COUNTERS - raster.RAST == rm.TRIANGLES
+    r.texture(TEX_AT, 16)
+    quad(r, 0, 0, 16, 16, 0, 0, 16, 16)                        # 256 pixels, 4 blocks of texture
+    assert r.stats() == {**nothing, "triangles": 2, "pixels": 256, "written": 256, "fetched": 4}
+    r.triangle((0, 0, 9), (16, 0, 9), (0, 16, 9), color=5)     # behind the first: 120 pixels, none written
+    assert r.stats() == {**nothing, "triangles": 3, "pixels": 376, "written": 256, "fetched": 4}
+    assert len(mem.log) == 256
+    r.clear_stats()
+    assert r.stats() == nothing
+    r.triangle((0, 0, 0), (0, 0, 0), (0, 0, 0), color=5)       # no pixels: not sent at all
+    r.triangle((100, 0, 0), (120, 0, 0), (100, 20, 0), color=5)   # off the surface: sent, and no pixel of it counts
+    assert r.stats() == {**nothing, "triangles": 1}
+    text = raster.stats_text({"triangles": 30, "pixels": 9000, "written": 4500, "fetched": 12,
+                              "clocks": 500_000, "cache_clocks": 50_000}, 3, 0.05)
+    assert "10.0 triangles, 3000 pixels of which 1500 written (50%" in text and "busy 2.00 ms a frame, 12.0%" in text
+    assert "4.0 blocks fetched a frame, 0.20 ms a frame" in text and "(10% of the busy time)" in text

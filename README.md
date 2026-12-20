@@ -56,7 +56,7 @@ shaded smoothly between a colour at each corner, with a texture if wanted (filte
 in perspective or not, from smaller copies of itself where it is small on the screen), and
 with a depth buffer that decides pixel by pixel which triangle is
 in front (`rtl/rast/`). Textures are in the SDRAM, and the rasteriser fetches the parts it needs
-when it needs them.
+when it needs them. A texture can also be drawn by the rasteriser itself.
 Both are described in `docs/design.md`.
 
 ```
@@ -65,10 +65,12 @@ python sw/host/gfx.py check     # random drawing, compared with the reference mo
 python sw/host/raster.py demo   # lit, textured solids turning through each other over a tiled floor
                                 # (--affine: no perspective, --no-mip: no smaller copies of the textures,
                                 #  --no-floor, --solids 1 to 3,
+                                #  --live: one solid shows a picture that the FPGA draws anew every frame,
                                 #  --slow: watch a frame being made, triangle by triangle,
                                 #  --plain: no textures, --blocky: no filtering, --flat: one colour a triangle)
 python sw/host/raster.py check  # random triangles, compared with the reference model
                                 # (--screen: drawn on the screen instead of off it, --slow: one at a time)
+python sim/models/cache_study.py  # no board: how many texture fetches a frame costs, for several caches
 ```
 
 ```python
@@ -85,7 +87,7 @@ with HostLink() as link:
 ```
 
 ```python
-from raster import Raster, texture_words
+from raster import Raster, Textures
 
     r = Raster(link)
     r.clear_depth()
@@ -94,17 +96,25 @@ from raster import Raster, texture_words
     r.dither()                                     # mix neighbouring 16-bit colours on slopes
     r.triangle((10, 10, 50), (90, 20, 50), (40, 90, 50),
                colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)])   # a colour per corner
-    link.mem_write(0x40000, texture_words(picture, 64, levels=False))  # a 64x64 texture in the memory,
-    r.textures_changed()                           #   and a word to the FPGA that texture words have changed
-    r.texture(0x40000, 64, filter=True)            # (the FPGA fetches the parts that the pixels need)
+    textures = Textures(r, 0x40000)                # where textures go in the memory: one after the other
+    crate = textures.add(picture, levels=False)    # rows of 16-bit colours, 64 x 64
+    r.texture(crate, filter=True)                  # (the FPGA fetches the parts that the pixels need)
     r.triangle((200, 10, 50), (300, 10, 50), (200, 110, 50),
                uvs=[(0, 0), (64, 0), (0, 64)])     # a place in the texture per corner
     r.triangle((10, 120, 50), (150, 120, 50), (60, 230, 30),
                uvs=[(0, 0), (64, 0), (32, 64)],
                ws=[9, 9, 3])                       # and its distance from the eye: perspective
-    link.mem_write(0x50000, texture_words(picture, 64))  # the texture, then its smaller copies (MIP levels)
-    r.textures_changed()
-    r.texture(0x50000, 64, filter=True, levels=True)     # triangles are drawn from the copy that fits
+    tiles = textures.add(picture)                  # the texture, then its smaller copies (MIP levels)
+    r.texture(tiles, filter=True)                  # triangles are drawn from the copy that fits
+
+    drawn = textures.room(64)                      # a texture that the FPGA draws: room for it,
+    r.target(drawn)                                #   triangles go there,
+    r.triangle((0, 0, 0), (64, 0, 0), (0, 64, 0), colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)])
+    r.make_levels(drawn)                           #   its smaller copies are drawn from it,
+    r.target(0, 320, 240)                          #   and back to the screen
+    r.texture(drawn, filter=True)
+
+    print(r.stats())                               # what the FPGA has counted: pixels, fetches, clocks busy
 ```
 
 ## Licence

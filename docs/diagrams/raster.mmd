@@ -2,11 +2,11 @@
 title: Inside the rasteriser - a pixel's way from the parameter list to the memory (clk_sys, 83.3 MHz)
 ---
 flowchart TB
-    bus(["register bus"]) --> regs["rast_regs<br/>mode, surface, colour;<br/>parameter list, 62 words"]
+    bus(["register bus"]) --> regs["rast_regs<br/>mode, surface, colour;<br/>parameter list, 62 words;<br/>six counters"]
     regs --> rows["rows (in rast_engine)<br/>2 x rast_edge: the long edge and<br/>the short edge of the moment;<br/>4 clocks per row"]
     rows --> walk["the walk<br/>one pixel per clock along the row;<br/>waits while 64 pixels are between<br/>here and the memory"]
     walk --> attr["9 x rast_attr<br/>depth, red, green, blue,<br/>S = u/w, T = v/w, Q = 1/w:<br/>one addition each per pixel"]
-    attr --> s0["stage 0<br/>the pixel leaves the walk;<br/>the stages never wait"]
+    attr --> s0["stage 0<br/>the pixel leaves the walk, with<br/>its number on the surface: row<br/>after row, or in a texture's order;<br/>the stages never wait"]
 
     subgraph persp["rast_persp: u = S / Q, v = T / Q, and which copy of the texture"]
         norm["stages 0, 1<br/>count Q's leading zeros;<br/>shift Q, S, T left by them"]
@@ -21,7 +21,7 @@ flowchart TB
     shift --> s21["stages 20, 21<br/>which texel: less half a texel<br/>if filtered, wrapped at the<br/>copy's size"]
     s21 --> queue["stages 22 to 24: rast_queue<br/>64 pixels; the one place where<br/>pixels wait. Keeps each until the<br/>cache has answered it"]
     queue --> where["stages 25, 26<br/>the 4 texels' places in the memory<br/>(Morton order: wiring):<br/>block of 64 words, word in it"]
-    where -->|"4 blocks, 4 words"| cache["stages 27 to 29: rast_cache<br/>512 blocks of 64 words;<br/>4 memories by the address's<br/>lowest 2 bits; 36 block RAMs"]
+    where -->|"4 blocks, 4 words"| cache["stages 27 to 29: rast_cache<br/>1024 blocks of 64 words;<br/>4 memories by the address's<br/>lowest 2 bits; 68 block RAMs"]
     cache -->|"4 texels"| mix["stages 30 to 32<br/>put in order; mix them by the<br/>fractions of u and v"]
     cache -.->|"not here: these pixels again,<br/>when the block is fetched"| queue
     mix --> lit["stages 33 to 35<br/>times the pixel's colour;<br/>add the dither number;<br/>cut to 16 bits"]

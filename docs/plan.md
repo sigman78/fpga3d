@@ -274,6 +274,24 @@ Phase 6:
    frames it fetches 244 blocks (two solids and the floor: nearly each block of the three
    textures once). Block RAM: 118 of 208, from 167. Timing: 97.5 MHz on the build's seed, and
    all eight seeds meet 83.3 (85.4 to 97.5; seven of eight before).
+7. Done: where textures go, textures that are drawn, and counters
+   (`docs/hist/2026-12-19-texture-placement-and-drawn-textures.md`). The cache keeps 1024
+   blocks (68 block RAMs). `Textures` in `raster.py` puts textures one right after the other,
+   so that up to 1024 blocks of them never share a place in the cache, and writes and
+   announces them in one call. `sim/models/cache_study.py` counts a frame's fetches for caches
+   of several sizes and kinds on the model: size and placement decide, a 2-way cache of the
+   same size does not help. Mode bit 8 puts the surface in Morton order, so that the
+   rasteriser can draw a texture (`Raster.target(texture)`; one choice at the pipeline's first
+   stage); `Raster.make_levels` draws its smaller copies from it, each as a filtered square of
+   half the size; the library flushes the cache by itself when the drawing leaves such a
+   surface. Six counters (triangles, pixels, pixels written, blocks fetched, clocks busy,
+   clocks waiting for the cache; `Raster.stats()`), exact against the model. Measured with
+   them on the board: a fetch is 87 to 89 clocks, a pixel 1.12 clocks, and the demo keeps the
+   rasteriser busy for 0.82 ms a frame, 5% of the time. `raster.py demo --live` shows a
+   texture drawn anew every frame. Block RAM: 150 of 208. **Timing got harder and was not
+   chased:** four of eight seeds meet 83.3 MHz (76.9 to 90.2); the build uses seed 8. The
+   paths are old ones (SDRAM controller, host FIFO to bridge, the cache's miss), longer now
+   that the design is more spread out; they belong to the simplification round below.
 
 Next (see "Changes from the original outline", 8):
 
@@ -289,6 +307,11 @@ Next (see "Changes from the original outline", 8):
 Later, not now (the user's note of 2026-12-19): **a simplification round.** Review the design
 as a whole for what could be done better or more simply, and drop what is in the way or costs
 resources that something else needs: the 2D accelerator, for one, if it turns out to be that.
+Collected for it so far: the three timing paths of Phase 6 item 7 (a register stage each);
+forgetting only an address range of the texture cache and not all of it (a texture drawn every
+frame costs 311 fetches a frame as it is); `TEX_FETCHES` and the `fetched` counter count the
+same thing with different resets; `Raster.target()` keeps the last size when none is given,
+which is a trap after drawing into a texture.
 
 To try (the user's note of 2026-12-19, with the texture cache): **walking a triangle block by
 block instead of row by row**, so that pixels that follow each other are near each other in
@@ -299,5 +322,5 @@ than the cache or several are in use. Blocks of 8x8 pixels, or the screen in Mor
 the textures are. What it touches: which pixels are drawn stays, but their order is part of
 what the model defines and the tests compare, and the edges would be tested per pixel or per
 block rather than stepped per row. Before any hardware: the tests' model that predicts fetches
-(`Fetching` in `sim/cocotb/test_rasteriser.py`) can replay a scene's pixels in another order
+(`CachedRasterModel` in `sim/models/raster_model.py`) can replay a scene's pixels in another order
 and count the fetches for each cache size, which says what there is to gain.

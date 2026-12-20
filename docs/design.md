@@ -190,11 +190,23 @@ A pixel needs its texels within a few clocks, every clock, and the SDRAM takes s
 for a word and has other customers. So the rasteriser keeps copies of the parts of the textures
 that it has used in block RAM, a **texture cache** (`rtl/rast/rast_cache.sv`), and fetches a
 part from the SDRAM when a pixel needs one that is not there. A part is a block of 64 words,
-which the SDRAM reads in one go (they are in one of its rows). The cache keeps 512 blocks, half
-of what the largest texture has; which block is where is decided by the lowest 9 bits of the
-block's number, so each block has one place it can be in, and two blocks that want the same
-place push each other out (a "direct-mapped" cache, the simplest kind). Going from one texture
-to another costs nothing: blocks of all of them are in the cache side by side.
+which the SDRAM reads in one go (they are in one of its rows). The cache keeps 1024 blocks, as
+many as the largest texture has (without its smaller copies); which block is where is decided
+by the lowest 10 bits of the block's number, so each block has one place it can be in, and two
+blocks that want the same place push each other out (a "direct-mapped" cache, the simplest
+kind). Going from one texture to another costs nothing: blocks of all of them are in the cache
+side by side.
+
+**Where textures go.** Two blocks want the same place when their numbers differ by a multiple
+of 1024, which is 65,536 words: exactly what textures at round addresses, 0x40000 and 0x50000,
+do to each other, block for block. Blocks whose numbers follow each other never do. So the
+PC's library puts textures one right after the other (`Textures` in `raster.py`): up to 1024
+blocks' worth of them then have a place each, whichever are drawn together. With more than
+that, some share a place and are fetched again when both are in use; it is slower and never
+wrong. `sim/models/cache_study.py` counts the fetches of a frame for caches of several sizes
+and kinds, with the reference model (`CachedRasterModel`, which fetches the same blocks in the
+same order as the hardware). What it showed: size and placement decide; a cache with two places
+for each block (2-way) of the same size fetches nearly as often as the simple one.
 
 For a block to be worth fetching, its 64 words should be texels that are needed together. So a
 texture is not stored row after row but in **Morton order**: a texel's place is made of the bits
@@ -202,11 +214,29 @@ of u and v in turn (u's lowest bit, v's lowest, u's next, ...). Every run of 4 w
 2×2 square of the picture, every run of 16 a 4×4 square, and every block of 64 an 8×8 square.
 The PC puts the words in that order (`texture_words` in `raster.py`), and for the FPGA the
 place is wiring. A patch of 16×16 texels then touches 9 blocks, where row after row it would
-touch 17 to 21. The price: a picture that the rasteriser has drawn is row after row, and so
-cannot be used as a texture as it is.
+touch 17 to 21.
+
+**Drawing a texture.** A picture that the rasteriser has drawn is row after row, and so no
+texture. For that there is a mode bit: the surface is then in Morton order too, pixel (x, y)
+at the surface's address plus the bits of x and y in turn (a square surface, a power of two a
+side). In the hardware that is one choice at the pipeline's first stage, between row × width
++ x and those bits; everything after it, the memory address and the place in the depth buffer,
+takes whichever it is given. `Raster.target(texture)` draws into a texture, and
+`Raster.make_levels(texture)` then draws its smaller copies, each from the one before: a square
+half the size, textured with the larger copy, filtered. Every pixel's centre then lies exactly
+where four texels meet, and the filter's mix of the four is their mean.
 
 The cache does not know when the SDRAM changes. Whoever writes texture words there says so
-afterwards (`Raster.textures_changed()`, one register bit), and the cache forgets everything.
+afterwards (`Raster.textures_changed()`, one register bit), and the cache forgets everything,
+which takes 1025 clocks. The library says it by itself where it can: when it has put a texture
+into the memory (`Textures.add`), and when the drawing leaves a texture that was drawn into.
+
+**Counters.** Six registers count what the rasteriser does, for finding out where the time
+goes: triangles, pixels that the walk sent off, pixels written (the rest failed the depth
+test), blocks of texture fetched, clocks busy, and of those the clocks spent waiting for the
+cache. One register bit sets them to 0; `Raster.stats()` reads them, and the demo prints them
+per frame when it ends. The first four are exact and the reference model has them too, so the
+tests compare them; the clocks are checked against the test bench's own count.
 
 Without **filtering** a pixel gets the texel it lies in, which shows as blocks when the texture
 is enlarged. With it, the pixel gets a mix of the four texels whose centres surround it,
@@ -312,5 +342,5 @@ library no longer estimates it to keep the FPGA's input FIFO from running over. 
 bytes instead (`sw/host/hostlink.py`): the FIFO cannot hold more than has been sent since the
 last reply, so before more than 4000 bytes would be out without one, the link asks for one.
 
-Block RAM: 75 for the depth buffer, 36 for the texture cache (32 for the words, 4 for which
-block is where) and 3 for the queue, of the chip's 208.
+Block RAM: 75 for the depth buffer, 68 for the texture cache (64 for the words, 4 for which
+block is where) and 3 for the queue, of the chip's 208; the whole design uses 150.

@@ -37,12 +37,17 @@ SDRAM_READ_DELAY ?= 6
 # reaches varies by several percent with the seed of that randomness. If a
 # build misses the clock frequency by a little, another seed may well meet it:
 #   make bit SEED=7
-SEED ?= 5
+SEED ?= 8
 
 # How many lint runs, test files and formal jobs to run side by side.
 JOBS ?= $(shell nproc)
 
 .PHONY: help bootstrap docs diagrams lint synth pnr bit prog flash sim view test formal check clean
+
+# A recipe that fails leaves no target behind. Without this, place and route
+# that misses the clock frequency still writes its result, and the next
+# `make bit` would pack that into a bitstream without a word.
+.DELETE_ON_ERROR:
 
 help:
 	@echo "setup:   bootstrap  docs  diagrams (render docs/diagrams/*.mmd, see scripts/bootstrap_diagrams.sh)"

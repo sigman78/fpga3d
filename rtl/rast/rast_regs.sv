@@ -4,6 +4,7 @@
 //                               [1] forget the texture words that are kept
 //                               (rtl/rast/rast_cache.sv): after writing to
 //                               where a texture is;
+//                               [2] set the counters at +0x24 to +0x38 to 0;
 //                               any write also starts the parameter list afresh
 //                        read   [0] busy
 //   +0x04 RAST_DST_BASE  [23:0] memory word address of the destination surface
@@ -21,6 +22,11 @@
 //                        [7] MIP levels: with texture, each pixel is drawn from
 //                            the smaller copy of the texture that fits its
 //                            size on the screen (if the texture has them)
+//                        [8] the surface is in Morton order, as textures are:
+//                            pixel (x, y) is at RAST_DST_BASE + the bits of
+//                            x and y in turn, and not at + y * width + x.
+//                            For drawing a texture: a square surface, a
+//                            power of two a side
 //   +0x10 RAST_PARAM     write  [15:0] the next parameter word of a triangle;
 //                               the last one starts the drawing
 //                        read   [5:0] how many words of the list are there
@@ -36,6 +42,20 @@
 //   +0x20 RAST_TEX_FETCHES read  how many blocks of 64 texture words have been
 //                               fetched from the memory since the last
 //                               "forget" (or reset)
+//
+// Counters, for finding out where the time goes. Read only; 32 bits, and
+// they wrap around; all six are set to 0 by reset and by CTRL bit 2:
+//   +0x24 RAST_TRIANGLES   triangles started
+//   +0x28 RAST_PIXELS      pixels that the walk has sent off: those of a
+//                          triangle that are on the surface
+//   +0x2C RAST_WRITTEN     of those, the ones written to the memory (the
+//                          others failed the depth test)
+//   +0x30 RAST_FETCHED     blocks of texture fetched from the memory
+//   +0x34 RAST_CLOCKS      clocks in which the rasteriser was busy: drawing,
+//                          clearing the depth buffer, fetching or forgetting
+//   +0x38 RAST_CACHE_CLOCKS  of those, the clocks in which the texture cache
+//                          was fetching or forgetting, and no pixel moved
+//                          past it
 //
 // The parameter words, in order (sim/models/raster_model.py says what the
 // rasteriser does with them, and has the same list as P_ names):
@@ -87,6 +107,10 @@ module rast_regs #(
 
     input  logic                   working,    // drawing, clearing or forgetting
     input  logic [31:0]            fetches,    // blocks of texture fetched
+    input  logic                   pixel_in,   // one clock each: a pixel has left the walk,
+    input  logic                   pixel_out,  //   a pixel goes on to the memory,
+    input  logic                   fetched,    //   a block of texture is fetched
+    input  logic                   cache_busy, // the texture cache is fetching or forgetting
     output logic                   busy,       // from the clock after the write that started it,
                                                //   until the clock after `working` has ended
 
@@ -106,6 +130,7 @@ module rast_regs #(
     output logic                   filter,
     output logic                   persp,
     output logic                   mip,
+    output logic                   morton,     // the surface is in Morton order
     output logic [15:0]            color,
     output logic [AW-1:0]          tex_base,
     output logic [3:0]             tex_n,      // the texture is 2**tex_n texels a side
@@ -120,6 +145,8 @@ module rast_regs #(
     localparam logic [7:0] A_TEX_BASE = 8'h18;
     localparam logic [7:0] A_TEX_SIZE = 8'h1C;
     localparam logic [7:0] A_FETCHES  = 8'h20;
+    localparam logic [7:0] A_COUNTERS = 8'h24;   // the first of them
+    localparam int unsigned COUNTERS  = 6;
 
     // The last word of the depth, of the colours, of the texture
     // coordinates and of Q, the first of the texture coordinates, and the
@@ -161,11 +188,27 @@ module rast_regs #(
 
     always_ff @(posedge clk) working_q <= !rst && (working || start_next || start || clear || tex_flush);
 
+    // The counters. What they count comes from all over the rasteriser,
+    // so each event waits in a flip-flop here first: counting is then a
+    // clock late, which nobody notices (a read after the drawing has ended
+    // finds `busy` still set for that clock).
+    logic [COUNTERS-1:0]       event_q;
+    logic [COUNTERS-1:0][31:0] counter;
+    logic                      zero;       // one clock: all counters to 0
+
+    always_ff @(posedge clk) begin
+        event_q <= {cache_busy, working_q, fetched, pixel_out, pixel_in, start};
+        for (int n = 0; n < COUNTERS; n++)
+            if (rst || zero)     counter[n] <= '0;
+            else if (event_q[n]) counter[n] <= counter[n] + 32'd1;
+    end
+
     always_ff @(posedge clk) begin
         start_next <= 1'b0;
         start      <= start_next && !rst;
         clear      <= 1'b0;
         tex_flush  <= 1'b0;
+        zero       <= 1'b0;
         param_we   <= 1'b0;
         if (param_we) params[16*param_at +: 16] <= param_word;
         if (rst) begin
@@ -181,6 +224,7 @@ module rast_regs #(
             filter      <= 1'b0;
             persp       <= 1'b0;
             mip         <= 1'b0;
+            morton      <= 1'b0;
             color       <= '0;
             tex_base    <= '0;
             tex_n       <= '0;
@@ -190,6 +234,7 @@ module rast_regs #(
                 A_CTRL: begin
                     clear     <= bus_wdata[0];
                     tex_flush <= bus_wdata[1];
+                    zero      <= bus_wdata[2];
                     count     <= '0;
                 end
                 A_DST_BASE: dst_base <= bus_wdata[AW-1:0];
@@ -197,7 +242,7 @@ module rast_regs #(
                     dst_w <= size(bus_wdata[10:0]);
                     dst_h <= size(bus_wdata[26:16]);
                 end
-                A_MODE:  {mip, persp, filter, texture, dither, shade, depth_write, depth_test} <= bus_wdata[7:0];
+                A_MODE:  {morton, mip, persp, filter, texture, dither, shade, depth_write, depth_test} <= bus_wdata[8:0];
                 A_COLOR: color <= bus_wdata[15:0];
                 A_TEX_BASE: tex_base <= {bus_wdata[AW-1:BLOCK], BLOCK'(0)};
                 A_TEX_SIZE: begin
@@ -229,7 +274,7 @@ module rast_regs #(
             A_CTRL:     bus_rdata = {31'd0, busy};
             A_DST_BASE: bus_rdata = 32'(dst_base);
             A_DST_SIZE: bus_rdata = {5'd0, dst_h, 5'd0, dst_w};
-            A_MODE:     bus_rdata = {24'd0, mip, persp, filter, texture, dither, shade, depth_write, depth_test};
+            A_MODE:     bus_rdata = {23'd0, morton, mip, persp, filter, texture, dither, shade, depth_write, depth_test};
             A_PARAM:    bus_rdata = {26'd0, count};
             A_COLOR:    bus_rdata = {16'd0, color};
             A_TEX_BASE: bus_rdata = 32'(tex_base);
@@ -237,5 +282,7 @@ module rast_regs #(
             A_FETCHES:  bus_rdata = fetches;
             default:    bus_rdata = '0;
         endcase
+        for (int n = 0; n < COUNTERS; n++)
+            if (bus_addr == A_COUNTERS + 8'(4 * n)) bus_rdata = counter[n];
     end
 endmodule

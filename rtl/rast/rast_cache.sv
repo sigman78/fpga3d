@@ -63,6 +63,7 @@ module rast_cache #(
     input  logic                flush,      // one clock, not while busy
     output logic                busy,
     output logic [31:0]         fetches,    // blocks fetched since the last flush
+    output logic                fetched,    // one clock for each block that is fetched
 
     input  logic                lk_valid,   // not while busy
     input  logic [3:0]          lk_need,    // which quarters' words are needed
@@ -172,6 +173,7 @@ module rast_cache #(
     always_ff @(posedge clk) begin
         tag_we  <= 1'b0;
         word_we <= 1'b0;
+        fetched <= 1'b0;
         unique case (state)
             C_FORGET: begin
                 tag_we    <= 1'b1;
@@ -192,6 +194,7 @@ module rast_cache #(
                     to_ask    <= (BLOCK + 1)'(2**BLOCK);
                     word      <= '0;
                     fetches   <= fetches + 32'd1;
+                    fetched   <= 1'b1;
                     state     <= C_FETCH;
                 end
             end
@@ -226,6 +229,7 @@ module rast_cache #(
             state     <= C_FORGET;
             forget_at <= '0;
             fetches   <= '0;
+            fetched   <= 1'b0;
             req_valid <= 1'b0;
         end
     end

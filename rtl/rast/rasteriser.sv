@@ -33,7 +33,7 @@ module rasteriser #(
     parameter int unsigned AW          = 24,
     parameter int unsigned DEPTH_WORDS = 320 * 240,
     parameter int unsigned TEX_BITS    = 8,     // the largest texture is 2**TEX_BITS texels a side
-    parameter int unsigned CACHE_SETS  = 9      // the texture cache keeps 2**CACHE_SETS blocks of 64 words
+    parameter int unsigned CACHE_SETS  = 10     // the texture cache keeps 2**CACHE_SETS blocks of 64 words
 ) (
     input  logic          clk,
     input  logic          rst,        // synchronous, active high
@@ -62,10 +62,11 @@ module rasteriser #(
     localparam int unsigned DAW    = ((BANKS > 1) ? $clog2(BANKS) : 1) + 10;
 
     logic                 start, clear, clearing, working, tex_flush, cache_busy;
+    logic                 pixel_in, pixel_out, fetched;   // for the counters
     logic [16*PARAMS-1:0] params;
     logic [AW-1:0]        dst_base;
     logic [10:0]          dst_w, dst_h;
-    logic                 depth_test, depth_write, shade, dither, texture, filter, persp, mip;
+    logic                 depth_test, depth_write, shade, dither, texture, filter, persp, mip, morton;
     logic [15:0]          color;
     logic [AW-1:0]        tex_base;
     logic [3:0]           tex_n;
@@ -120,6 +121,7 @@ module rasteriser #(
         .flush    (tex_flush),
         .busy     (cache_busy),
         .fetches  (fetches),
+        .fetched  (fetched),
         .lk_valid (lk_valid),
         .lk_need  (lk_need),
         .lk_block (lk_block),

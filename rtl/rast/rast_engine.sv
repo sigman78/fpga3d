@@ -31,8 +31,9 @@
 // is one place in it where pixels can wait, a queue. A pixel is in each
 // stage for one clock:
 //
-//   0       from the walk: its number on the surface, depth, colour with 8
-//           bits per part. Its S, T and Q (u/w, v/w and 1/w, what is
+//   0       from the walk: its number on the surface (row * width + x, or
+//           for a surface in a texture's order the bits of x and y in
+//           turn), depth, colour with 8 bits per part. Its S, T and Q (u/w, v/w and 1/w, what is
 //           stepped for the texture) go into the division
 //   1..19   ... which takes 20 clocks (rtl/rast/rast_persp.sv), and also
 //           chooses among the texture's smaller copies ("MIP levels").
@@ -120,6 +121,7 @@ module rast_engine #(
     input  logic                 filter,
     input  logic                 persp,
     input  logic                 mip,
+    input  logic                 morton,     // the surface is in Morton order
     input  logic [15:0]          color,
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic [AW-1:0]        tex_base,   // where the texture is in the memory: a multiple of 2**BLOCK
@@ -127,6 +129,8 @@ module rast_engine #(
     input  logic [3:0]           tex_n,      // the texture is 2**tex_n texels a side
     input  logic                 tex_levels, // and its smaller copies follow it
     output logic                 working,
+    output logic                 pixel_in,   // one clock: a pixel has left the walk, for the counters
+    output logic                 pixel_out,  // one clock: a pixel goes on to the memory
 
     // To the texture cache (rtl/rast/rast_cache.sv): for each of the four
     // quarters (an address's lowest two bits), whether a word of it is
@@ -218,7 +222,7 @@ module rast_engine #(
     logic signed [16:0] left;        // pixels still to walk, this one included (negative: none)
     logic               more;        // there are any
     logic               beyond;      // walking left: the pixel is right of the surface
-    logic [1:0]         row_lo;      // the row's lowest bits, for dithering
+    logic [9:0]         row_now;     // the row being walked
     logic [20:0]        product;     // row * width
     logic [20:0]        at;          // row * width + px: the pixel's number on the surface
 
@@ -239,7 +243,7 @@ module rast_engine #(
             S_ROW: begin
                 visible <= (y < 16'(dst_h));
                 product <= 21'(y[9:0]) * 21'(dst_w);
-                row_lo  <= y[1:0];
+                row_now <= y[9:0];
                 if (p_dir) begin
                     px   <= x_major - 16'd1;
                     stop <= x_minor[15] ? 16'sd0 : x_minor;
@@ -419,6 +423,15 @@ module rast_engine #(
     endfunction
     /* verilator lint_on UNUSEDSIGNAL */
 
+    // A pixel's number on a surface in Morton order (mode bit 8): the bits
+    // of x and y in turn. It takes the place of row * width + x in all that
+    // follows: the memory address, and the place in the depth buffer.
+    function automatic logic [19:0] in_turn(input logic [9:0] x, input logic [9:0] row_);
+        logic [19:0] number;
+        for (int j = 0; j < 10; j++) number[2*j +: 2] = {row_[j], x[j]};
+        return number;
+    endfunction
+
     // ---- the pixel pipeline -------------------------------------------------------
     // Names end in the number of the stage the value is in (see the top),
     // and the stages after the division are counted from it.
@@ -554,9 +567,9 @@ module rast_engine #(
         // What every stage up to the queue passes on.
         pv[0] <= emit && !rst;
         pz[0] <= z[31:16];
-        pa[0] <= at;
+        pa[0] <= morton ? {1'b0, in_turn(px[9:0], row_now)} : at;
         pc[0] <= shade ? {r[23:16], g[23:16], b[23:16]} : wide(color);
-        pt[0] <= dither ? 3'(bayer(row_lo, px[1:0]) >> 1) : 3'd0;
+        pt[0] <= dither ? 3'(bayer(row_now[1:0], px[1:0]) >> 1) : 3'd0;
         for (int i = 1; i <= QIN; i++) begin
             pv[i] <= pv[i-1] && !rst;
             pz[i] <= pz[i-1];
@@ -681,4 +694,8 @@ module rast_engine #(
     end
 
     assign working = (state != S_IDLE) || (on_the_way != '0) || depth_wr;
+
+    // For the counters (rtl/rast/rast_regs.sv): both are flip-flops.
+    assign pixel_in  = pv[0];
+    assign pixel_out = fifo_in_valid;
 endmodule

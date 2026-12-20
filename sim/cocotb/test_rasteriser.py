@@ -9,7 +9,7 @@ must make the same memory writes, in the same order.
 
 The hardware's memory reads are those of its texture cache, which fetches
 blocks of 64 words. Which blocks, and in which order, follows from the
-pixels' order and the cache's size: `Fetching` below is the model with that
+pixels' order and the cache's size: CachedRasterModel is the model with that
 added, and the hardware must make exactly those reads, in that order.
 
 The depth buffer cannot be looked into from here, but every wrong value in it
@@ -44,46 +44,9 @@ CACHE_SETS = int(os.environ.get("RAST_CACHE_SETS", "6"))   #   and its cache: 2*
 BLOCK = rm.TEX_BLOCK
 
 
-class Fetching(rm.RasterModel):
-    """The model, and with it which blocks of the memory the hardware's
-    texture cache fetches, in order. Every pixel of a textured triangle on
-    the surface asks for its texels, whether the depth test then lets it
-    pass or not; the cache looks for them in the order of their addresses'
-    lowest two bits, and a block's place in it is the lowest bits of the
-    block's number."""
-
-    def __init__(self, *args, sets=CACHE_SETS):
-        super().__init__(*args)
-        self.sets = sets
-        self.kept = {}          # place in the cache: the block that is there
-        self.fetched = []       # numbers of the blocks fetched, in order
-        self.since_flush = 0
-
-    def write(self, addr, value):
-        if addr == rm.CTRL and value & rm.CTRL_FLUSH_TEX:
-            self.kept = {}
-            self.since_flush = 0
-        super().write(addr, value)
-
-    def _pixel(self, x, row, here, shade, texture):
-        if texture:
-            where, _fu, _fv = self.texels_around(*self.texture_point(here))
-            for addr in sorted(set(where), key=lambda addr: addr & 3):
-                block = addr // BLOCK
-                place = block % (1 << self.sets)
-                if self.kept.get(place) != block:
-                    self.kept[place] = block
-                    self.fetched.append(block)
-                    self.since_flush += 1
-        super()._pixel(x, row, here, shade, texture)
-
-    def reads(self):
-        return [block * BLOCK + n for block in self.fetched for n in range(BLOCK)]
-
-
 def setup(width, height, base):
     mem = CountingMemory()
-    model = Fetching(mem, DEPTH_WORDS, TEX_BITS)
+    model = rm.CachedRasterModel(mem, DEPTH_WORDS, TEX_BITS, sets=CACHE_SETS)
     link = ModelLink(model)
     return mem, model, link, raster.Raster(link, base, width, height)
 
@@ -231,7 +194,9 @@ async def compare(bench, draw, base=0, width=40, height=30, seed=0, textures=Non
         put_levels(mem, pictures, at)
     before = dict(mem)
     draw(r, random.Random(seed))
+    assert not getattr(link, "uploaded", False), "the test's memory is not the hardware's: put textures there beforehand"
     await bench.reset()
+    await bench.write(rm.CTRL, rm.CTRL_ZERO)     # the counters: the cache has emptied itself since the reset
     bench.mem = before
     for addr, value in link.sent:
         await bench.write(addr, value)
@@ -240,6 +205,21 @@ async def compare(bench, draw, base=0, width=40, height=30, seed=0, textures=Non
     assert (difference := first_difference(bench.log, mem.log)) is None, difference
     assert (difference := first_difference(bench.reads, model.reads())) is None, "reads: " + difference
     assert await bench.read(rm.TEX_FETCHES) == model.since_flush
+    # The counters. Four are the model's. The busy clocks are those that
+    # the bench saw `busy` in, less the one clock by which `busy` is ahead
+    # at each start; the cache's are among them, and are at least what its
+    # fetching (64 reads a block) and its forgetting (a clock a place) take.
+    counted = {addr: await bench.read(addr) for addr in model.counters}
+    assert counted == model.counters, f"counters: hardware {counted}, model {model.counters}"
+    clocks, waited = await bench.read(rm.CLOCKS), await bench.read(rm.CACHE_CLOCKS)
+    orders = [value for addr, value in link.sent if addr == rm.CTRL]
+    starts = model.counters[rm.TRIANGLES] + sum(1 for value in orders if value & 3)
+    flushes = sum(1 for value in orders if value & rm.CTRL_FLUSH_TEX)
+    assert clocks == bench.busy_clocks - starts, f"{clocks} clocks counted, {bench.busy_clocks} busy, {starts} starts"
+    assert 64 * model.counters[rm.FETCHED] + flushes * 2**CACHE_SETS <= waited <= clocks - model.counters[rm.TRIANGLES]
+    await bench.write(rm.CTRL, rm.CTRL_ZERO)
+    await FallingEdge(bench.dut.clk)
+    assert [await bench.read(addr) for addr in range(rm.TRIANGLES, rm.CACHE_CLOCKS + 4, 4)] == [0] * 6
     bench.fetched = model.fetched
     return len(mem.log)
 
@@ -288,17 +268,17 @@ async def registers(dut):
     bench = Bench(dut)
     await bench.start()
     model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS)
-    for addr in range(0, 0x28, 4):
+    for addr in range(0, 0x34, 4):
         assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after reset"
 
     rng = random.Random(5)
-    values = ([0, 0xFFFFFFFF, 0x04000400, 0x04010401, 0x03FF03FF, 2, 1, 4, 8, 16, 32, 64, 128]
+    values = ([0, 0xFFFFFFFF, 0x04000400, 0x04010401, 0x03FF03FF, 2, 1, 4, 8, 16, 32, 64, 128, 256, 512]
               + [rng.getrandbits(32) for _ in range(6)])
     for value in values:
         for addr in (rm.DST_BASE, rm.DST_SIZE, rm.MODE, rm.COLOR, rm.TEX_BASE, rm.TEX_SIZE):
             await bench.write(addr, value)
             model.write(addr, value)
-        for addr in range(0, 0x28, 4):
+        for addr in range(0, 0x34, 4):
             assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after writing {value:#x}"
 
     # The parameter list: the place of the next word counts up, leaves out
@@ -398,7 +378,8 @@ async def any_parameters(dut, stall):
     and with perspective any S, T and Q: a Q of 0, one that changes sign
     across the triangle, quotients that do not fit; with MIP levels any
     number for the level, with textures that have their smaller copies and
-    ones that do not. The hardware does what the model does."""
+    ones that do not; on surfaces that are not square in a texture's order.
+    The hardware does what the model does."""
     def draw(r, rng):
         r.clear_depth()
         r.texture(TEX_A, 16)
@@ -416,8 +397,9 @@ async def any_parameters(dut, stall):
             if rng.random() < 0.03:
                 r.textures_changed()
             shade, texture, persp, mip = (rng.random() < 0.5 for _ in range(4))
-            r._set_mode((raster.MODE_SHADE, raster.MODE_TEXTURE, raster.MODE_FILTER, raster.MODE_PERSP, raster.MODE_MIP),
-                        (shade, texture, rng.random() < 0.5, persp, mip))
+            r._set_mode((raster.MODE_SHADE, raster.MODE_TEXTURE, raster.MODE_FILTER, raster.MODE_PERSP, raster.MODE_MIP,
+                         raster.MODE_MORTON),
+                        (shade, texture, rng.random() < 0.5, persp, mip, rng.random() < 0.25))
             r._set(raster.RAST_COLOR, word())
 
             def edge():
@@ -592,6 +574,82 @@ async def texture_levels(dut):
     blocks = set(range(TEX_B // BLOCK, TEX_B // BLOCK - (-rm.pyramid_words(TEX_BITS) // BLOCK)))
     assert set(bench.fetched) <= blocks and len(set(bench.fetched)) > len(blocks) // 2
     assert TEX_BITS > 6 or set(bench.fetched) == blocks
+
+
+@cocotb.test()
+async def drawn_textures(dut):
+    """Textures that the rasteriser draws: shaded triangles into one, with
+    the depth buffer; that one and a given one into a second; the smaller
+    copies of both; both on a surface that is row after row; then into the
+    first again, which the cache has blocks of by then. The memory writes
+    are the model's, and so is every fetch: the library says that textures
+    have changed whenever the drawing leaves one."""
+    DRAWN = 0x300000
+
+    def draw(r, rng):
+        textures = raster.Textures(r, DRAWN)
+        plain, mixed = textures.room(16), textures.room(32)
+        r.clear_depth()
+        r.target(plain)
+        r.dither()
+        for _ in range(6):
+            r.triangle(*random_triangle(rng, 16, 16), colors=random_colours(rng))
+        r.make_levels(plain)
+
+        r.clear_depth()
+        r.target(mixed)
+        r.texture(plain, filter=True)
+        r.mip()
+        quad(r, 0, 0, 32, 32, 0, 0, 40, 40)
+        r.texture(TEX_A, 16, filter=False, levels=True)
+        r.triangle((0, 0, 0), (32, 0, 0), (0, 32, 0), uvs=[(0, 0), (64, 0), (0, 64)], ws=[1, 3, 2],
+                   colors=random_colours(rng))
+        r.make_levels(mixed)
+
+        r.target(0x4000, 64, 48)
+        r.clear_depth()
+        for _ in range(10):
+            r.texture(rng.choice([plain, mixed]), filter=rng.random() < 0.7)
+            r.mip(rng.random() < 0.8)
+            more = {"ws": [rng.uniform(1, 9) for _ in range(3)]} if rng.random() < 0.5 else {}
+            r.triangle(*random_triangle(rng, 64, 48), uvs=[(rng.uniform(-60, 60), rng.uniform(-60, 60)) for _ in range(3)], **more)
+
+        r.target(plain)
+        r.triangle((0, 0, 0), (16, 0, 0), (0, 16, 0), color=0xFFFF)
+        r.target(0x4000, 64, 48)
+        r.texture(plain, filter=True)
+        quad(r, 0, 0, 64, 48, 0, 0, 16, 16)
+
+    bench = Bench(dut, stall=0.2, seed=7)
+    await bench.start()
+    writes = await compare(bench, draw, 0x4000, 64, 48, seed=30, textures=some_textures(random.Random(3)))
+    first = DRAWN // BLOCK
+    assert writes > 6000 and bench.fetched.count(first) >= 4          # fetched again after each change
+    assert {addr for addr, _data in bench.log if addr >= DRAWN} >= set(range(DRAWN + 384, DRAWN + 384 + 1365))
+    assert 0xFFFF in {data for _addr, data in bench.log[-64 * 48:]}
+
+
+@cocotb.test()
+async def the_largest_surface_in_a_textures_order(dut):
+    """1024 x 1024 in a texture's order: small triangles in its corners and
+    where its halves and quarters meet, so that every bit of x and of y has
+    been 0 and 1."""
+    def draw(r, rng):
+        r.target(0x400000, 1024, 1024, morton=True)
+        r.depth(test=False, write=False)     # the depth buffer is not that large
+        r.dither()
+        for x, y in ((1016, 1017), (506, 508), (760, 250), (-2, 1018), (1019, -3), (340, 680)):
+            r.triangle((x, y, 9), (x + 8, y + 1, 9), (x + 2, y + 7, 9), colors=random_colours(rng))
+            r.triangle((x + 1, y, 3), (x + 6, y + 2, 3), (x, y + 5, 3), color=rng.getrandbits(16))
+        # With the depth test, only what is within the depth buffer is drawn: the first 76,800 numbers.
+        r.depth()
+        r.clear_depth()
+        r.triangle((0, 0, 5), (300, 0, 5), (0, 300, 5), color=rng.getrandbits(16))
+
+    bench = Bench(dut, stall=0.3, seed=9)
+    await bench.start()
+    assert await compare(bench, draw, 0x400000, 1024, 1024, seed=31) > 150
+    assert max(addr for addr, _data in bench.log) > 0x4FFA00
 
 
 def a_square(r, rng):
@@ -881,4 +939,4 @@ def test_rasteriser():
 
 
 def test_rasteriser_smallest_cache():
-    run(5, 2, only="textured_triangles|texture_sizes|texture_levels|any_parameters|what_is_kept|forgetting")
+    run(5, 2, only="textured_triangles|texture_sizes|texture_levels|any_parameters|what_is_kept|forgetting|drawn_textures")

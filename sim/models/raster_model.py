@@ -86,6 +86,12 @@ texture itself, level 1 has a quarter of its texels, and so on to level n.
 What is in them is the PC's business (normally each texel is the mean of
 the four that it covers in the level before).
 
+A texture can be drawn, too: with mode bit 8 the surface is in the same
+order, pixel (x, y) at DST_BASE + the bits of x and y in turn and not at
+DST_BASE + y * width + x. (The place in the depth buffer is then that number
+as well.) That is meant for a square surface, a power of two a side; any
+other gets its pixels at those addresses all the same.
+
 The model reads the memory for every pixel. The hardware keeps what it has
 read (rtl/rast/rast_cache.sv) and does not notice when the memory changes:
 whoever writes texture words must then write CTRL with bit 1 set, which
@@ -205,9 +211,15 @@ FAR = 0xFFFF             # what a cleared depth buffer holds
 # Register offsets within the rasteriser's block. Keep in step with rtl/rast/rast_regs.sv.
 CTRL, DST_BASE, DST_SIZE, MODE, PARAM, COLOR, TEX_BASE, TEX_SIZE = 0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C
 TEX_FETCHES = 0x20       # hardware only: blocks of texture fetched from the memory since the last flush
+# Counters, set to 0 by CTRL_ZERO: triangles started; pixels of them on the
+# surface; those written to the memory (the rest failed the depth test);
+# blocks of texture fetched (CachedRasterModel only). And two that only the
+# hardware has, which read 0 here: clocks busy, clocks waiting for the cache.
+TRIANGLES, PIXELS, WRITTEN, FETCHED, CLOCKS, CACHE_CLOCKS = 0x24, 0x28, 0x2C, 0x30, 0x34, 0x38
 
 CTRL_CLEAR_DEPTH = 1
 CTRL_FLUSH_TEX = 2       # the hardware forgets the texture words it keeps: nothing to do here
+CTRL_ZERO = 4            # the counters to 0
 TEX_LEVELS = 16          # TEX_SIZE: the texture's smaller copies follow it
 TEX_BLOCK = 64           # words the hardware fetches at a time; TEX_BASE is a multiple of it
 MODE_DEPTH_TEST = 1
@@ -218,7 +230,8 @@ MODE_TEXTURE = 16
 MODE_FILTER = 32
 MODE_PERSP = 64
 MODE_MIP = 128
-MODE_MASK = 0xFF
+MODE_MORTON = 256        # the surface is in Morton order, like a texture
+MODE_MASK = 0x1FF
 TEX_BITS = 8             # the largest texture is 256 x 256
 
 # The parameter words of a triangle, in the order they are written.
@@ -362,6 +375,7 @@ class RasterModel:
         self.color = 0
         self.params = [0] * PARAMS
         self.count = 0                   # parameter words received
+        self.counters = {TRIANGLES: 0, PIXELS: 0, WRITTEN: 0, FETCHED: 0}
 
     # ---- registers ---------------------------------------------------------
     def write(self, addr, value):
@@ -371,6 +385,8 @@ class RasterModel:
             self.count = 0               # any write starts the parameter list afresh
             if value & CTRL_CLEAR_DEPTH:
                 self.depth = [FAR] * len(self.depth)
+            if value & CTRL_ZERO:
+                self.counters = dict.fromkeys(self.counters, 0)
         elif addr == DST_BASE:
             self.dst_base = value & MASK
         elif addr == DST_SIZE:
@@ -413,10 +429,12 @@ class RasterModel:
             COLOR: self.color,
             TEX_BASE: self.tex_base,
             TEX_SIZE: self.tex_n | (TEX_LEVELS if self.tex_levels else 0),
+            **self.counters,
         }.get(addr, 0)
 
     # ---- drawing -----------------------------------------------------------
     def _triangle(self):
+        self.counters[TRIANGLES] += 1
         p = self.params
         shade = bool(self.mode & MODE_SHADE)
         left = bool(p[P_FLAGS] & FLAG_DIR)                # walking to the left
@@ -457,7 +475,10 @@ class RasterModel:
             value = [(v + r + (s if extra else 0)) & M32 for v, r, s in zip(value, per_row, per_px)]
 
     def _pixel(self, x, row, here, shade, texture):
-        at = row * self.dst_w + x
+        # The pixel's number on the surface: its memory address less the
+        # surface's, and its place in the depth buffer.
+        at = morton(x, row) if self.mode & MODE_MORTON else row * self.dst_w + x
+        self.counters[PIXELS] += 1
         depth = here[0] >> 16
         known = at < len(self.depth)
         if self.mode & MODE_DEPTH_TEST and not (known and depth < self.depth[at]):
@@ -469,6 +490,7 @@ class RasterModel:
             texel = self.texel(*self.texture_point(here))
             parts = [(t * (c + 1)) >> 8 for t, c in zip(texel, parts)]
         self.mem[(self.dst_base + at) & MASK] = to565(*parts, x, row, bool(self.mode & MODE_DITHER))
+        self.counters[WRITTEN] += 1
 
     def texture_point(self, here):
         """Where in the texture a pixel is, from its stepped values: u, v
@@ -509,3 +531,79 @@ class RasterModel:
             lower = t10[part] * 16 + (t11[part] - t10[part]) * fu
             out.append((upper * 16 + (lower - upper) * fv + 128) >> 8)
         return out
+
+
+# ---- which blocks the hardware fetches -------------------------------------------
+# What is drawn does not depend on the hardware's texture cache
+# (rtl/rast/rast_cache.sv), but which words it reads from the memory, and
+# when, does. This part plays the cache: it says which blocks are fetched,
+# in order. The tests compare the hardware's reads with it, and it can count
+# the fetches of a scene for a cache of another size or kind
+# (sim/models/cache_study.py).
+CACHE_SETS = 10          # the board's cache has 1 << CACHE_SETS places, one block in each
+
+
+class BlockCache:
+    """Which blocks a cache keeps: (1 << sets) places of `ways` blocks each;
+    a block's place is its number's lowest bits. With more than one way, the
+    block that goes is the one of its place that was used longest ago. (The
+    hardware has one way.)"""
+
+    def __init__(self, sets=CACHE_SETS, ways=1):
+        self.sets, self.ways = sets, ways
+        self.kept = {}           # place: its blocks, the one used last at the end
+
+    def forget(self):
+        self.kept = {}
+
+    def use(self, block):
+        """Use a block; True if it has to be fetched for that."""
+        there = self.kept.setdefault(block % (1 << self.sets), [])
+        if block in there:
+            there.remove(block)
+            there.append(block)
+            return False
+        if len(there) == self.ways:
+            del there[0]
+        there.append(block)
+        return True
+
+
+class CachedRasterModel(RasterModel):
+    """The model, and with it the blocks of TEX_BLOCK words that the
+    hardware fetches. Every pixel of a textured triangle on the surface asks
+    for its texels, whether the depth test then lets it pass or not; the
+    cache looks for them in the order of their addresses' lowest two bits."""
+
+    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, sets=CACHE_SETS, ways=1):
+        super().__init__(mem, depth_words, tex_bits)
+        self.cache = BlockCache(sets, ways)
+        self.fetched = []        # numbers of the blocks fetched, in order
+        self.since_flush = 0     # what TEX_FETCHES reads
+
+    def write(self, addr, value):
+        if addr == CTRL and value & CTRL_FLUSH_TEX:
+            self.cache.forget()
+            self.since_flush = 0
+        super().write(addr, value)
+
+    def read(self, addr):
+        return self.since_flush if addr == TEX_FETCHES else super().read(addr)
+
+    def _pixel(self, x, row, here, shade, texture):
+        if texture:
+            where, _fu, _fv = self.texels_around(*self.texture_point(here))
+            self.looked_up([addr // TEX_BLOCK for addr in sorted(set(where), key=lambda addr: addr & 3)])
+        super()._pixel(x, row, here, shade, texture)
+
+    def looked_up(self, blocks):
+        """A pixel's blocks, in the order the cache looks for them."""
+        for block in blocks:
+            if self.cache.use(block):
+                self.fetched.append(block)
+                self.since_flush += 1
+                self.counters[FETCHED] += 1
+
+    def reads(self):
+        """The memory reads that the fetches are."""
+        return [block * TEX_BLOCK + n for block in self.fetched for n in range(TEX_BLOCK)]
