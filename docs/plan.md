@@ -405,7 +405,10 @@ whole-number arithmetic. **A rule for precision** (user, the same day): edges ex
 values within 1 in the last bit of the exact ones, nothing promised for triangles thinner than
 a pixel; in `docs/design.md`, held by a test (`docs/hist/2026-12-20-precision-rule.md`). The
 start value's one division, taken from the C++ player, makes the library exact on all 200,000
-triangles tried. Next, not started: edges in the FPGA; then the steps in the FPGA.
+triangles tried. **The values stay stepped** (user, the same day; not weights for each pixel:
+`docs/hist/2026-12-20-edges-in-fpga-plan.md`). **Next: the edges in the FPGA**, designed in
+`docs/edges-in-fpga.md` and not built: the PC sends the corners' x and y in place of nineteen
+words, five steps of work from the model to the board. Then the stepped values in the FPGA.
 
 Not built, noted on 2026-12-19 when the user asked whether an alpha test or mask could stand
 in for blending: **a stipple mask** ("screen door"). A pixel is thrown away when the alpha is
