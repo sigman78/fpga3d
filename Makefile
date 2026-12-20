@@ -124,8 +124,10 @@ FRESH ?=
 test:
 	pytest -n $(JOBS) $(if $(FRESH),--fresh)
 
-# One proof job per .sby file, JOBS at a time (the tasks inside a file run one
-# after another: docs/speedup-loop.md, step 3). A job that passes leaves build/formal/<name>.ok behind and is
+# One proof job per .sby file, JOBS at a time; sby runs the tasks inside a file
+# side by side too. It is started without make's MAKEFLAGS: with them it takes
+# itself for a part of this make's job pool, which a plain recipe line has no
+# way into, and runs its tasks one after another. A job that passes leaves build/formal/<name>.ok behind and is
 # passed over until its .sby file, a file in its [files] section or the
 # toolchain changes. A job that fails makes the target fail once all have
 # finished.
@@ -142,7 +144,7 @@ $(foreach s,$(SBY),$(eval $(call formal_needs,$(basename $(notdir $(s))))))
 
 $(BUILD)/formal/%.ok:
 	@echo "$*" >> $(BUILD)/formal/ran
-	@set -o pipefail; sby -f --prefix $(BUILD)/formal/$* formal/$*.sby \
+	@set -o pipefail; env -u MAKEFLAGS -u MFLAGS sby -f --prefix $(BUILD)/formal/$* formal/$*.sby \
 	    | grep --line-buffered -E "DONE|reached cover|failed assertion|ERROR"
 	@touch $@
 

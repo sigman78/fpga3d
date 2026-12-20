@@ -1,6 +1,6 @@
 # A faster loop: plan
 
-*2026-12-20. Steps 1 and 2 are done; the rest is in order of what it should give.*
+*2026-12-20. Steps 1 and 2 and the first item of step 3 are done; the rest is in order of what it should give.*
 
 The loop is: change a module, `make check`, and for anything that touches timing `make seeds`.
 Measured on this machine (32 cores) at commit d36536a:
@@ -71,12 +71,18 @@ between two versions, not the count of seeds that pass nor the best seed.
 They are 95% of the proofs' time and belong to modules that rarely change, so step 1 hides
 them most days; a `FRESH=1` run still pays for them.
 
-- `rast_recip` prove (5 to 8 min): the 16-stage reciprocal. Try other engines (`abc pdr`,
+- `rast_recip` prove (4 min 53 s; it is the whole of the proofs' time now): the 16-stage reciprocal. Try other engines (`abc pdr`,
   `smtbmc bitwuzla`), or prove one stage's step and the composition apart.
-- `sdram_ctrl` (6 min 9 s): its twelve tasks run one after another inside the one sby call
-  (the four bmc runs ended at 2:00, 3:53, 5:01 and 6:08), while 30 cores wait. One make job
-  per task (`sby -f file task`) should bring the file to the longest task, about 2 min. The
-  cheapest item on this list.
+- Done: `sdram_ctrl`'s twelve tasks side by side, 6 min 9 s -> 2 min 9 s; all proofs fresh
+  7 min 49 s -> 4 min 53 s. sby does run a file's tasks side by side by itself; it stopped
+  doing so in step 1, when the proofs became targets of a second make: sby found make's
+  `MAKEFLAGS` in its environment, took itself for a member of make's job pool, could not
+  reach the pool from a plain recipe line and fell back to one task at a time. It is now
+  started without `MAKEFLAGS`. So the 7 min 49 s and the 10 min 45 s in the tables above
+  were partly of step 1's own making; a full fresh check is now about 7 min 50 s
+  (tests 2 min 52 s, then proofs 4 min 53 s).
+- Tests and proofs run one after the other in `make check`. Side by side the full check
+  would be the proofs' 4 min 53 s.
 - `uart_loopback` bmc (3 min) and the `sdram_ctrl` bmc runs (1 to 2 min each): try a second
   solver side by side, and see whether the depth is more than the property needs.
 

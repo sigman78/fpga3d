@@ -78,3 +78,11 @@ rasteriser tests. The result files say it waits for `test_core` (2 min 46 s, nin
 row in one process); the rasteriser builds take 54 to 71 s beside it, and a profile of one
 shows more than half of that is the test's Python (a memory stand-in that runs every clock
 and looks its signals up by name). Step 4 of the plan rewritten.
+
+A second correction: the Makefile's old comment was right and my reading of the end times
+was wrong about the cause. sby runs a file's tasks side by side; it had stopped because of
+my own step 1. As a target of a second make, sby inherits `MAKEFLAGS`, sees a job pool
+announced there, cannot reach it from a plain recipe line, and runs one task at a time.
+Started without `MAKEFLAGS`: `sdram_ctrl` 6 min 9 s -> 2 min 9 s, all proofs 7 min 49 s ->
+4 min 53 s. So part of the "before" figure of 10 min 45 s was the cost of my change, measured
+before I knew; the old xargs line would have given about 7 min 50 s.
