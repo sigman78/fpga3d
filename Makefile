@@ -99,11 +99,7 @@ SIM_VIDEO_SRC  := sim/verilator/top_sim.sv $(RTL) sim/verilator/main_sdl.cpp
 VERILATE_VIDEO := verilator --cc --exe --build -j 0 -Wall -O3 --top-module top_sim -o sim_video
 
 sim:
-	@mkdir -p $(BUILD)/sim/blinky $(BUILD)/sim/video
-	verilator --cc --exe --build -j 0 -Wall --trace-fst -GWIDTH=12 \
-	    --top-module blinky -Mdir $(BUILD)/sim/blinky -o tb_blinky \
-	    rtl/blinky.sv sim/verilator/tb_blinky.cpp
-	$(BUILD)/sim/blinky/tb_blinky
+	@mkdir -p $(BUILD)/sim/video
 	$(VERILATE_VIDEO) -Mdir $(BUILD)/sim/video -CFLAGS "-O2" $(SIM_VIDEO_SRC)
 	$(BUILD)/sim/video/sim_video --headless --frames 2 --dump $(BUILD)/sim/video/frame.ppm
 

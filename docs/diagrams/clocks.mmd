@@ -14,7 +14,7 @@ flowchart LR
 
     csdram --> dsdram["SDRAM clock pin only"]
     csys --> dsys["host port, register bus,<br/>sys_regs, mem_regs, mem_bist,<br/>fb_regs, fb_fetch, mem_arbiter,<br/>sdram_ctrl, SDRAM pin registers"]
-    cpix --> dpix["video_timing, test_pattern,<br/>fb_display, tmds_encoder,<br/>blinky"]
+    cpix --> dpix["video_timing, test_pattern,<br/>fb_display, tmds_encoder"]
     cshift --> dshift["tmds_serializer,<br/>GPDI output cells"]
 
     arst ==>|reset_sync| dsys

@@ -35,7 +35,6 @@ flowchart TB
             pattern["test_pattern"]
             display["fb_display<br/>each pixel 2x2,<br/>RGB565 to 888"]
             enc["tmds_encoder<br/>x3"]
-            blinky["blinky<br/>life sign"]
         end
 
         subgraph shift["clk_shift 125 MHz"]
@@ -75,7 +74,6 @@ flowchart TB
     btn -.-> sync
     sync --> sysregs
     sysregs --> leds
-    blinky --> leds
 
     classDef sysd fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
     classDef pixd fill:#dcfce7,stroke:#15803d,color:#0f172a
@@ -84,7 +82,7 @@ flowchart TB
     classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
     classDef both fill:#e0f2f1,stroke:#0f766e,color:#0f172a
     class host,sysregs,memregs,bist,fbregs,fetch,blit,rast,arb,ctrl,sync sysd
-    class timing,pattern,display,enc,blinky pixd
+    class timing,pattern,display,enc pixd
     class ser,gpdi shiftd
     class pll,pads board
     class linebuf both

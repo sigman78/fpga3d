@@ -21,7 +21,6 @@ module tb_core #(
     output logic        uart_txd,
     input  logic [6:0]  buttons,
     output logic [7:0]  led_value,
-    output logic        led_override,
 
     output logic [7:0]  video_r,
     output logic [7:0]  video_g,

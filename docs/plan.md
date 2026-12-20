@@ -34,7 +34,7 @@ Each phase ends with something visible on the board and a set of tests that stay
 
 | # | Phase | Done when |
 | - | ----- | --------- |
-| 0 | Toolchain and blinky | `make check` passes, bitstream builds, LEDs count on the board |
+| 0 | Toolchain | `make check` passes, bitstream builds and runs on the board |
 | 1 | Video output | 640×480 test pattern in the Verilator SDL window and on a monitor; `video_timing` formally proven |
 | 2 | Host link and formal basics | PC reads and writes FPGA registers over UART; FIFO and UART proven with SymbiYosys |
 | 3 | SDRAM and framebuffer | Image uploaded from the PC is stored in SDRAM and scanned out tear-free; SDRAM timing rules proven |
@@ -85,7 +85,7 @@ Each phase ends with something visible on the board and a set of tests that stay
 
 ## Immediate steps
 
-Phase 0 is closed: the blinky bitstream runs on the board (ULX3S 85K v3.0.8).
+Phase 0 is closed: a first bitstream runs on the board (ULX3S 85K v3.0.8).
 
 Phase 1:
 

@@ -80,15 +80,14 @@ async def leds_buttons_frames(dut):
     pc = Pc(dut)
     await pc.start()
 
-    assert int(dut.led_override.value) == 0
-    await pc.write(LED, 0x1A5)
+    assert int(dut.led_value.value) == 0
+    await pc.write(LED, 0xA5)
     await Timer(BIT_NS, unit="ns")
-    assert int(dut.led_override.value) == 1
     assert int(dut.led_value.value) == 0xA5
-    assert await pc.read(LED) == 0x1A5
-    await pc.write(LED, 0xFFFFFE3C)  # bits above 8 are not kept
-    assert await pc.read(LED) == 0x03C
-    assert int(dut.led_override.value) == 0
+    assert await pc.read(LED) == 0xA5
+    await pc.write(LED, 0xFFFFFF3C)  # bits above 7 are not kept
+    assert await pc.read(LED) == 0x3C
+    assert int(dut.led_value.value) == 0x3C
 
     dut.buttons.value = 0b1010011
     assert await pc.read(BUTTONS) == 0b1010011

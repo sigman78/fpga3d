@@ -76,8 +76,6 @@ module top_ulx3s #(
     // ---- the system: host port, registers, SDRAM controller, video picture -------
     // On clk_sys and clk_pix. What it gets from the outside (buttons, serial
     // input) it synchronises itself.
-    logic [7:0]  led_value;
-    logic        led_override;
     logic        ctl_csn, ctl_rasn, ctl_casn, ctl_wen, ctl_dq_oe;
     logic [1:0]  ctl_ba, ctl_dqm;
     logic [12:0] ctl_a;
@@ -96,8 +94,7 @@ module top_ulx3s #(
         .uart_rxd    (ftdi_txd),
         .uart_txd    (ftdi_rxd),
         .buttons     (btn),
-        .led_value   (led_value),
-        .led_override(led_override),
+        .led_value   (led),         // the pattern the PC wrote to the LED register, dark after reset
         .video_r     (r),
         .video_g     (g),
         .video_b     (b),
@@ -140,9 +137,4 @@ module top_ulx3s #(
         .sdram_dqm (sdram_dqm),
         .sdram_d   (sdram_d)
     );
-
-    // ---- life sign: LEDs count on the pixel clock, unless the PC takes them over --
-    logic [7:0] led_count;
-    blinky u_blinky (.clk(clk_pix), .rst(rst_pix), .led(led_count));
-    assign led = led_override ? led_value : led_count;
 endmodule

@@ -42,7 +42,6 @@ module vgafpga_core #(
 
     input  logic [6:0]  buttons,       // asynchronous
     output logic [7:0]  led_value,
-    output logic        led_override,
 
     // The picture, on clk_pix. Sync signals are high during the pulse.
     output logic [7:0]  video_r,
@@ -168,8 +167,7 @@ module vgafpga_core #(
         .buttons     (buttons_s),
         .frame_tick  (frame_tick),
         .rx_overflow (rx_overflow),
-        .led_value   (led_value),
-        .led_override(led_override)
+        .led_value   (led_value)
     );
 
     // ---- memory: five users, one SDRAM controller ------------------------------

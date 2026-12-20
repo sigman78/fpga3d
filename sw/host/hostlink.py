@@ -61,7 +61,6 @@ FB_STATUS = 0x0308
 FB_SIZE = 0x030C
 
 ID_VALUE = 0x5647_0001
-LED_OVERRIDE = 0x100
 BUTTON_NAMES = ["PWR", "FIRE1", "FIRE2", "UP", "DOWN", "LEFT", "RIGHT"]
 
 # The bridge abandons a half-received command after 100 ms of silence.
@@ -281,7 +280,7 @@ def cmd_info(link, _args):
     pressed = [name for bit, name in enumerate(BUTTON_NAMES) if ((buttons >> bit) & 1) != (bit == 0)]
     print(f"ID       0x{ident:08x}  {'ok' if ident == ID_VALUE else 'UNEXPECTED, wanted 0x%08x' % ID_VALUE}")
     print(f"SCRATCH  0x{scratch:08x}")
-    print(f"LED      0x{led:03x}       {'driven by the PC' if led & LED_OVERRIDE else 'counting'}")
+    print(f"LED      0b{led:08b}")
     print(f"BUTTONS  0b{buttons:07b}   pressed: {', '.join(pressed) or 'none'}")
     print(f"FRAMES   {frames}  ({frames / 59.52 / 60:.1f} min of video since reset)")
     print(f"STATUS   0x{status:x}         {'a received byte was dropped' if status & 1 else 'ok'}")
@@ -354,13 +353,13 @@ def cmd_test(link, args):
     rate = (f1 - f0) / (t1 - t0)
     check("video frame rate", abs(rate - 59.52) < 0.5, f"{rate:.2f} frames/s")
 
-    # A light runs across the LEDs and back, then they return to counting.
+    # A light runs across the LEDs and back, then they go dark again.
     for bit in list(range(8)) + list(range(6, -1, -1)):
-        link.write(LED, LED_OVERRIDE | (1 << bit))
+        link.write(LED, 1 << bit)
         time.sleep(0.04)
     led = link.read(LED)
     link.write(LED, 0)
-    check("LED register", led == (LED_OVERRIDE | 1) and link.read(LED) == 0, "did a light run across the LEDs?")
+    check("LED register", led == 1 and link.read(LED) == 0, "did a light run across the LEDs?")
 
     # Half a command, then silence: the bridge must drop it and stay in step.
     link.ser.write(_write_cmd(SCRATCH, 0xDEADBEEF)[:5])

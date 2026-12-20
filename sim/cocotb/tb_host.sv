@@ -12,8 +12,7 @@ module tb_host #(
     output logic       txd,
     input  logic [6:0] buttons,
     input  logic       frame_tick,
-    output logic [7:0] led_value,
-    output logic       led_override
+    output logic [7:0] led_value
 );
     logic        bus_valid, bus_write, bus_ready;
     logic [15:0] bus_addr;
