@@ -43,6 +43,13 @@
 //   clock 4       plus `base`
 //   clock 5       the whole levels of that, but at least 0 and at most `last`
 //
+// For a pixel that is a mix of two levels, its own and the next, the
+// rasteriser sends it through here twice, the second time with `up`: that
+// gives the level after its own. Both times `frac` is how far the pixel is
+// from its own level towards the next, the sixteenths that the whole levels
+// leave over; 0 where there is no next level (at the last one, and below
+// level 0), and then `up` changes nothing.
+//
 // How good: exact when Q is a power of two (r is then 65536, everything
 // else is shifts), which is so for every triangle without perspective, as
 // the rasteriser then sets Q to 2**28. Otherwise up to a sixteenth of a
@@ -56,10 +63,12 @@ module rast_persp (
     input  logic [31:0] q,        // not signed; 0 is taken as 1
     input  logic [15:0] base,     // signed, sixteenths of a level: the level where Q is 2**31
     input  logic [3:0]  last,     // the last level there is; 0: there are no smaller copies
+    input  logic        up,       // the level after the pixel's own, if there is one
 
     output logic [11:0] u,        // 20 clocks later: sixteenths of a texel of the level
     output logic [11:0] v,
-    output logic [3:0]  level     // with them: 0 .. last
+    output logic [3:0]  level,    // with them: 0 .. last
+    output logic [3:0]  frac      // sixteenths of the way from the pixel's own level to the next
 );
     localparam int unsigned DIV = 16;   // clocks the reciprocal takes
 
@@ -97,11 +106,13 @@ module rast_persp (
     logic [15:0]        base_w [1:3];
     /* verilator lint_on UNUSEDSIGNAL */
     logic [3:0]         last_w [1:4];
+    logic               up_w [1:4];
     /* verilator lint_off UNUSEDSIGNAL */
     logic signed [10:0] far_3;    // -31 .. 992
     logic signed [16:0] lod_4;
     /* verilator lint_on UNUSEDSIGNAL */
     logic [3:0]         lw [5:19];
+    logic [3:0]         fw [5:19];
 
     // S and T wait for the reciprocal: [k] is k clocks after clock 2.
     logic signed [17:0] sw [0:DIV];
@@ -140,13 +151,27 @@ module rast_persp (
         far_3 <= $signed({1'b0, n_2, 5'd0}) - $signed({6'd0, mantissa_2[14:10]});
         base_w[1] <= base;
         last_w[1] <= last;
+        up_w[1]   <= up;
         for (int k = 2; k <= 3; k++) base_w[k] <= base_w[k-1];
-        for (int k = 2; k <= 4; k++) last_w[k] <= last_w[k-1];
+        for (int k = 2; k <= 4; k++) begin
+            last_w[k] <= last_w[k-1];
+            up_w[k]   <= up_w[k-1];
+        end
         lod_4 <= $signed({base_w[3][15], base_w[3]}) + 17'(far_3);
-        if (lod_4[16])                         lw[5] <= 4'd0;        // below 0
-        else if (lod_4[15:4] > 12'(last_w[4])) lw[5] <= last_w[4];
-        else                                   lw[5] <= lod_4[7:4];
-        for (int k = 6; k <= 19; k++) lw[k] <= lw[k-1];
+        if (lod_4[16]) begin                                 // below 0
+            lw[5] <= 4'd0;
+            fw[5] <= 4'd0;
+        end else if (lod_4[15:4] >= 12'(last_w[4])) begin    // the last level, or beyond it
+            lw[5] <= last_w[4];
+            fw[5] <= 4'd0;
+        end else begin
+            lw[5] <= lod_4[7:4] + 4'(up_w[4]);
+            fw[5] <= lod_4[3:0];
+        end
+        for (int k = 6; k <= 19; k++) begin
+            lw[k] <= lw[k-1];
+            fw[k] <= fw[k-1];
+        end
 
         u_19 <= su[27:16];
         v_19 <= tv[27:16];
@@ -154,5 +179,6 @@ module rast_persp (
         u     <= u_19 >> lw[19];
         v     <= v_19 >> lw[19];
         level <= lw[19];
+        frac  <= fw[19];
     end
 endmodule

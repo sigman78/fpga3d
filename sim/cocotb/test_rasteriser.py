@@ -272,7 +272,7 @@ async def registers(dut):
         assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after reset"
 
     rng = random.Random(5)
-    values = ([0, 0xFFFFFFFF, 0x04000400, 0x04010401, 0x03FF03FF, 2, 1, 4, 8, 16, 32, 64, 128, 256, 512, 1024]
+    values = ([0, 0xFFFFFFFF, 0x04000400, 0x04010401, 0x03FF03FF, 2, 1, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048]
               + [rng.getrandbits(32) for _ in range(6)])
     for value in values:
         for addr in (rm.DST_BASE, rm.DST_SIZE, rm.MODE, rm.COLOR, rm.TEX_BASE, rm.TEX_SIZE, rm.FOG_COLOR, rm.FOG_TABLE):
@@ -379,9 +379,9 @@ async def any_parameters(dut, stall):
     and with perspective any S, T and Q: a Q of 0, one that changes sign
     across the triangle, quotients that do not fit; with MIP levels any
     number for the level, with textures that have their smaller copies and
-    ones that do not; on surfaces that are not square in a texture's order;
-    in fog of any colour and any amounts. The hardware does what the model
-    does."""
+    ones that do not, from one level or a mix of two; on surfaces that are
+    not square in a texture's order; in fog of any colour and any amounts.
+    The hardware does what the model does."""
     def draw(r, rng):
         r.clear_depth()
         r.texture(TEX_A, 16)
@@ -405,8 +405,9 @@ async def any_parameters(dut, stall):
                 r.link.write(raster.RAST_FOG_TABLE, rng.getrandbits(32))
             shade, texture, persp, mip = (rng.random() < 0.5 for _ in range(4))
             r._set_mode((raster.MODE_SHADE, raster.MODE_TEXTURE, raster.MODE_FILTER, raster.MODE_PERSP, raster.MODE_MIP,
-                         raster.MODE_MORTON, raster.MODE_FOG),
-                        (shade, texture, rng.random() < 0.5, persp, mip, rng.random() < 0.25, rng.random() < 0.5))
+                         raster.MODE_MORTON, raster.MODE_FOG, raster.MODE_TRILINEAR),
+                        (shade, texture, rng.random() < 0.5, persp, mip, rng.random() < 0.25, rng.random() < 0.5,
+                         rng.random() < 0.5))
             r._set(raster.RAST_COLOR, word())
 
             def edge():
@@ -581,6 +582,59 @@ async def texture_levels(dut):
     blocks = set(range(TEX_B // BLOCK, TEX_B // BLOCK - (-rm.pyramid_words(TEX_BITS) // BLOCK)))
     assert set(bench.fetched) <= blocks and len(set(bench.fetched)) > len(blocks) // 2
     assert TEX_BITS > 6 or set(bench.fetched) == blocks
+
+
+@cocotb.test()
+@cocotb.parametrize(stall=[0.0, 0.4])
+async def two_levels(dut, stall):
+    """Pixels that are a mix of two copies of the texture: triangles in
+    perspective that run through the levels, and ones without that name a
+    level and a fraction; filtered and not; with the mixing switched on and
+    off between them, with textures that have no copies, with the copies
+    not in use, and with triangles without texture in between; behind and
+    in front of each other. Three textures, of which two share places in
+    the cache: a pixel's second visit can throw out what the next pixel's
+    first needs. Every write, every fetch and all the counters are the
+    model's: a pixel counts once."""
+    def draw(r, rng):
+        r.clear_depth()
+        textures = textures_for(r)
+        r.texture(TEX_A, 16, filter=True, levels=True)
+        for n in range(44):
+            if n % 4 == 0:
+                r.trilinear(rng.random() < 0.8)
+            if rng.random() < 0.3:
+                at = rng.choice(textures)
+                r.texture(at, rng.choice(TEXTURE_SIZES[at]), filter=rng.random() < 0.6, levels=rng.random() < 0.85)
+            if rng.random() < 0.2:
+                r.depth(test=rng.random() < 0.6, write=rng.random() < 0.6)
+            if rng.random() < 0.05:
+                r.textures_changed()
+            r.mip(rng.random() < 0.9, bias=rng.choice([0, 0, -1, 0.5]))
+            # What the library never sends: the mode says "with its copies"
+            # for a texture that was set without them. One copy, then.
+            levels = r._tex_levels
+            r._tex_levels = levels or rng.random() < 0.6
+            tri = random_triangle(rng, r.width, r.height)
+            spread = rng.choice([30, 200, 900])
+            uvs = [(rng.uniform(-spread, spread), rng.uniform(-spread, spread)) for _ in range(3)]
+            kind = rng.random()
+            if kind < 0.1:
+                r.triangle(*tri, color=rng.getrandbits(16))
+            elif kind < 0.55:      # near to far, through the levels
+                far = rng.choice([2, 8, 60])
+                r.triangle(*tri, uvs=uvs, ws=[rng.uniform(1, far) for _ in range(3)],
+                           **({"colors": random_colours(rng)} if rng.random() < 0.4 else {}))
+            else:                  # a level by name, with a fraction: also below 0 and beyond the last
+                r.mip(level=rng.choice([0, 0.5, 1.25, 2.9375, 3, 6.5, -0.25, rng.randrange(0, 90) / 16]))
+                r.triangle(*tri, uvs=uvs)
+            r._tex_levels = levels
+
+    bench = Bench(dut, stall=stall, seed=14)
+    await bench.start()
+    for seed, (base, width, height) in enumerate(SURFACES):
+        writes = await compare(bench, draw, base, width, height, seed=70 + seed, textures=some_textures(random.Random(seed)))
+        assert writes > 1500 and len(bench.fetched) > 20
 
 
 @cocotb.test()
@@ -942,6 +996,45 @@ async def speed(dut):
     # And drawn from the texture's smaller copies, which are in two blocks more.
     assert await fetching(lambda r, rng: textured(r, rng, uv=10, levels=True, persp=True), "with MIP levels") in (2, 3, 4, 5, 6)
 
+    # A mix of two levels: a clock more for each pixel, which goes through
+    # twice. And only where there are two levels to mix: not for a texture
+    # that was set without its copies, not when the copies are not in use,
+    # not without a texture. (All drawn twice, at level 0 and a half: the
+    # same texels of the texture itself each time, and with the mix one
+    # block more, of the first copy.)
+    def at_a_level(trilinear, levels=True, says_levels=True, mip=True, texture=True):
+        def draw(r, rng):
+            for _ in range(2):
+                r.clear_depth()
+                r.texture(TEX_A, 16, filter=True, levels=levels)
+                r.trilinear(trilinear)
+                r.mip(mip, level=0.5)
+                r._tex_levels = says_levels          # what the library believes: so it sends the mode
+                colors = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
+                for corners in ([(0, 0, 500), (64, 0, 500), (0, 46, 500)], [(64, 0, 500), (64, 46, 500), (0, 46, 500)]):
+                    if texture:
+                        r.triangle(*corners, uvs=[(x, y) for x, y, _z in corners], colors=colors)
+                    else:   # no texture, and the mode's bit for the copies set all the same
+                        words = raster.triangle_words(*[(16 * x, 16 * y, z) for x, y, z in corners], colors, None, r.height)
+                        r._set_mode((raster.MODE_SHADE, raster.MODE_TEXTURE, raster.MODE_PERSP, raster.MODE_MIP),
+                                    (True, False, False, True))
+                        r.send(words)
+                r._tex_levels = levels
+        return draw
+
+    async def clocks_for(**how):
+        assert await compare(bench, at_a_level(**how), 0, 64, 48, textures=some_textures(random.Random(1))) == 2 * pixels
+        return bench.busy_clocks
+
+    one = await clocks_for(trilinear=False)
+    two = await clocks_for(trilinear=True)
+    dut._log.info(f"a mix of two levels: {two - one} clocks more for {2 * pixels} pixels")
+    assert one + 2 * pixels <= two <= one + 2 * pixels + BLOCK + 40
+    assert await clocks_for(trilinear=True, levels=False) == one
+    assert await clocks_for(trilinear=True, mip=False) == one
+    plain = await clocks_for(trilinear=False, texture=False)
+    assert await clocks_for(trilinear=True, texture=False) == plain < one
+
 
 def run(tex_bits, cache_sets, only=None):
     build_dir = ROOT / "build" / "cocotb" / f"rasteriser_tex{tex_bits}_cache{cache_sets}"
@@ -987,4 +1080,4 @@ def test_rasteriser():
 
 
 def test_rasteriser_smallest_cache():
-    run(5, 2, only="textured_triangles|texture_sizes|texture_levels|any_parameters|what_is_kept|forgetting|drawn_textures|fog")
+    run(5, 2, only="textured_triangles|texture_sizes|texture_levels|any_parameters|what_is_kept|forgetting|drawn_textures|fog|two_levels")

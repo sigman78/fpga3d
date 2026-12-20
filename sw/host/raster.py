@@ -129,6 +129,18 @@ triangle to begin with, so one number per triangle comes from here
 log2 of how many texels a step of one pixel crosses there, in the direction
 (across or down the screen) where that is more.
 
+Between two copies ("trilinear")
+--------------------------------
+Where a floor goes from one copy of its texture to the next smaller one,
+there is a line at which it gets blurrier. With
+
+    r.trilinear()
+
+each pixel is a mix of the two copies nearest to its size, and the line is
+gone. The FPGA then takes two clocks for a pixel and not one, and looks up
+twice as many texels. It is for textures that have their smaller copies and
+are drawn with them; for the rest it changes nothing.
+
 Fog
 ---
 With fog, what is far away fades into one colour: each pixel's colour is
@@ -183,6 +195,7 @@ CTRL_FLUSH_TEX = 2
 CTRL_ZERO = 4
 MODE_MORTON = 256    # the surface is in Morton order, as textures are: see Raster.target
 MODE_FOG = 512
+MODE_TRILINEAR = 1024
 CACHE_BLOCKS = 1024  # blocks of TEX_BLOCK words that the FPGA keeps
 TEX_BLOCK = 64       # the FPGA fetches a texture 64 words at a time; a texture's address is a multiple
 MODE_DEPTH_TEST = 1
@@ -611,6 +624,7 @@ class Raster:
         self.depth(test=False, write=False)
         self.dither(False)
         self.fog(False)
+        self.trilinear(False)
         self.texture(base, size, filter=True, levels=True)
         at = base
         for level in range(1, size.bit_length()):
@@ -661,9 +675,18 @@ class Raster:
         `bias` moves the choice: 1 is a level smaller (smoother), -0.5 half
         a level larger (sharper, sparkles sooner). `level` instead names the
         copy, 0 for the texture itself, whatever the size on the screen;
-        that is for triangles without perspective."""
+        that is for triangles without perspective. (With trilinear() it may
+        have a fraction, to a sixteenth: 2.5 is half copy 2, half copy 3.)"""
         self._mip = bias if on else None
         self._level = level if on else None
+
+    def trilinear(self, on=True):
+        """Whether a pixel is a mix of two copies of the texture, the two
+        nearest to its size on the screen, and not taken from one: no line
+        where one copy gives way to the next. For a texture that has its
+        smaller copies and is drawn with them (see mip()); a pixel then
+        takes the FPGA two clocks, and twice the texels."""
+        self._set_mode((MODE_TRILINEAR,), (on,))
 
     def filter(self, on=True):
         """Whether a pixel takes a mix of the four texels around it (smooth)
@@ -724,12 +747,18 @@ class Raster:
         if uvs is None:
             ws = None
         mip = self._mip if uvs is not None and self._tex_levels else None
+        if mip is not None and self._mode & MODE_TRILINEAR:
+            # The level is worked out for a pixel that takes the nearest copy:
+            # half a level is added, and the FPGA rounds down. A mix of the
+            # two copies around the right level wants the level as it is.
+            mip -= 0.5
         words = triangle_words(*corners, colors, uvs, self.height, ws, self._tex_size, mip)
         if words is None:
             return
         if mip is not None and self._level is not None and ws is None:
-            # Without perspective the FPGA's level is (this word + 96) // 16.
-            words[-1] = (16 * self._level - 96) & M16
+            # Without perspective the FPGA's level is (this word + 96) / 16:
+            # the whole part, and the sixteenths for the mix of two copies.
+            words[-1] = (round(16 * self._level) - 96) & M16
         if colors is None:
             self._set(RAST_COLOR, color & M16)
         self._set_mode((MODE_SHADE, MODE_TEXTURE, MODE_PERSP, MODE_MIP),
@@ -975,7 +1004,7 @@ def draw_live(r, texture, tick):
 
 
 def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, perspective=True, floor=True, mip=True,
-         floor_bias=-1.0, slow=None, live=False, fog=True):
+         floor_bias=-1.0, slow=None, live=False, fog=True, trilinear=True):
     """Solids turning through each other over a tiled floor that slides
     past below. The PC turns
     the corners, works out the light at each and sends triangles; the FPGA
@@ -1014,7 +1043,12 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     FPGA told each time that a texture has changed.
 
     With `fog` everything fades into the sky's colour from 7.5 units away
-    to 20, where the floor ends: its far edge is then no edge."""
+    to 20, where the floor ends: its far edge is then no edge.
+
+    With `trilinear` every pixel is a mix of the two copies of its texture
+    that are nearest to its size. Without, the floor has lines across it
+    where one copy gives way to the next and it gets blurrier at once; they
+    move with the floor's bias, and are easiest to see with --floor-bias 0."""
     from gfx import FRAMES, Gfx, rgb
 
     W, H = 320, 240
@@ -1024,6 +1058,7 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     r.filter(filtered)
     sky = rgb(16, 24, 56)
     r.fog(fog, sky, lambda depth: (distance_at(depth) - 7.5) / (20 - 7.5))
+    r.trilinear(trilinear and mip)
     TEX = 64
     shapes = [
         # shape, colour of its light, size, where, turns per frame about x, y, z, round, texture
@@ -1204,10 +1239,11 @@ def check(link, rounds, seed=1, screen=False, slow=None):
         r.texture(texture_at, 64)
         for _ in range(120):
             kind = rng.random()
-            if kind < 0.04:
+            if kind < 0.06:
                 r.texture(texture_at, rng.choice([1, 2, 4, 8, 16, 32, 64]), filter=rng.random() < 0.5,
                           levels=rng.random() < 0.7)
                 r.mip(rng.random() < 0.9, bias=rng.choice([0, 0, 0, -1, 1.5]))
+                r.trilinear(rng.random() < 0.5)
             elif kind < 0.08:
                 r.depth(test=rng.random() < 0.7, write=rng.random() < 0.7)
             elif kind < 0.16:   # a rectangle between the triangles: the two units take turns
@@ -1319,6 +1355,8 @@ def main():
                    help="added to the floor's MIP level: 0 is the rule, smoother; default -1, sharper")
     p.add_argument("--no-floor", action="store_true", help="the solids only")
     p.add_argument("--no-fog", action="store_true", help="no fog: the floor ends at a hard edge")
+    p.add_argument("--no-trilinear", action="store_true",
+                   help="each pixel from one copy of its texture: lines across the floor where the copy changes")
     p.add_argument("--live", action="store_true",
                    help="the first solid shows a picture that the FPGA draws anew for every frame, into a texture")
     p = sub.add_parser("check", help="random triangles off screen, compared with the reference model")
@@ -1333,7 +1371,7 @@ def main():
         if args.command == "demo":
             return demo(link, args.frames, args.solids, not args.flat, not args.plain, not args.blocky,
                         not args.affine, not args.no_floor, not args.no_mip, args.floor_bias, args.slow, args.live,
-                        not args.no_fog)
+                        not args.no_fog, not args.no_trilinear)
         return check(link, args.rounds, args.seed, args.screen, args.slow)
 
 

@@ -199,6 +199,21 @@ without its levels, the level is 0 whatever the mode.
 u and v then count in texels of that level: both are shifted right by the
 level before anything else is done with them.
 
+Between two copies ("trilinear")
+--------------------------------
+Where the level goes from one copy to the next, the picture gets blurrier
+at a line. With mode bit 10 (and MIP levels on, and a texture that has
+them) a pixel takes its texture colour from two copies, its own level and
+the next smaller one, each as described above (filtered or not), and mixes
+them by how far it is from the one to the other: lod's lowest 4 bits.
+
+    frac = lod % 16                                    0 if lod < 0, or at the last level
+    part = own + (((next - own) * frac) >> 4)          red, green, blue
+
+At the last level, and below level 0, both are the same copy and the mix is
+that copy's colour. The texels of the own level are asked for first, then
+those of the next (`mip_levels` below).
+
 The parameter list
 ------------------
     0        [0] direction
@@ -256,7 +271,8 @@ MODE_PERSP = 64
 MODE_MIP = 128
 MODE_MORTON = 256        # the surface is in Morton order, like a texture
 MODE_FOG = 512
-MODE_MASK = 0x3FF
+MODE_TRILINEAR = 1024    # with MIP levels: a mix of two copies of the texture
+MODE_MASK = 0x7FF
 TEX_BITS = 8             # the largest texture is 256 x 256
 
 # The parameter words of a triangle, in the order they are written.
@@ -353,6 +369,19 @@ def mip_lod(q, base):
 def mip_level(q, base, last):
     """The MIP level for a pixel: 0 .. last."""
     return min(max(mip_lod(q, base) >> 4, 0), last)
+
+
+def mip_levels(q, base, last):
+    """For mixing two levels: a pixel's own level, the next one, and how far
+    it is from the first towards the second, in sixteenths. Where there is
+    no next one (at the last level, and below level 0) both are the same
+    and the distance is 0."""
+    lod = mip_lod(q, base)
+    if lod < 0:
+        return 0, 0, 0
+    if lod >> 4 >= last:
+        return last, last, 0
+    return lod >> 4, (lod >> 4) + 1, lod & 15
 
 
 def morton(u, v):
@@ -528,7 +557,11 @@ class RasterModel:
             self.depth[at] = depth
         parts = [(v >> 16) & 0xFF for v in here[1:4]] if shade else expand565(self.color)
         if texture:
-            texel = self.texel(*self.texture_point(here))
+            points, frac = self.texture_points(here)
+            texel = self.texel(*points[0])
+            if len(points) == 2:
+                other = self.texel(*points[1])
+                texel = [own + (((smaller - own) * frac) >> 4) for own, smaller in zip(texel, other)]
             parts = [(t * (c + 1)) >> 8 for t, c in zip(texel, parts)]
         if self.mode & MODE_FOG:
             weight = fog_weight(self.fog_table, depth)
@@ -542,6 +575,22 @@ class RasterModel:
         q = here[-1] if self.mode & MODE_PERSP else Q_ONE
         last = self.tex_n if self.mode & MODE_MIP and self.tex_levels else 0
         return (*perspective(here[-3], here[-2], q), mip_level(q, self.params[P_LOD], last))
+
+    def two_levels(self):
+        """Whether pixels are a mix of two copies of the texture."""
+        return bool(self.mode & MODE_TRILINEAR and self.mode & MODE_MIP and self.tex_levels)
+
+    def texture_points(self, here):
+        """The places in the texture that a pixel's colour is taken from,
+        each as texel() takes it, in the order in which they are asked for:
+        one, or with two levels the pixel's own and the next. And how far
+        the pixel is from the first towards the second, in sixteenths."""
+        if not self.two_levels():
+            return [self.texture_point(here)], 0
+        q = here[-1] if self.mode & MODE_PERSP else Q_ONE
+        own, smaller, frac = mip_levels(q, self.params[P_LOD], self.tex_n)
+        u, v = perspective(here[-3], here[-2], q)
+        return [(u, v, own), (u, v, smaller)], frac
 
     def texels_around(self, u, v, level=0):
         """The memory addresses of the texels that make the texture's colour
@@ -636,8 +685,9 @@ class CachedRasterModel(RasterModel):
 
     def _pixel(self, x, row, here, shade, texture):
         if texture:
-            where, _fu, _fv = self.texels_around(*self.texture_point(here))
-            self.looked_up([addr // TEX_BLOCK for addr in sorted(set(where), key=lambda addr: addr & 3)])
+            for point in self.texture_points(here)[0]:
+                where, _fu, _fv = self.texels_around(*point)
+                self.looked_up([addr // TEX_BLOCK for addr in sorted(set(where), key=lambda addr: addr & 3)])
         super()._pixel(x, row, here, shade, texture)
 
     def looked_up(self, blocks):

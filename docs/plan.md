@@ -300,6 +300,13 @@ Phase 6:
    where the amounts can be a function of the depth; the demo's floor fades into the sky
    (`--no-fog` for the hard edge). The table is spread by depth, so with depths from
    1/distance most of it covers what is near: the demo's fog has five entries.
+9. Done: trilinear filtering, as an option (`docs/hist/2026-12-19-trilinear.md`; asked for by
+   the user while the alpha blend was being built). Mode bit 10, with MIP levels: a pixel is a
+   mix of two copies of the texture, its own level and the next, by the sixteenths of a level
+   that the choice of level leaves over. Such a pixel goes through the pipeline twice (the
+   cache gives four texels a clock), and a new stage keeps the first visit's colour and mixes
+   the second with it: 40 stages, two clocks a pixel. `Raster.trilinear()`; on in the demo
+   (`--no-trilinear` shows the lines across the floor).
 
 Next (see "Changes from the original outline", 8):
 
@@ -312,24 +319,15 @@ Next (see "Changes from the original outline", 8):
    textures ahead of it. The paths that fail are the old ones of item 7, not the new unit's:
    **bring it back after the simplification round has dealt with those.** Alpha is one value
    per triangle; not built: alpha per corner, alpha in textures, an alpha test.
-2. **Next.** Asked for by the user on 2026-12-19, while the alpha blend was being built:
-   **trilinear filtering, as an option.** As it is, a pixel is drawn from one copy of the texture, the one
-   that fits, filtered between four texels; where the choice changes from one copy to the
-   next, there is a line across a floor at which it gets blurrier. Trilinear mixes the two
-   nearest copies by the fraction of the level, which the engine works out and throws away.
-   Two ways: eight texels a pixel (the cache answers four a clock, so such a pixel goes through
-   it twice, at half the pixel rate, plus one mixing stage), or one copy per pixel chosen by
-   the fraction plus the dithering pattern (nearly free, but a pattern and not a mix). To be
-   decided at the start of that step; Claude's recommendation is the first.
-3. Asked for by the user on 2026-12-19, with the trilinear filtering and ahead of anything
-   more for alpha: **textures that are not square.** `TEX_SIZE` has one size, a power of two,
+2. **Next.** Asked for by the user on 2026-12-19, with the trilinear filtering and ahead of
+   anything more for alpha: **textures that are not square.** `TEX_SIZE` has one size, a power of two,
    for both directions. Wanted: a width and a height, each a power of two. What it touches:
    the wrapping (a mask per direction), the texels' order in the memory (Morton order
    interleaves u and v bit by bit, which only works while both have bits left: the longer
    side's upper bits go on top), the smaller copies (the shorter side stops at 1 while the
    longer goes on), the choice of level, and `texture_words`, `Textures` and `make_levels` in
    the library.
-4. Asked about by the user on 2026-12-19, not yet asked for: **the model as a stand-in for the
+3. Asked about by the user on 2026-12-19, not yet asked for: **the model as a stand-in for the
    board**, for trying out demos and for debugging without it. The model already draws what
    the FPGA draws, and the library already runs on it in the tests; missing are a `--sim`
    switch (a link with the board's registers and memory), a window or picture files to look
@@ -352,6 +350,34 @@ below the dithering pattern's number at its place, so that a share of the pixels
 is behind. No reads, a comparison in the pipeline; it looks like a mesh and not like glass,
 and two such things over each other need different patterns. A cheap stand-in while the
 blending is parked, and a companion to it afterwards.
+
+Not built, asked about by the user on 2026-12-19 (*"can it be rectified say with secondary
+sampler unit or its a bandwidth/bus limitation?"*): **a second sampler, for trilinear at one
+clock a pixel.** The two clocks are not the memory's doing (texels come from the cache) but
+the cache's: four memories, each read once a clock. Each has a second port that is used only
+to fill it after a miss, when nothing is looked up anyway. A second sampler would read through
+that port, with a second tag lookup, address sum and four-texel mix beside the first
+(estimated, not built: 600 to 900 flip-flops and LUTs), and a miss of either would give both
+again. Worth it when the fill rate is what limits a frame; today the rasteriser is busy a
+tenth of the time, and timing margin is scarcer than clocks.
+
+Not built, to be noted at the user's word of 2026-12-19 (*"Add note about 2-way cache and
+second sampler"*): **a 2-way texture cache**, two places for each block and not one. What is
+known: measured on the model before the 1024-block cache was built
+(`sim/models/cache_study.py`, `docs/hist/2026-12-19-texture-placement-and-drawn-textures.md`),
+two places at the same total size bought almost nothing (1006 fetches a frame against 1097,
+529 against 583, and 562 against 545 at 1024 blocks): size and placement decided, and the
+library's `Textures` places textures so that up to 1024 blocks never share a place. What has
+changed since: with trilinear a pixel needs blocks of two copies of its texture at once. Placed
+back to back they do not share a place either, until a texture with its copies is more than
+1024 blocks (a 256 x 256 one is 1366) or textures are placed by hand. Then the two visits can
+throw each other's block out, pixel after pixel; and with a second sampler, whose two lookups
+must both be answered in the same clock, that would not be slow but stuck. So: **a second
+sampler wants two places per block, or a rule that such a pixel falls back to two visits.**
+The cost: two tags to compare per lookup and a choice between two words after the memories,
+on the path that is already one of the three slow ones (the cache's miss); a bit per place
+for which of the two goes next; the same block RAMs, split in two halves. First step when it
+comes up: the cache study again, with trilinear on (the model has both, `ways=2`).
 
 To try (the user's note of 2026-12-19, with the texture cache): **walking a triangle block by
 block instead of row by row**, so that pixels that follow each other are near each other in

@@ -30,6 +30,9 @@
 //                        [9] fog: the colour is moved towards RAST_FOG_COLOR,
 //                            as far as the fog table says for the pixel's
 //                            depth (rtl/rast/rast_fog.sv)
+//                        [10] with MIP levels: each pixel is a mix of two
+//                            levels, its own and the next ("trilinear");
+//                            such pixels take two clocks each
 //   +0x10 RAST_PARAM     write  [15:0] the next parameter word of a triangle;
 //                               the last one starts the drawing
 //                        read   [5:0] how many words of the list are there
@@ -141,6 +144,7 @@ module rast_regs #(
     output logic                   mip,
     output logic                   morton,     // the surface is in Morton order
     output logic                   fog,
+    output logic                   trilin,     // with MIP levels: a mix of two levels
     output logic [15:0]            fog_color,
     output logic                   fog_we,     // one clock: write an entry of the fog table
     output logic [5:0]             fog_at,
@@ -243,6 +247,7 @@ module rast_regs #(
             mip         <= 1'b0;
             morton      <= 1'b0;
             fog         <= 1'b0;
+            trilin      <= 1'b0;
             fog_color   <= '0;
             color       <= '0;
             tex_base    <= '0;
@@ -261,7 +266,8 @@ module rast_regs #(
                     dst_w <= size(bus_wdata[10:0]);
                     dst_h <= size(bus_wdata[26:16]);
                 end
-                A_MODE:  {fog, morton, mip, persp, filter, texture, dither, shade, depth_write, depth_test} <= bus_wdata[9:0];
+                A_MODE:  {trilin, fog, morton, mip, persp, filter, texture, dither, shade, depth_write, depth_test}
+                             <= bus_wdata[10:0];
                 A_FOG_COLOR: fog_color <= bus_wdata[15:0];
                 A_FOG_TABLE: begin
                     fog_we    <= 1'b1;
@@ -299,7 +305,8 @@ module rast_regs #(
             A_CTRL:     bus_rdata = {31'd0, busy};
             A_DST_BASE: bus_rdata = 32'(dst_base);
             A_DST_SIZE: bus_rdata = {5'd0, dst_h, 5'd0, dst_w};
-            A_MODE:     bus_rdata = {22'd0, fog, morton, mip, persp, filter, texture, dither, shade, depth_write, depth_test};
+            A_MODE:     bus_rdata = {21'd0, trilin, fog, morton, mip, persp, filter, texture, dither, shade, depth_write,
+                                     depth_test};
             A_FOG_COLOR: bus_rdata = {16'd0, fog_color};
             A_PARAM:    bus_rdata = {26'd0, count};
             A_COLOR:    bus_rdata = {16'd0, color};

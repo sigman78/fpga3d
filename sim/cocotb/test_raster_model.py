@@ -1694,3 +1694,122 @@ def test_fog():
     r.make_levels(drawn_texture)
     assert model.mode & rm.MODE_FOG and set(mem[drawn_texture.base + n] for n in range(21)) == {raster_color(8, 8, 8)}
     assert abs(raster.distance_at(raster.project((0, 0, 7.5))[2]) - 7.5) < 1e-9
+
+
+def test_trilinear():
+    """With two levels a pixel's texture colour is a mix of two copies of
+    the texture, its own level and the next, by the sixteenths that it is
+    past its own; at the last level and below level 0 it is that one copy.
+    Compared with exact fractions, rounded down. The copies here are each
+    one colour, so a pixel shows what it was mixed from."""
+    rng = random.Random(95)
+    mem, model, link, r = setup(64, 48)
+    r.depth(test=False, write=False)
+    colours = [raster_color(255, 0, 0), raster_color(0, 255, 0), raster_color(0, 0, 255),
+               raster_color(255, 255, 255), raster_color(0, 0, 0)]
+    put_levels(mem, [[[colours[level]] * (16 >> level)] * (16 >> level) for level in range(5)])
+    r.texture(TEX_AT, 16, levels=True)
+
+    def drawn(level, **more):
+        r.mip(level=level)
+        r.triangle((0, 0, 0), (4, 0, 0), (0, 4, 0), uvs=[(0, 0), (4, 0), (0, 4)], **more)
+        return mem[0]
+
+    def mix(own, smaller, sixteenths):
+        return rm.to565(*[a + math.floor(Fraction((b - a) * sixteenths, 16))
+                          for a, b in zip(rm.expand565(own), rm.expand565(smaller))], 0, 0, False)
+
+    # Off: one copy, the level's whole part; what is left over changes nothing.
+    assert not model.mode & rm.MODE_TRILINEAR and not model.two_levels()
+    assert [drawn(level) for level in (0, 0.5, 1, 1.9375, 4, 9)] == [colours[n] for n in (0, 0, 1, 1, 4, 4)]
+    # On: so many sixteenths of the way from the one copy to the next.
+    r.trilinear()
+    assert model.mode & rm.MODE_TRILINEAR and model.two_levels()
+    for level in range(4):
+        for sixteenths in range(16):
+            assert drawn(level + sixteenths / 16) == mix(colours[level], colours[level + 1], sixteenths), (level, sixteenths)
+    assert drawn(2) == colours[2]                                       # at a level: that copy alone
+    assert rm.expand565(drawn(0.5)) == (123, 125, 0)                    # half red, half green: 255 - 127.5, down; 127.5, down
+    assert drawn(1.9375) == mix(colours[1], colours[2], 15) != colours[2]
+    # No next copy after the last, none before the first.
+    assert [drawn(level) for level in (4, 4.5, 9, -0.0625, -3)] == [colours[n] for n in (4, 4, 4, 0, 0)]
+    # Each copy is filtered as it is alone, then the two are mixed; and the
+    # pixel's own colour multiplies the mix.
+    r.filter()
+    assert drawn(1.25) == mix(colours[1], colours[2], 4)
+    r.filter(False)
+    lit = [(part * (200 + 1)) >> 8 for part in rm.expand565(mix(colours[2], colours[3], 8))]
+    assert rm.expand565(drawn(2.5, colors=[(200, 200, 200)] * 3)) == rm.expand565(rm.to565(*lit, 0, 0, False))
+
+    # What is read: a texel of the pixel's own level, then one of the next;
+    # one where there is no next; and one when it is off.
+    def read_for_one_pixel(level):
+        r.mip(level=level)
+        mem.reads.clear()
+        r.triangle((0, 0, 0), (1, 0, 0), (0, 2, 0), uvs=[(0, 0), (1, 0), (0, 2)])
+        return mem.reads
+
+    starts = [TEX_AT + sum((16 >> n) ** 2 for n in range(level)) for level in range(5)]
+    assert read_for_one_pixel(1.5) == [starts[1], starts[2]]
+    assert read_for_one_pixel(3) == [starts[3], starts[4]]             # (of which the second counts for nothing)
+    assert read_for_one_pixel(4.5) == [starts[4], starts[4]]
+    assert read_for_one_pixel(-1) == [starts[0], starts[0]]
+    r.trilinear(False)
+    assert read_for_one_pixel(1.5) == [starts[1]]
+    # It needs the copies, and their use: without either, one copy as before.
+    r.trilinear()
+    r.mip(False)
+    r.triangle((0, 0, 0), (4, 0, 0), (0, 4, 0), uvs=[(0, 0), (40, 0), (0, 40)])
+    assert mem[0] == colours[0] and not model.two_levels() and model.mode & rm.MODE_TRILINEAR
+    r.mip()
+    r.texture(TEX_AT, 16, levels=False)
+    mem.reads.clear()
+    r.triangle((0, 0, 0), (1, 0, 0), (0, 2, 0), uvs=[(0, 0), (1, 0), (0, 2)])
+    assert mem.reads == [starts[0]] and not model.two_levels()
+    r.texture(TEX_AT, 16, levels=True)
+
+    # The level that the library works out for a triangle. A pixel that
+    # takes one copy takes the nearest: where a pixel covers 2 texels, copy
+    # 1, and where 3.2 (level 1.68), copy 2. A mix wants the level itself:
+    # copy 1 alone at 2 texels, and two thirds of copy 2 at 3.2.
+    def levels_at(texels_per_pixel):
+        r.mip()
+        r.triangle((0, 0, 0), (8, 0, 0), (0, 8, 0), uvs=[(0, 0), (8 * texels_per_pixel, 0), (0, 8 * texels_per_pixel)])
+        own, _next, sixteenths = rm.mip_levels(rm.Q_ONE, model.params[rm.P_LOD], 4)
+        return own + sixteenths / 16
+
+    assert abs(levels_at(2) - 1) <= 1 / 8 and abs(levels_at(3.2) - 1.68) <= 1 / 8 and abs(levels_at(8) - 3) <= 1 / 8
+    r.trilinear(False)
+    assert [int(levels_at(texels)) for texels in (2, 3.2, 8)] == [1, 2, 3]
+
+    # In perspective, across a floor: the mix changes by small steps where
+    # one copy alone jumps. Along a row of the far half, no two neighbours
+    # differ by more than a few 8-bit steps; with one copy they jump from
+    # one copy's colour to the next's.
+    def floor_row(trilinear):
+        r.trilinear(trilinear)
+        r.mip()
+        r.triangle((0, 0, 0), (64, 0, 0), (0, 48, 0), uvs=[(0, 0), (300, 0), (0, 48)], ws=[1, 12, 1])
+        return [rm.expand565(mem[x]) for x in range(2, 60)]
+
+    def largest_step(row):
+        return max(max(abs(a - b) for a, b in zip(here, there)) for here, there in zip(row, row[1:]))
+
+    assert largest_step(floor_row(False)) == 255 and largest_step(floor_row(True)) <= 132
+    assert len(set(floor_row(True))) > 3 * len(set(floor_row(False)))
+
+    # The smaller copies of a drawn texture are drawn from one copy each,
+    # whatever the mode; and the mode is as it was afterwards.
+    textures = raster.Textures(r, 0x8000)
+    drawn_texture = textures.room(4)
+    r.target(drawn_texture)
+    r.trilinear(False)
+    r.triangle((0, 0, 0), (8, 0, 0), (0, 8, 0), color=raster_color(8, 8, 8))
+    r.triangle((0, 0, 0), (2, 0, 0), (0, 2, 0), color=raster_color(248, 8, 8))     # one texel of another colour
+    r.trilinear()
+    mem.reads.clear()
+    r.make_levels(drawn_texture)
+    assert model.mode & rm.MODE_TRILINEAR
+    assert all(drawn_texture.base <= addr < drawn_texture.base + 20 for addr in mem.reads) and len(mem.reads) == 4 * (4 + 1)
+    assert mem[drawn_texture.base + 16] == raster_color(68, 8, 8) and mem[drawn_texture.base + 17] == raster_color(8, 8, 8)
+    del rng

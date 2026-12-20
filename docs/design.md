@@ -297,6 +297,20 @@ front to back, and the tiles' joints that run away from the eye are blurred more
 would need: the price of one level for both directions. The library can move the choice
 (`Raster.mip(bias=...)`), and the demo draws its floor one level sharper than the rule.
 
+**Between two copies (trilinear).** Taking each pixel from the one copy that fits leaves a
+line across a floor wherever the choice changes: beyond it the picture is blurrier at once.
+With mode bit 10 a pixel is a mix of the two copies around its size, its own level and the next
+smaller one, by the sixteenths of a level that the choice of level leaves over (they were
+worked out all along, and dropped). The texture cache gives four texels a clock, and such a
+pixel needs eight. So it takes two places in the pipeline, in two clocks after each other (the
+walk stays at it), to look up its texels twice; it is still drawn once. The first visit takes the colour from its own level, and a stage after the
+texture's mix keeps that colour and ends the visit; the second takes the next level's and is
+mixed with what was kept. Pixels stay in order whatever the cache does, so what was kept is
+always the colour that belongs to the visit that comes next. The price is two clocks a pixel,
+for triangles drawn this way; the rasteriser has the time (it is idle most of a frame). The
+library then gives the FPGA the level as it is, and not half a level more as for the nearest
+copy.
+
 **Fog.** What is far away can fade into one colour, the sky's, say: each pixel's colour is
 moved towards the fog's colour by an amount that goes by the pixel's depth
 (`rtl/rast/rast_fog.sv`). The amounts are the PC's to choose: a table of 64, one for every
@@ -308,9 +322,10 @@ across the screen): most of the table then covers what is near, and the demo's f
 units away to 20, has five entries to itself. That is enough for a smooth ramp, and no more.
 
 **Inside** (`rtl/rast/rast_engine.sv`). Per row, four clocks of preparation, in which the edges
-step on. Then one pixel per clock goes into a pipeline of 39 stages: divide for u and v and
+step on. Then one pixel per clock goes into a pipeline of 40 stages: divide for u and v and
 choose the level (20 clocks), split them into texel numbers and fractions, work out where the
-four texels are in the memory, ask the cache (three clocks), mix the four texels, multiply by
+four texels are in the memory, ask the cache (three clocks), mix the four texels, with two
+levels mix that with the other level's, multiply by
 the pixel's colour, move it towards the fog's (two clocks), add the dithering pattern, cut to
 16 bits; meanwhile ask the depth buffer
 (three clocks), compare, and if the pixel is nearer, write the new depth and put the pixel's

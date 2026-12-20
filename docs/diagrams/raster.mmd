@@ -4,14 +4,14 @@ title: Inside the rasteriser - a pixel's way from the parameter list to the memo
 flowchart TB
     bus(["register bus"]) --> regs["rast_regs<br/>mode, surface, colour;<br/>parameter list, 62 words;<br/>six counters"]
     regs --> rows["rows (in rast_engine)<br/>2 x rast_edge: the long edge and<br/>the short edge of the moment;<br/>4 clocks per row"]
-    rows --> walk["the walk<br/>one pixel per clock along the row;<br/>waits while 64 pixels are between<br/>here and the memory"]
+    rows --> walk["the walk<br/>one pixel per clock along the row<br/>(with two levels: each pixel twice);<br/>waits while 64 pixels are between<br/>here and the memory"]
     walk --> attr["9 x rast_attr<br/>depth, red, green, blue,<br/>S = u/w, T = v/w, Q = 1/w:<br/>one addition each per pixel"]
     attr --> s0["stage 0<br/>the pixel leaves the walk, with<br/>its number on the surface: row<br/>after row, or in a texture's order;<br/>the stages never wait"]
 
     subgraph persp["rast_persp: u = S / Q, v = T / Q, and which copy of the texture"]
         norm["stages 0, 1<br/>count Q's leading zeros;<br/>shift Q, S, T left by them"]
         recip["stages 2 to 17: rast_recip<br/>2^31 / (upper 16 bits of Q),<br/>one digit per clock"]
-        lod["stages 2 to 4, then waiting<br/>MIP level: the triangle's number<br/>plus 2 x the zeros, less Q's<br/>next bits; 0 .. the last there is"]
+        lod["stages 2 to 4, then waiting<br/>MIP level: the triangle's number<br/>plus 2 x the zeros, less Q's<br/>next bits; 0 .. the last there is.<br/>Second visit: the level after;<br/>and the sixteenths left over"]
         mul["stage 18<br/>S and T times the reciprocal:<br/>2 multiplier blocks"]
         shift["stage 19<br/>u, v shifted right by the level:<br/>now in that copy's texels"]
     end
@@ -24,19 +24,20 @@ flowchart TB
     where -->|"4 blocks, 4 words"| cache["stages 27 to 29: rast_cache<br/>1024 blocks of 64 words;<br/>4 memories by the address's<br/>lowest 2 bits; 68 block RAMs"]
     cache -->|"4 texels"| mix["stages 30 to 32<br/>put in order; mix them by the<br/>fractions of u and v"]
     cache -.->|"not here: these pixels again,<br/>when the block is fetched"| queue
-    mix --> lit["stage 33<br/>times the pixel's colour"]
-    lit --> fogged["stages 34, 35<br/>towards the fog's colour,<br/>as far as rast_fog says<br/>for the depth (a table of 64)"]
-    fogged --> cut["stages 36, 37<br/>add the dither number;<br/>cut to 16 bits"]
-    cut --> cmp{{"stage 37<br/>nearer than the depth<br/>buffer's value?"}}
-    cmp -->|"yes: address and colour"| fifo["stage 38<br/>FIFO, 64 pixels"]
+    mix --> both["stage 33<br/>with two levels: a pixel's first<br/>visit leaves its colour and ends;<br/>the second is mixed with it,<br/>by the sixteenths"]
+    both --> lit["stage 34<br/>times the pixel's colour"]
+    lit --> fogged["stages 35, 36<br/>towards the fog's colour,<br/>as far as rast_fog says<br/>for the depth (a table of 64)"]
+    fogged --> cut["stages 37, 38<br/>add the dither number;<br/>cut to 16 bits"]
+    cut --> cmp{{"stage 38<br/>nearer than the depth<br/>buffer's value?"}}
+    cmp -->|"yes: address and colour"| fifo["stage 39<br/>FIFO, 64 pixels"]
     fifo ==> pipe["pipe_reg"] ==> mem(["memory:<br/>port 4 of mem_arbiter"])
     cache ==>|"fetch: 64 reads, which<br/>go before the writes"| pipe
     mem ==>|"the block's words"| cache
 
     s0 -->|"address, depth, colour,<br/>dither number"| wait["stages 1 to 21<br/>the rest of the pixel<br/>waits alongside"]
     wait --> queue
-    queue -->|"colour, at stage 32"| lit
-    queue -->|"place, at stage 32"| depth["stages 33 to 35: rast_depth<br/>depth buffer, 76,800 x 16 bits;<br/>75 block RAMs"]
+    queue -->|"colour, at stage 33"| lit
+    queue -->|"place, at stage 35"| depth["stages 35 to 37: rast_depth<br/>depth buffer, 76,800 x 16 bits;<br/>75 block RAMs"]
     depth <-->|"stored depth;<br/>the new one, if nearer"| cmp
     queue -->|"depth, address"| cmp
 
@@ -46,5 +47,5 @@ flowchart TB
 
     classDef sysd fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
     classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
-    class regs,rows,walk,attr,s0,wait,norm,recip,lod,mul,shift,s21,queue,where,cache,mix,lit,fogged,cut,cmp,fifo,depth,pipe sysd
+    class regs,rows,walk,attr,s0,wait,norm,recip,lod,mul,shift,s21,queue,where,cache,mix,both,lit,fogged,cut,cmp,fifo,depth,pipe sysd
     class bus,mem ext

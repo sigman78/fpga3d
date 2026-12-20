@@ -37,7 +37,7 @@ SDRAM_READ_DELAY ?= 6
 # reaches varies by several percent with the seed of that randomness. If a
 # build misses the clock frequency by a little, another seed may well meet it:
 #   make bit SEED=7
-SEED ?= 8
+SEED ?= 7
 
 # How many lint runs, test files and formal jobs to run side by side.
 JOBS ?= $(shell nproc)
