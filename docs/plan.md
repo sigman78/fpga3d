@@ -391,6 +391,16 @@ frame costs 311 fetches a frame as it is); `TEX_FETCHES` and the `fetched` count
 same thing with different resets; `Raster.target()` keeps the last size when none is given,
 which is a trap after drawing into a texture.
 
+Asked for by the user on 2026-12-20, as a first step towards sending triangles as corners
+("x, y, z, colour, u, v, w" each, set-up in the FPGA; then strips): **a study of the set-up's
+arithmetic without exact fractions** (`sim/models/setup_study.py`,
+`docs/hist/2026-12-20-setup-without-fractions.md`). Done: 64-bit floating point gives the
+exact words (0 of 100,000 triangles around the screen differ; 7.7 times faster in Python);
+fixed point on corner values of 16.16, with a 64 by 32 bit division or a 32-bit reciprocal of
+the area and 32 × 32 multiplications, changes 2 or 3 pixels of 76,800 by one step of a colour;
+24 bits (32-bit floating point) are not enough. Next, not started: the library's set-up in
+floating point; then edges in the FPGA; then the steps in the FPGA.
+
 Not built, noted on 2026-12-19 when the user asked whether an alpha test or mask could stand
 in for blending: **a stipple mask** ("screen door"). A pixel is thrown away when the alpha is
 below the dithering pattern's number at its place, so that a share of the pixels shows what
