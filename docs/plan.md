@@ -332,6 +332,14 @@ Phase 6:
     nothing in the hardware. Twelve such rules in five modules, and three plain assertions
     (two of the engine's own claims, one on the SDRAM controller); the design keeps them all. No change to the logic: the same cells
     word for word before mapping.
+13. Done: the simplification round's timing cuts (`docs/hist/2026-12-19-timing-cuts.md`).
+    Rule set beforehand: 7 of 8 seeds at 83.33 MHz, five cuts, then stop. Six made: the
+    surface's logarithm in two clocks; `refresh_due` as a flip-flop; the cache's fetch from
+    the registered miss (a clock more per fetch); the display fetch's request as a flip-flop;
+    the arbiter's note written for every request; the controller's address and data pins
+    loaded in every clock of an open row. 4 of 8 seeds (82.1 to 87.1 MHz) before, 8 of 8
+    (88.9 to 91.4) after. What limits now, on 5 of 8 seeds: the two-level texture mix at
+    stage 33 (family C of the review, not cut). `make seeds` prints the table.
 
 Next (see "Changes from the original outline", 8):
 

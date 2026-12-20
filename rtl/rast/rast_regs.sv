@@ -211,10 +211,19 @@ module rast_regs #(
         return n;
     endfunction
 
-    // The surface's sizes change only between drawings: this is a clock
-    // behind them, which nobody sees (a triangle starts two clocks after
-    // its last word at the earliest).
-    always_ff @(posedge clk) dst_turns <= log2((dst_w < dst_h) ? dst_w : dst_h);
+    // The surface's sizes change only between drawings, and this is two
+    // clocks behind them: the shorter side, then its logarithm. (In one
+    // clock, the comparison, the choice and ten more comparisons were the
+    // design's slowest path on three of eight placements.) Nobody sees the
+    // delay: the engine looks at dst_turns from its first pixel on, eight
+    // clocks or more after a write to RAST_DST_SIZE (the last parameter
+    // word comes after that write, then `start`, then a row's preparation).
+    logic [10:0] dst_short;
+
+    always_ff @(posedge clk) begin
+        dst_short <= (dst_w < dst_h) ? dst_w : dst_h;
+        dst_turns <= log2(dst_short);
+    end
 
     logic [5:0] count;   // the place in the list of the next parameter word
     wire  [5:0] last = texture ? (mip ? LOD : persp ? LAST_Q : LAST_UV) : shade ? LAST_RGB : LAST_Z;

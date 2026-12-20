@@ -42,7 +42,7 @@ SEED ?= 7
 # How many lint runs, test files and formal jobs to run side by side.
 JOBS ?= $(shell nproc)
 
-.PHONY: help bootstrap docs diagrams lint synth pnr bit prog flash sim view test formal check clean
+.PHONY: help bootstrap docs diagrams lint synth pnr seeds bit prog flash sim view test formal check clean
 
 # A recipe that fails leaves no target behind. Without this, place and route
 # that misses the clock frequency still writes its result, and the next
@@ -53,7 +53,7 @@ help:
 	@echo "setup:   bootstrap  docs  diagrams (render docs/diagrams/*.mmd, see scripts/bootstrap_diagrams.sh)"
 	@echo "checks:  lint  sim  test  formal  check (= all four); run side by side, JOBS=N to limit"
 	@echo "view:    live window showing the simulated video output (needs libsdl2-dev)"
-	@echo "build:   synth  pnr  bit"
+	@echo "build:   synth  pnr  bit;  seeds (place with 8 seeds, print each one's worst path)"
 	@echo "board:   prog (load into SRAM, lost at power-off)  flash (write SPI flash)"
 	@echo "other:   clean"
 
@@ -143,6 +143,20 @@ $(BUILD)/$(TOP).json: $(BOARD_RTL) $(RTL)
 	yosys -m slang -q -l $(BUILD)/yosys.log \
 	    -p "read_slang --top $(TOP) -G SYS_DIV=$(SYS_DIV) -G UART_BAUD=$(UART_BAUD) -G SDRAM_PHASE_DEG=$(SDRAM_PHASE_DEG) -G SDRAM_READ_DELAY=$(SDRAM_READ_DELAY) $^ $(ECP5_CELLS); \
 	        synth_ecp5 -top $(TOP) -json $@"
+
+# Place and route with several seeds side by side, and print each one's worst
+# path on the system clock (scripts/seed_table.py): how much of the timing is
+# the design and how much the luck of one placement.
+#   make seeds            make seeds SEEDS="1 2 3"
+SEEDS ?= 1 2 3 4 5 6 7 8
+
+seeds: $(BUILD)/$(TOP).json $(LPF)
+	@mkdir -p $(BUILD)/seeds
+	@for n in $(SEEDS); do \
+	    nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --seed $$n \
+	        --textcfg $(BUILD)/seeds/$$n.config -q -l $(BUILD)/seeds/$$n.log > /dev/null 2>&1 & \
+	done; wait
+	@python scripts/seed_table.py $(patsubst %,$(BUILD)/seeds/%.log,$(SEEDS))
 
 $(BUILD)/$(TOP).config: $(BUILD)/$(TOP).json $(LPF)
 	nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --seed $(SEED) \

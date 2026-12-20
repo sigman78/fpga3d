@@ -93,10 +93,13 @@ module mem_arbiter #(
                 out_write <= req_write[first];
                 out_addr  <= req_addr[first];
                 out_wdata <= req_wdata[first];
-                if (!req_write[first]) begin
-                    tags[tag_wr[TW-1:0]] <= first;
-                    tag_wr               <= tag_wr + 1'b1;
-                end
+                // The port is noted for every request, and kept (tag_wr
+                // moves on) only for a read: a write's note is in a place
+                // that is not in use, and the next request writes over it.
+                // So whether the memory of notes is written does not wait
+                // for "which port, and is its request a write".
+                tags[tag_wr[TW-1:0]] <= first;
+                if (!req_write[first]) tag_wr <= tag_wr + 1'b1;
             end
             if (in_rsp_valid && !tag_empty) tag_rd <= tag_rd + 1'b1;
         end

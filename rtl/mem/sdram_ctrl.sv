@@ -192,7 +192,11 @@ module sdram_ctrl #(
     // One bit per clock between a READ on the outputs and its data.
     logic [READ_DELAY-1:0] rd_pipe;
 
-    wire refresh_due = (ref_cnt == FW'(C_REF_PERIOD));
+    // A refresh is due: ref_cnt has reached C_REF_PERIOD. A flip-flop that is
+    // set in the clock the counter gets there, not a comparison of the
+    // counter: this decides `req_ready`, which half the design waits for, and
+    // the comparison in front of it was the slowest path of some placements.
+    logic refresh_due;
     wire may_start   = (rc_cnt == '0) && (gap_cnt == '0);
     wire turn_ok     = (turn_cnt == '0);
 
@@ -231,7 +235,10 @@ module sdram_ctrl #(
         if (ras_cnt  != '0) ras_cnt  <= ras_cnt - 1'b1;
         if (wr_cnt   != '0) wr_cnt   <= wr_cnt - 1'b1;
         if (turn_cnt != '0) turn_cnt <= turn_cnt - 1'b1;
-        if (!refresh_due)   ref_cnt  <= ref_cnt + 1'b1;
+        if (!refresh_due) begin
+            ref_cnt     <= ref_cnt + 1'b1;
+            refresh_due <= (ref_cnt == FW'(C_REF_PERIOD - 1));
+        end
 
         rd_pipe <= {rd_pipe[READ_DELAY-2:0], 1'b0};
         if (rd_pipe[READ_DELAY-1]) begin
@@ -248,6 +255,7 @@ module sdram_ctrl #(
             wr_cnt    <= '0;
             turn_cnt  <= '0;
             ref_cnt   <= '0;
+            refresh_due <= 1'b0;
             init_refs <= IW'(INIT_REFRESHES);
             init_done <= 1'b0;
             pend      <= 1'b0;
@@ -268,6 +276,7 @@ module sdram_ctrl #(
                         cmd       <= CMD_REF;
                         rc_cnt    <= RW'(C_RC - 1);
                         ref_cnt   <= '0;
+                        refresh_due <= 1'b0;
                         init_refs <= init_refs - 1'b1;
                     end else begin
                         cmd       <= CMD_LMR;
@@ -285,6 +294,7 @@ module sdram_ctrl #(
                         cmd     <= CMD_REF;
                         rc_cnt  <= RW'(C_RC - 1);
                         ref_cnt <= '0;
+                        refresh_due <= 1'b0;
                     end else if (req_valid) begin
                         cmd      <= CMD_ACT;
                         sdram_ba <= req_addr[23:22];
@@ -301,20 +311,32 @@ module sdram_ctrl #(
                     end
                 end
 
-                S_OPEN: if (go) begin
-                    cmd          <= go_write ? CMD_WRITE : CMD_READ;
-                    sdram_a      <= {4'b0000, go_col};  // A10 low: no automatic precharge
+                S_OPEN: begin
+                    // The address and data pins are loaded in every clock of
+                    // this state, with what a READ, WRITE or PRECHARGE would
+                    // need; only the command waits for the decision whether
+                    // there is one. With no command the memory does not look
+                    // at them. (Loaded only with `go`, the pins' flip-flops
+                    // were the end of the design's slowest path: row
+                    // comparison, hit, go, and then 29 enables and resets.)
+                    // A10: low for a READ or WRITE (no automatic precharge),
+                    // high for a PRECHARGE (all banks). Nothing is pending
+                    // and the request is not for this row, or a refresh is
+                    // due: then the command, if any, is a PRECHARGE.
+                    sdram_a      <= {2'b00, !pend && (refresh_due || !hit), 1'b0, go_col};
                     sdram_dq_out <= go_wdata;
-                    sdram_dq_oe  <= go_write;
-                    rd_pipe[0]   <= !go_write;
-                    pend         <= 1'b0;
-                    if (go_write) wr_cnt   <= DW'(C_WR - 1);
-                    else          turn_cnt <= TW'(C_TURN - 1);
-                end else if (close && close_ok) begin
-                    cmd         <= CMD_PRE;
-                    sdram_a[10] <= 1'b1;  // all banks
-                    gap_cnt     <= GW'(C_RP - 1);
-                    state       <= S_IDLE;
+                    if (go) begin
+                        cmd         <= go_write ? CMD_WRITE : CMD_READ;
+                        sdram_dq_oe <= go_write;
+                        rd_pipe[0]  <= !go_write;
+                        pend        <= 1'b0;
+                        if (go_write) wr_cnt   <= DW'(C_WR - 1);
+                        else          turn_cnt <= TW'(C_TURN - 1);
+                    end else if (close && close_ok) begin
+                        cmd     <= CMD_PRE;
+                        gap_cnt <= GW'(C_RP - 1);
+                        state   <= S_IDLE;
+                    end
                 end
 
                 default: state <= S_INIT;
@@ -532,6 +554,7 @@ module sdram_ctrl #(
             assert (wr_cnt   <= DW'(C_WR - 1));
             assert (turn_cnt <= TW'(C_TURN - 1));
             assert (ref_cnt  <= FW'(C_REF_PERIOD));
+            assert (refresh_due == (ref_cnt == FW'(C_REF_PERIOD)));
             assert (init_refs <= IW'(INIT_REFRESHES));
             if (state == S_INIT) assert (wait_cnt <= WW'(C_INIT - 1));
             if (pend) assert (state == S_OPEN && wait_cnt <= WW'(C_RCD - 1));

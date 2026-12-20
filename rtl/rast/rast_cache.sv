@@ -35,7 +35,8 @@
 // A miss: lk_miss is high for one clock, and `busy` from that clock on. The
 // lookup that missed, those started after it and the one offered in that
 // very clock are dropped, without a word about them. The first block that
-// was missing is fetched: 2**BLOCK reads, as fast as the memory takes them.
+// was missing is fetched: 2**BLOCK reads, as fast as the memory takes them,
+// the first of them asked for in the clock after lk_miss.
 // When `busy` is low again that block is in the cache, and the user starts
 // again with the lookup that missed. If that needs another block as well it
 // misses again, at most four times. (Its own blocks never push each other
@@ -140,7 +141,14 @@ module rast_cache #(
         for (int b = 2; b >= 0; b--) if (missing[b]) wanted = block2[b];
     end
 
+    // The fetch starts from lk_miss, the miss a clock later, and from the
+    // block wanted as it was then. Started from miss_now itself, the path
+    // went from the tags through the comparison and the choice of a block
+    // to everything a fetch sets, and was the slowest of some placements.
+    logic [BKW-1:0] wanted_q;
+
     always_ff @(posedge clk) begin
+        wanted_q <= wanted;
         v1      <= lk_valid && !miss_now && !lk_miss && !rst;
         v2      <= v1 && !miss_now && !rst;
         lk_hit  <= v2 && !miss_now && !rst;
@@ -168,7 +176,7 @@ module rast_cache #(
         got_data <= rsp_rdata;
     end
 
-    assign busy = (state != C_IDLE);
+    assign busy = (state != C_IDLE) || lk_miss;
 
     // What the user promises (rtl/common/promise.sv; not in the hardware): no
     // lookup while busy, but for the one that is offered in the very clock
@@ -195,10 +203,10 @@ module rast_cache #(
                     forget_at <= '0;
                     fetches   <= '0;
                     state     <= C_FORGET;
-                end else if (miss_now) begin
-                    fetching  <= wanted;
+                end else if (lk_miss) begin
+                    fetching  <= wanted_q;
                     req_valid <= 1'b1;
-                    req_addr  <= {wanted, BLOCK'(0)};
+                    req_addr  <= {wanted_q, BLOCK'(0)};
                     to_ask    <= (BLOCK + 1)'(2**BLOCK);
                     word      <= '0;
                     fetches   <= fetches + 32'd1;

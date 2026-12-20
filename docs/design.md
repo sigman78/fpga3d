@@ -88,6 +88,17 @@ address decode late; the third in front of the controller, whose "ready" depends
 the request is for. Each has two words of storage, so it still passes a word per clock although
 neither side sees the other's signals within a clock.
 
+Some signals are flip-flops for the same reason, where a comparison would say the same: "a
+refresh is due" in the controller (set in the clock the counter gets there), the display
+fetch's request (set at a line's start, cleared with its last read), the self-test's. Each
+decides who gets the memory, and so stands at the start of a long way. The controller loads
+its address and data pins in every clock in which a row is open, with what a READ, WRITE or
+PRECHARGE would need, and only the command waits for the decision whether there is one. The
+arbiter notes the port of every request and keeps the note only for a read. The texture
+cache starts a fetch from the miss as it was a clock ago. With these, eight placements of
+the design reach 88.9 to 91.4 MHz; before, 82.1 to 87.1, four of them below the clock
+(`make seeds` places eight and prints each one's slowest path).
+
 The register bus has a register stage of its own in `rtl/vgafpga_core.sv`: a target takes an
 access in one clock, and the bridge gets the answer from flip-flops in the next, so the address
 decode and the choice among every register's read value do not have to fit in one clock.
@@ -385,7 +396,7 @@ gives the same pixels again, from the one that missed. Nothing overtakes anythin
 has to be put back in order afterwards. Meanwhile the walk and the division go on and fill the
 queue (it has room for the same 64 pixels), and the pixels drawn before the miss wait in the
 FIFO: the fetch has the memory to itself for its 64 reads, and the writes then leave in one go.
-A fetch takes about 77 clocks, less than a microsecond.
+A fetch takes about 78 clocks, less than a microsecond.
 
 As for the 2D accelerator, a Python model defines what is drawn (`sim/models/raster_model.py`),
 the tests compare every memory write of the hardware with it (`sim/cocotb/test_rasteriser.py`),
@@ -422,8 +433,8 @@ the number of triangles is the serial line and the PC: a shaded, textured triang
 perspective with MIP levels is 129 bytes, which at 3 Mbaud allows about 2300 triangles a
 second, or 38 per frame at 60 frames a second, and the Python that works one out takes about a
 third of a millisecond. (At 1 Mbaud, where the line started, it was 12 per frame.) A texture
-costs its fetches the first time it is drawn: 77 clocks for each block of 64 texels that is
-needed, 79 microseconds for a whole 64×64 texture with its smaller copies, and nothing after
+costs its fetches the first time it is drawn: 78 clocks for each block of 64 texels that is
+needed, 80 microseconds for a whole 64×64 texture with its smaller copies, and nothing after
 that while it stays in the cache. The demo's three or four textures are fetched in its first
 frames and never again.
 

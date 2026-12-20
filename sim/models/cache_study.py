@@ -10,7 +10,7 @@ what the hardware has) or two, and the fetches are counted: for the first
 frame, when the cache is empty, and for the frame after it, which is what
 every later frame costs.
 
-A fetch is about 77 clocks of 83.33 MHz, 0.92 microseconds.
+A fetch is about 78 clocks of 83.33 MHz, 0.94 microseconds.
 """
 
 import math
@@ -25,7 +25,7 @@ import raster  # noqa: E402
 import raster_model as rm  # noqa: E402
 
 W, H = 320, 240
-FETCH_US = 77 / 83.33
+FETCH_US = 78 / 83.33
 CACHES = [(9, 1), (10, 1), (8, 2), (9, 2), (11, 1)]     # (log2 of the places, ways)
 
 

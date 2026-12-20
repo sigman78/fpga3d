@@ -53,21 +53,27 @@ module fb_fetch #(
 
     wire [AW-1:0] line_addr = (first ? base : frame_base) + AW'(offset);
 
-    assign req_valid = busy && (to_ask != '0);
+    // req_valid is `busy && to_ask != 0`, kept in a flip-flop of its own: set
+    // at the start of a line, cleared when the last read is taken. The
+    // arbiter's choice among all users of the memory starts from here, so it
+    // should not start behind a comparison. (In simulation the two are
+    // compared in every clock: below.)
     assign buf_we    = busy && rsp_valid;
     assign buf_addr  = {half, column};
     assign buf_data  = rsp_rdata;
 
     always_ff @(posedge clk) begin
         if (rst) begin
-            busy    <= 1'b0;
-            overrun <= 1'b0;
+            busy      <= 1'b0;
+            req_valid <= 1'b0;
+            overrun   <= 1'b0;
         end else begin
             overrun <= start && enable && busy;
 
             if (req_valid && req_ready) begin
                 req_addr <= req_addr + 1'b1;
                 to_ask   <= to_ask - 1'b1;
+                if (to_ask == (CW + 1)'(1)) req_valid <= 1'b0;
             end
             if (buf_we) begin
                 column <= column + 1'b1;
@@ -76,7 +82,8 @@ module fb_fetch #(
             end
 
             if (start && enable && !busy) begin
-                busy     <= 1'b1;
+                busy      <= 1'b1;
+                req_valid <= 1'b1;
                 half     <= half_in;
                 req_addr <= line_addr;
                 to_ask   <= (CW + 1)'(WIDTH);
@@ -86,4 +93,9 @@ module fb_fetch #(
             end
         end
     end
+
+`ifndef SYNTHESIS
+    always_ff @(posedge clk)
+        if (!rst) assert (req_valid == (busy && to_ask != '0)) else $error("req_valid is not what it stands for: busy with reads still to ask for");
+`endif
 endmodule
