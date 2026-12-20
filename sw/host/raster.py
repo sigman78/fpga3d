@@ -58,6 +58,24 @@ These are rounded to 16.16 fixed point; over a whole triangle the rounding
 adds up to far less than one step of an 8-bit colour or a 16-bit depth, and
 to less than a tenth of a texel.
 
+How precise
+-----------
+The rule, for this library and for anything else that makes the words (the
+C++ player, later the FPGA itself):
+
+  - The edges' words are exact, always: which pixels a triangle has does not
+    depend on how anything was rounded.
+  - A stepped value's words (start, per row, per pixel) are within 1 in the
+    last bit, 2**-16, of the exact ones.
+  - For a triangle thinner than a pixel (its height over its longest side is
+    under one pixel) nothing is promised about the stepped values. Its steps
+    are a difference divided by next to nothing; they may not even fit their
+    32 bits, and then they wrap around. Such a triangle has a few pixels or
+    none, and a step is applied over part of a pixel only.
+
+"Exact" is the arithmetic in whole numbers of any size, class Whole of
+sim/models/setup_study.py; a test holds the library to the rule.
+
 Textures
 --------
 A texture is a picture 1 to 256 pixels wide and 1 to 256 high (each a power
@@ -270,23 +288,25 @@ class Edge:
 # the rounding of each operation leaves.
 #
 # Until 2026-12-20 it was exact fractions, nine times slower (157 against 18
-# microseconds a triangle). The words are the same: none of 100,000 random
-# triangles around a screen differs, and of 100,000 slivers and other
-# extremes, 20 have a word that is 1 off in its last bit. The fraction code
-# is in the history (last in commit f40f303, as `exact=True`) and described
-# in docs/hist/2026-12-20-float-setup.md. The same definitions in whole
-# numbers of any size are class Whole of sim/models/setup_study.py, which
-# gave the fractions' words for every one of 110,000 triangles; a test
-# compares the words made here with those.
+# microseconds a triangle). The words are the same: of 100,000 random
+# triangles around a screen and 100,000 slivers and other extremes, none has
+# a word that differs. (The rule asks for less: see "How precise" at the
+# top.) The fraction code is in the history (last in commit f40f303, as
+# `exact=True`) and described in docs/hist/2026-12-20-float-setup.md. The
+# same definitions in whole numbers of any size are class Whole of
+# sim/models/setup_study.py, which gave the fractions' words for every one
+# of 110,000 triangles; a test compares the words made here with those.
 class Plane:
     """A value given at a triangle's three corners, and in between on the
     plane through them. Corners are (x, y, ...) in sub-pixels."""
 
     def __init__(self, a, b, c, values):
-        area2 = float((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]))
         va, vb, vc = (float(value) for value in values)
-        self.per_x = ((vb - va) * (c[1] - a[1]) - (vc - va) * (b[1] - a[1])) / area2    # per sub-pixel
-        self.per_y = ((vc - va) * (b[0] - a[0]) - (vb - va) * (c[0] - a[0])) / area2
+        # The change per sub-pixel to the right and down, times the area.
+        self.across = (vb - va) * (c[1] - a[1]) - (vc - va) * (b[1] - a[1])
+        self.down = (vc - va) * (b[0] - a[0]) - (vb - va) * (c[0] - a[0])
+        self.area = float((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]))     # twice the triangle's, signed
+        self.per_x, self.per_y = self.across / self.area, self.down / self.area
         self.corner, self.value = a, va
 
     def words(self, x, row, step, bias=0.5):
@@ -301,8 +321,12 @@ class Plane:
         there is."""
         per_px = math.floor(self.per_x * (SUB * 65536) + 0.5)
         per_row = math.floor(self.per_y * (SUB * 65536) + 0.5) + step * per_px
-        here = (self.value + self.per_x * (SUB * x + HALF - self.corner[0])
-                + self.per_y * (SUB * row + HALF - self.corner[1]))
+        # The way from the corner to the pixel's centre is weighed before the
+        # division, not after: a thin triangle's steps are huge, and what the
+        # division rounds off in them would be multiplied by the way. (Taken
+        # from the C++ player's encode(), which had it so.)
+        here = self.value + (self.across * (SUB * x + HALF - self.corner[0])
+                             + self.down * (SUB * row + HALF - self.corner[1])) / self.area
         start = math.floor((here + bias) * 65536 + 0.5)
         return [word for value in (start, per_row, per_px) for word in (value & M16, (value >> 16) & M16)]
 

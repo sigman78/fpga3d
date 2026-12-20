@@ -188,6 +188,17 @@ grown by exactly step + n/d). The tests check the result against the plain state
 equations in exact arithmetic for every pixel, and draw sheets of triangles in which every pixel
 of the surface must be written exactly once (`sim/cocotb/test_raster_model.py`).
 
+**How precise.** One rule for whatever makes a triangle's parameter words (the Python library,
+the C++ player, later the FPGA): the edges' words are exact, always; the words of a stepped
+value (depth, colour, texture) are within 1 in the last bit of their 16.16 form of the exact
+ones; for a triangle thinner than a pixel nothing is promised about the stepped values. Such a
+triangle's steps are a difference divided by next to nothing, it has a few pixels or none, and a
+step is applied over part of a pixel only. "Exact" is the same arithmetic in whole numbers of
+any size (`sim/models/setup_study.py`); the library works in 64-bit floating point and a test
+holds it to the rule (today it gives the exact words in every case tried). This is the split
+that graphics hardware in general makes: which pixels is laid down to the last bit, the values
+in them to a tolerance.
+
 **Depth.** 16 bits per pixel in block RAM, one word for each framebuffer pixel
 (`rtl/rast/rast_depth.sv`): 75 block RAMs of 1024 words. Clearing writes the same address of all
 75 at once, so it takes 1024 clocks, not 76,800. Across a triangle the depth is a plane, so it

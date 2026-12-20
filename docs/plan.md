@@ -401,7 +401,11 @@ the area and 32 × 32 multiplications, changes 2 or 3 pixels of 76,800 by one st
 24 bits (32-bit floating point) are not enough. **The library's set-up in floating point**:
 done the same day (`docs/hist/2026-12-20-float-setup.md`), 17.7 against 156.6 microseconds a
 triangle; the fractions dropped from the library, a test compares its words with the study's
-whole-number arithmetic. Next, not started: edges in the FPGA; then the steps in the FPGA.
+whole-number arithmetic. **A rule for precision** (user, the same day): edges exact, stepped
+values within 1 in the last bit of the exact ones, nothing promised for triangles thinner than
+a pixel; in `docs/design.md`, held by a test (`docs/hist/2026-12-20-precision-rule.md`). The
+start value's one division, taken from the C++ player, makes the library exact on all 200,000
+triangles tried. Next, not started: edges in the FPGA; then the steps in the FPGA.
 
 Not built, noted on 2026-12-19 when the user asked whether an alpha test or mask could stand
 in for blending: **a stipple mask** ("screen door"). A pixel is thrown away when the alpha is

@@ -567,40 +567,59 @@ def test_words_fit_for_the_largest_triangles():
             assert rows == 0 or (e < d and num < d), f"triangle {tri}: remainder {e}, fraction {num}/{d}"
 
 
-def test_set_up_gives_the_exact_words():
-    """The library works the stepped values out in 64-bit floating point.
-    The reference is the same definitions in whole numbers of any size
-    (sim/models/setup_study.py, class Whole; until 2026-12-20 the library
-    did it so itself, in fractions). For triangles around a screen the
-    words are the same. For extreme ones (huge, slivers, smaller than a
-    pixel, nearly flat, w up to 4096 times apart) a word may be 1 off in
-    its last bit; the edges' words, which say which pixels, never are."""
+def thinner_than_a_pixel(a, b, c):
+    """A triangle's height over its longest side is under one pixel."""
+    area2 = abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]))
+    longest = max((q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2 for p, q in ((a, b), (b, c), (c, a)))
+    return area2 * area2 < SUB * SUB * longest
+
+
+def test_set_up_keeps_to_the_rule_of_precision():
+    """The rule (sw/host/raster.py, "How precise"): the edges' words are
+    exact, always; a stepped value's words are within 1 in the last bit of
+    the exact ones; for a triangle thinner than a pixel nothing is promised
+    about the stepped values. Exact is the arithmetic in whole numbers of
+    any size (sim/models/setup_study.py, class Whole; until 2026-12-20 the
+    library did it so itself, in fractions).
+
+    The library does better than the rule today: the same words for every
+    triangle here, the thin ones too. So that a change for the worse within
+    the rule does not pass unseen, 1 triangle in 1000 may differ at all."""
     import setup_study      # also its random triangles: each with depth, colours, a texture in perspective, levels
 
-    exact = setup_study.exact_words
+    seen = {"held to the rule": 0, "thin": 0, "differ": 0}
 
-    def apart(got, exact):
-        assert got[:19] == exact[:19], "the edges differ"
-        values = [abs((setup_study.signed(got[i], got[i + 1]) - setup_study.signed(exact[i], exact[i + 1]) + (1 << 31)) % (1 << 32) - (1 << 31))
-                  for i in range(19, len(exact) - 1, 2)]
-        return max(values + [abs(got[-1] - exact[-1])])
+    def check(*args, **more):
+        got, exact = raster.triangle_words(*args, **more), setup_study.exact_words(*args, **more)
+        if got is None or exact is None:        # no pixels: both must say so
+            assert got is None and exact is None, f"{args} {more}"
+            return
+        assert got[:19] == exact[:19], f"the edges differ: {args} {more}"
+        assert len(got) == len(exact) and all(0 <= word <= 0xFFFF for word in got)
+        if thinner_than_a_pixel(*args[:3]):
+            seen["thin"] += 1
+            return
+        seen["held to the rule"] += 1
+        stepped = (len(exact) - 19) // 6
+        for i in range(19, 19 + 6 * stepped, 2):
+            apart = (setup_study.signed(got[i], got[i + 1]) - setup_study.signed(exact[i], exact[i + 1]) + (1 << 31)) % (1 << 32) - (1 << 31)
+            assert abs(apart) <= 1, f"word {i} is {apart} from the exact one: {args} {more}"
+        if len(exact) > 19 + 6 * stepped:
+            assert abs(got[-1] - exact[-1]) <= 1, f"the level's word: {args} {more}"      # sixteenths of a level
+        seen["differ"] += got != exact
 
     rng = random.Random(11)
-    for args in setup_study.random_triangles(rng, 3000, "on screen"):
-        assert raster.triangle_words(*args) == exact(*args), args
-    differ = 0
-    for args in setup_study.random_triangles(rng, 3000, "extreme"):
-        distance = apart(raster.triangle_words(*args), exact(*args))
-        assert distance <= 1, args
-        differ += distance > 0
-    assert differ <= 3       # of 3000: the study found 20 in 100,000
-
+    for kind in ("on screen", "extreme"):       # extreme: huge, slivers, smaller than a pixel, nearly flat, w up to 4096 times apart
+        for args in setup_study.random_triangles(rng, 3000, kind):
+            check(*args)
     # Without shading, texture or perspective, and with each alone.
     for n in range(2000):
         tri = [(rng.randint(-40 * SUB, 360 * SUB), rng.randint(-40 * SUB, 280 * SUB), rng.randrange(65536)) for _ in range(3)]
         uvs = [(rng.randint(-50000, 50000) / 256, rng.randint(-50000, 50000) / 256) for _ in range(3)]
         for more in ({}, {"colors": random_colours(rng)}, {"uvs": uvs}, {"uvs": uvs, "mip": 0}, {"uvs": uvs, "mip": 1}):
-            assert raster.triangle_words(*tri, height=240, **more) == exact(*tri, height=240, **more), (tri, more)
+            check(*tri, height=240, **more)
+    assert seen["held to the rule"] > 10000 and seen["thin"] > 1000, seen      # the test did see both kinds
+    assert 1000 * seen["differ"] <= seen["held to the rule"], seen
 
     # A texture that does not move across the triangle: one texel all over.
     # Its steps are 0; in floating point, in perspective, something is left
@@ -609,7 +628,7 @@ def test_set_up_gives_the_exact_words():
     for ws in (None, [1.0, 2.7, 13.1]):
         for place in ((5, 9), (0.33203125, 47.125)):
             words = raster.triangle_words(*tri, uvs=[place] * 3, ws=ws, mip=0)
-            assert words[-1] == 0x8000 and words == exact(*tri, uvs=[place] * 3, ws=ws, mip=0)
+            assert words[-1] == 0x8000 and words == setup_study.exact_words(*tri, uvs=[place] * 3, ws=ws, mip=0)
 
 
 # ---- textures ------------------------------------------------------------------
