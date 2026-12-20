@@ -381,6 +381,24 @@ on the path that is already one of the three slow ones (the cache's miss); a bit
 for which of the two goes next; the same block RAMs, split in two halves. First step when it
 comes up: the cache study again, with trilinear on (the model has both, `ways=2`).
 
+Not built, to be noted at the user's word of 2026-12-19 (asked: *"What texture addressing modes
+we do support? Is there tiling mode?"*; then *"Not yet - just add those to plans"*): **texture
+addressing modes other than repeating.** As it is, u and v wrap around at the texture's width
+and height, also for the filter's neighbours, so a texture tiles without a seam; a picture
+that is not meant to tile (a decal, a sprite) gets a little of its opposite edge at its
+borders when filtered. Wanted some day:
+
+- **Clamp to the edge**, per direction (two mode bits: a texture can repeat along u and stop
+  along v). Not a mode bit alone: after the division the hardware keeps 8 whole bits of u and
+  v, enough to wrap and not enough to know that a place is outside a texture 256 wide. It
+  needs a few more bits kept from the multiplier's product (which has them), a comparison with
+  the level's size in stage 20, and the neighbour to the right and below stopped at the edge
+  and not wrapped (stage 25). The model first, as always; the library's moving of u and v by
+  whole textures towards 0 (for perspective) must then be off for a clamped direction.
+- **Mirror** (every other repeat turned round): about as much again, one bit more of u and v
+  and a subtraction.
+- A border colour: not planned.
+
 To try (the user's note of 2026-12-19, with the texture cache): **walking a triangle block by
 block instead of row by row**, so that pixels that follow each other are near each other in
 both directions and their texels with them. Row by row, a block of texels is used along one
