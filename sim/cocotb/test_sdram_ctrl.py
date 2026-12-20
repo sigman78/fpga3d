@@ -409,6 +409,8 @@ def test_sdram_ctrl(clk_hz, cas_latency, pads):
         sources=[
             ROOT / "sim" / "cocotb" / "tb_sdram.sv",
             ROOT / "rtl" / "mem" / "sdram_ctrl.sv",
+            ROOT / "rtl" / "mem" / "mem_same_row.sv",
+            ROOT / "rtl" / "common" / "promise.sv",
             ROOT / "sim" / "models" / "sdram_model.sv",
         ],
         hdl_toplevel="tb_sdram",

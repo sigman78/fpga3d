@@ -592,6 +592,7 @@ def test_core():
             rtl / "mem" / "mem_bist.sv",
             rtl / "mem" / "mem_arbiter.sv",
             rtl / "mem" / "sdram_ctrl.sv",
+            rtl / "mem" / "mem_same_row.sv",
             rtl / "video" / "video_timing.sv",
             rtl / "video" / "test_pattern.sv",
             rtl / "video" / "fb_regs.sv",

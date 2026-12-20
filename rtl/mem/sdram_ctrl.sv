@@ -65,6 +65,8 @@ module sdram_ctrl #(
     output logic        req_ready,
     input  logic        req_write,
     input  logic [23:0] req_addr,     // word address: {bank[1:0], row[12:0], column[8:0]}
+    input  logic        req_same,     // bank and row are those of the request taken before this one
+                                      //   (rtl/mem/mem_same_row.sv; a promise, see below)
     input  logic [15:0] req_wdata,
     output logic        rsp_valid,    // one clock per read
     output logic [15:0] rsp_rdata,
@@ -183,7 +185,9 @@ module sdram_ctrl #(
     logic [FW-1:0] ref_cnt;    // clocks since the last REFRESH, stops at C_REF_PERIOD
     logic [IW-1:0] init_refs;  // start-up refreshes still to do
 
-    logic [14:0]   open_row;   // {bank, row} of the open row
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [14:0]   open_row;   // {bank, row} of the open row: for the proof, nothing here reads it
+    /* verilator lint_on UNUSEDSIGNAL */
     logic          pend;       // the request the row was opened for has yet to be done
     logic          is_write;   // that request
     logic [8:0]    col;
@@ -203,7 +207,28 @@ module sdram_ctrl #(
     // A request for the open row is taken at once, unless the row's first
     // access is still waiting, a refresh is due, or it is a write and read
     // data is still on its way.
-    wire hit      = (req_addr[23:9] == open_row);
+    //
+    // "For the open row": the open row is the row of the request taken last
+    // (that one either opened it or was for it), so the request is for the
+    // open row exactly when it is for the same row as the one before, and
+    // that the user says with it, as `req_same`. Comparing the request's row
+    // with open_row here says the same, 15 bits and three logic levels
+    // later, at the start of the way to `req_ready`.
+    wire hit      = req_same;
+
+    // What the user promises (rtl/common/promise.sv): `req_same` is true.
+    logic [14:0] f_before;   // the row of the request taken last,
+    logic        f_have;     //   if there was one since reset
+
+    always_ff @(posedge clk) begin
+        if (rst) f_have <= 1'b0;
+        else if (req_valid && req_ready) begin
+            f_before <= req_addr[23:9];
+            f_have   <= 1'b1;
+        end
+    end
+
+    promise same_row_said_right (.clk, .rst, .kept(!(req_valid && f_have) || req_same == (req_addr[23:9] == f_before)));
     wire take_hit = (state == S_OPEN) && !pend && hit && !refresh_due && (!req_write || turn_ok);
 
     assign req_ready = ((state == S_IDLE) && may_start && !refresh_due) || take_hit;
@@ -585,6 +610,8 @@ module sdram_ctrl #(
             assert ((state == S_OPEN) == (f_open ? (cmd != CMD_PRE) : (cmd == CMD_ACT)));
             if (state == S_OPEN) begin
                 assert (sdram_ba == open_row[14:13]);
+                // The row of the request taken last, which `req_same` is about.
+                assert (f_have && f_before == open_row);
                 assert (open_row == ((cmd == CMD_ACT) ? {sdram_ba, sdram_a} : f_row));
             end
             assert (pend == (f_pend ? !f_rw : (cmd == CMD_ACT)));

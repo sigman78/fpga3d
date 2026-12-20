@@ -458,10 +458,21 @@ module rast_engine #(
         return sum[11:0];
     endfunction
 
-    // The same as an 8-bit part, rounded down: for two levels.
-    function automatic logic [7:0] between(input logic [7:0] from, input logic [7:0] to, input logic [3:0] f);
-        logic [11:0] sixteenths;
-        sixteenths = across(from, to, f);
+    // The same for two levels, in two halves, as the two colours come one
+    // after the other: (16 - f)/16 of the first, in sixteenths (0..4080),
+    // and then that with f/16 of the second, as an 8-bit part rounded down.
+    // Together they are `across`, which is 16 * from + (to - from) * f.
+    function automatic logic [11:0] rest(input logic [7:0] from, input logic [3:0] f);
+        logic signed [17:0] share;
+        share = times($signed({6'd0, from}), f);
+        return {from, 4'd0} - share[11:0];
+    endfunction
+
+    function automatic logic [7:0] with_rest(input logic [11:0] kept, input logic [7:0] to, input logic [3:0] f);
+        logic signed [17:0] share;
+        logic [11:0]        sixteenths;
+        share    = times($signed({6'd0, to}), f);
+        sixteenths = kept + share[11:0];
         return sixteenths[11:4];
     endfunction
 
@@ -600,7 +611,8 @@ module rast_engine #(
     logic [11:0]    upper_31 [3];      // the upper two texels mixed, for each part; in sixteenths
     logic [11:0]    lower_31 [3];
     logic [7:0]     tex_32 [3];        // the texture's colour, from one level
-    logic [7:0]     own_33 [3];        // with two levels: the colour from the pixel's own level,
+    logic [11:0]    own_33 [3];        // with two levels: the colour from the pixel's own level
+                                       //   (its share of the mix, in sixteenths),
     logic           merged;            //   kept while that pixel is dropped
     logic [7:0]     tex_33 [3];        // the texture's colour
     logic [23:0]       c_34, c_35;     // the pixel's colour, lit
@@ -837,10 +849,15 @@ module rast_engine #(
 
         // 33: with two levels, the pixel that is here for the first time
         // leaves its colour, and the one that is here again is mixed with
-        // it: so many sixteenths of the way from that one to its own.
+        // it: so many sixteenths of the way from that one to its own. What
+        // is left is the first colour's share of the mix, already
+        // multiplied: the second time only its own share is added. (As
+        // subtraction, multiplication and addition in the second clock,
+        // this was the design's slowest path. Both times the pixel has
+        // the same number of sixteenths: checked at the end of this file.)
         for (int part = 0; part < 3; part++) begin
-            if (sv[MIX] && sh[MIX]) own_33[part] <= tex_32[part];
-            tex_33[part] <= two ? between(own_33[part], tex_32[part], fl[MIX]) : tex_32[part];
+            if (sv[MIX] && sh[MIX]) own_33[part] <= rest(tex_32[part], fl[MIX]);
+            tex_33[part] <= two ? with_rest(own_33[part], tex_32[part], fl[MIX]) : tex_32[part];
         end
         merged <= sv[MIX] && sh[MIX] && !rst;
 
@@ -933,8 +950,17 @@ module rast_engine #(
             if (f_wrote[i] && f_wrote_at[i] == depth_raddr) f_on_its_way = 1'b1;
     end
 
+    // With two levels: the sixteenths the pixel had the first time.
+    logic [3:0] f_first;
+    always_ff @(posedge clk) if (sv[MIX] && sh[MIX]) f_first <= fl[MIX];
+
     always_ff @(posedge clk) begin
         if (!rst) begin
+            // "Both times the pixel is as far between its two levels": the
+            // mix takes 16 - f from the first visit and f from the second.
+            assert (!(two && sv[MIX] && !sh[MIX] && fl[MIX] != f_first))
+                else $error("with two levels, a pixel's second visit has another fraction than its first");
+
             // "The FIFO must always have room for what is on its way": it
             // has no way to say no (fifo_sync drops what it is given when
             // full, without a word).

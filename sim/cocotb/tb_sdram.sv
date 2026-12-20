@@ -29,6 +29,11 @@ module tb_sdram #(
     logic [15:0] sdram_dq_out, sdram_dq_in;
     logic        sdram_dq_oe;
 
+    // "The same row as the request before", as the design gives it to the
+    // controller (there a register stage earlier).
+    logic req_same;
+    mem_same_row u_same_row (.clk, .valid(req_valid), .ready(req_ready), .row(req_addr[23:9]), .same(req_same));
+
     sdram_ctrl #(.CLK_HZ(CLK_HZ), .CAS_LATENCY(CAS_LATENCY), .READ_DELAY(CAS_LATENCY + (PADS ? 4 : 0))) u_ctrl (.*);
 
     // What the chip's pins see, and what comes back from them.

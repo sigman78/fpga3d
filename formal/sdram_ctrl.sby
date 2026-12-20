@@ -49,11 +49,12 @@ cover: depth 100
 smtbmc yices
 
 [script]
-board: read_slang --top sdram_ctrl -D FORMAL -G CLK_HZ=83333333 -G CAS_LATENCY=2 -G READ_DELAY=6 -G T_INIT_NS=100 -G T_REFI_NS=400 -G INIT_REFRESHES=2 sdram_ctrl.sv
-fast: read_slang --top sdram_ctrl -D FORMAL -G CLK_HZ=100000000 -G CAS_LATENCY=3 -G READ_DELAY=6 -G T_INIT_NS=100 -G T_REFI_NS=400 -G INIT_REFRESHES=2 sdram_ctrl.sv
-slow: read_slang --top sdram_ctrl -D FORMAL -G CLK_HZ=25000000 -G CAS_LATENCY=2 -G T_INIT_NS=200 -G T_REFI_NS=1000 -G INIT_REFRESHES=2 sdram_ctrl.sv
-pads: read_slang --top sdram_ctrl -D FORMAL -G CLK_HZ=25000000 -G CAS_LATENCY=2 -G READ_DELAY=5 -G T_INIT_NS=200 -G T_REFI_NS=1000 -G INIT_REFRESHES=2 sdram_ctrl.sv
+board: read_slang --top sdram_ctrl -D FORMAL -G CLK_HZ=83333333 -G CAS_LATENCY=2 -G READ_DELAY=6 -G T_INIT_NS=100 -G T_REFI_NS=400 -G INIT_REFRESHES=2 sdram_ctrl.sv promise.sv
+fast: read_slang --top sdram_ctrl -D FORMAL -G CLK_HZ=100000000 -G CAS_LATENCY=3 -G READ_DELAY=6 -G T_INIT_NS=100 -G T_REFI_NS=400 -G INIT_REFRESHES=2 sdram_ctrl.sv promise.sv
+slow: read_slang --top sdram_ctrl -D FORMAL -G CLK_HZ=25000000 -G CAS_LATENCY=2 -G T_INIT_NS=200 -G T_REFI_NS=1000 -G INIT_REFRESHES=2 sdram_ctrl.sv promise.sv
+pads: read_slang --top sdram_ctrl -D FORMAL -G CLK_HZ=25000000 -G CAS_LATENCY=2 -G READ_DELAY=5 -G T_INIT_NS=200 -G T_REFI_NS=1000 -G INIT_REFRESHES=2 sdram_ctrl.sv promise.sv
 prep -top sdram_ctrl
 
 [files]
 rtl/mem/sdram_ctrl.sv
+rtl/common/promise.sv

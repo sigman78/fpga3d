@@ -347,6 +347,12 @@ Phase 6:
     review's count). 12,486 flip-flops to 10,727, no block RAM more, the same pixels;
     8 of 8 seeds (84.9 to 91.7 MHz). Open from the review's list: the same 65 bits after the
     queue, the block RAMs' own output registers, the reciprocal, the small ones.
+15. Done: two more timing cuts (`docs/hist/2026-12-19-two-more-cuts.md`). The two-level mix
+    split over the pixel's two visits (the first keeps its share already multiplied); and
+    "same row as the request before" worked out where requests enter the stage in front of
+    the controller (`rtl/mem/mem_same_row.sv`), a promise to the controller. 8 of 8 seeds,
+    88.8 to 96.4 MHz; the controller is the slowest path on none. With this every timing
+    cut of the review's list is made (A1, A2, A3, B, C, the display fetch).
 
 Next (see "Changes from the original outline", 8):
 

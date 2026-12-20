@@ -120,6 +120,8 @@ def test_mem_regs():
             ROOT / "sim" / "cocotb" / "tb_mem.sv",
             ROOT / "rtl" / "mem" / "mem_regs.sv",
             ROOT / "rtl" / "mem" / "sdram_ctrl.sv",
+            ROOT / "rtl" / "mem" / "mem_same_row.sv",
+            ROOT / "rtl" / "common" / "promise.sv",
             ROOT / "sim" / "models" / "sdram_model.sv",
         ],
         hdl_toplevel="tb_mem",

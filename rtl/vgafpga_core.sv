@@ -223,11 +223,11 @@ module vgafpga_core #(
     logic [15:0] pc_req_wdata;
     logic        mem_pipe_ready;
 
-    logic        sel_req_valid, sel_req_ready, sel_req_write;
+    logic        sel_req_valid, sel_req_ready, sel_req_write, sel_req_same;
     logic [23:0] sel_req_addr;
     logic [15:0] sel_req_wdata;
 
-    logic        req_valid, req_ready, req_write, rsp_valid, init_done;
+    logic        req_valid, req_ready, req_write, req_same, rsp_valid, init_done;
     logic [23:0] req_addr;
     logic [15:0] req_wdata, rsp_rdata, user_rdata;
 
@@ -277,13 +277,23 @@ module vgafpga_core #(
         .in_rsp_rdata(rsp_rdata)
     );
 
-    pipe_reg #(.WIDTH(1 + 24 + 16), .REGISTER_READY(1'b1)) u_req_pipe (
+    // "The same row as the request before" is worked out here, where the
+    // requests enter the stage, and goes through it with them.
+    mem_same_row u_same_row (
+        .clk  (clk),
+        .valid(sel_req_valid),
+        .ready(sel_req_ready),
+        .row  (sel_req_addr[23:9]),
+        .same (sel_req_same)
+    );
+
+    pipe_reg #(.WIDTH(1 + 1 + 24 + 16), .REGISTER_READY(1'b1)) u_req_pipe (
         .clk      (clk),
         .rst      (rst),
-        .in_data  ({sel_req_write, sel_req_addr, sel_req_wdata}),
+        .in_data  ({sel_req_same, sel_req_write, sel_req_addr, sel_req_wdata}),
         .in_valid (sel_req_valid),
         .in_ready (sel_req_ready),
-        .out_data ({req_write, req_addr, req_wdata}),
+        .out_data ({req_same, req_write, req_addr, req_wdata}),
         .out_valid(req_valid),
         .out_ready(req_ready)
     );
@@ -381,6 +391,7 @@ module vgafpga_core #(
         .req_ready   (req_ready),
         .req_write   (req_write),
         .req_addr    (req_addr),
+        .req_same    (req_same),
         .req_wdata   (req_wdata),
         .rsp_valid   (rsp_valid),
         .rsp_rdata   (rsp_rdata),

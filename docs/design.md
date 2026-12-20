@@ -67,8 +67,10 @@ The two drawing units take turns: a register write to one waits while the other 
 what the PC sends is drawn in the order it was sent.
 
 The controller (`rtl/mem/sdram_ctrl.sv`) takes one request per word and leaves the row it used
-open. A request for the same row (512 words) goes straight onto the pins, so a run of nearby
-addresses moves a word per clock, reads and writes mixed; a request for another row costs
+open. A request for the same row (512 words) goes straight onto the pins (whether it is the
+same row as the request before comes with the request, one bit, worked out a register stage
+earlier in `rtl/mem/mem_same_row.sv`: the open row is always the row of the request before),
+so a run of nearby addresses moves a word per clock, reads and writes mixed; a request for another row costs
 several clocks while one row is closed and the other opened. The arbiter suits this: a user that
 keeps asking keeps the controller until a lower port asks. The in-FPGA self-test now passes
 over all 32 MB in 0.42 s, 80 million words a second.
@@ -96,7 +98,7 @@ its address and data pins in every clock in which a row is open, with what a REA
 PRECHARGE would need, and only the command waits for the decision whether there is one. The
 arbiter notes the port of every request and keeps the note only for a read. The texture
 cache starts a fetch from the miss as it was a clock ago. With these, eight placements of
-the design reach 88.9 to 91.4 MHz; before, 82.1 to 87.1, four of them below the clock
+the design reach 88.8 to 96.4 MHz; before, 82.1 to 87.1, four of them below the clock
 (`make seeds` places eight and prints each one's slowest path).
 
 The register bus has a register stage of its own in `rtl/vgafpga_core.sv`: a target takes an
@@ -355,7 +357,8 @@ worked out all along, and dropped). The texture cache gives four texels a clock,
 pixel needs eight. So it takes two places in the pipeline, in two clocks after each other (the
 walk stays at it), to look up its texels twice; it is still drawn once. The first visit takes the colour from its own level, and a stage after the
 texture's mix keeps that colour and ends the visit; the second takes the next level's and is
-mixed with what was kept. Pixels stay in order whatever the cache does, so what was kept is
+mixed with what was kept. (What is kept is the first colour's share of the mix, already
+multiplied by its sixteenths: the second visit only adds its own share.) Pixels stay in order whatever the cache does, so what was kept is
 always the colour that belongs to the visit that comes next. The price is two clocks a pixel,
 for triangles drawn this way; the rasteriser has the time (it is idle most of a frame). The
 library then gives the FPGA the level as it is, and not half a level more as for the nearest
@@ -420,7 +423,8 @@ The queue has three (never more entries than it holds; `done` only for an entry 
 shown; not together with `back`), the cache two (no lookup while it is busy; `flush` only
 while it is not), the edges' stepper four (no second step or load before a step has finished,
 its numbers unchanged meanwhile, and the remainder below the denominator at each step), the
-depth buffer two (no write while it is being cleared, none past its end), the 2D clipping one.
+depth buffer two (no write while it is being cleared, none past its end), the 2D clipping one,
+the SDRAM controller one ("same row as the request before" is true).
 The stepper's last rule is the PC's to keep and not the hardware's; the one test that sends
 numbers no triangle gives switches that check off for itself, and says so. Two things that
 the engine says of itself are checked the same way, as plain assertions at the end of

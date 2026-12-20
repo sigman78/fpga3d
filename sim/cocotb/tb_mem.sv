@@ -25,6 +25,9 @@ module tb_mem (
 
     mem_regs u_mem_regs (.*);
 
+    logic req_same;
+    mem_same_row u_same_row (.clk, .valid(req_valid), .ready(req_ready), .row(req_addr[23:9]), .same(req_same));
+
     sdram_ctrl #(.CLK_HZ(25_000_000), .CAS_LATENCY(2)) u_ctrl (.*);
 
     /* verilator lint_off PINCONNECTEMPTY */
