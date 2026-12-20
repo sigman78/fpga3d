@@ -26,10 +26,11 @@ import raster  # noqa: E402
 import raster_model as rm  # noqa: E402
 
 SUB, HALF = raster.SUB, raster.HALF
+FEATURES = rm.MODE_MASK & ~rm.MODE_CORNERS      # every mode bit that is about what is drawn
 
 # Every test here runs twice: with a triangle sent as its rows and edges,
 # ready to step with (the list of today), and with a triangle sent as its
-# three corners, the model working rows and edges out as the FPGA is to
+# three corners, the model working rows and edges out as the FPGA does
 # (docs/edges-in-fpga.md). setup() below makes the model and the library
 # for the way of the moment. A test that is about one way's words, or goes
 # both ways by itself, says so with @once.
@@ -101,7 +102,7 @@ class ModelLink:
 
 def setup(width=64, height=48, base=0, depth_words=rm.DEPTH_WORDS, tex_bits=rm.TEX_BITS):
     mem = CountingMemory()
-    model = rm.RasterModel(mem, depth_words, tex_bits, corners=CORNERS)
+    model = rm.RasterModel(mem, depth_words, tex_bits)
     link = ModelLink(model)
     r = raster.Raster(link, base, width, height)
     r.corners(CORNERS)
@@ -540,7 +541,7 @@ def test_parameter_list():
     assert link.read(raster.RAST_PARAM) == 0 and len(mem) == 28
     all_of_it = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0), colors=[(255, 255, 255)] * 3,
                                       uvs=uvs, ws=[2, 3, 4])
-    assert len(all_of_it) == 61 == rm.list_length(rm.MODE_MASK & ~rm.MODE_MIP)
+    assert len(all_of_it) == 61 == rm.list_length(FEATURES & ~rm.MODE_MIP)
     assert all_of_it[:43] == shaded and all_of_it[43:] == deep[25:]
     mem.clear()
     link.write(raster.RAST_MODE, rm.MODE_TEXTURE | rm.MODE_SHADE | rm.MODE_PERSP)
@@ -566,9 +567,9 @@ def test_parameter_list():
     assert link.read(raster.RAST_PARAM) == 0 and len(mem) == 28
     everything = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0), colors=[(255, 255, 255)] * 3,
                                        uvs=uvs, ws=[2, 3, 4], mip=0)
-    assert len(everything) == 62 == rm.list_length(rm.MODE_MASK) == rm.PARAMS and everything[:61] == all_of_it
+    assert len(everything) == 62 == rm.list_length(FEATURES) == rm.PARAMS and everything[:61] == all_of_it
     mem.clear()
-    link.write(raster.RAST_MODE, rm.MODE_MASK & ~(rm.MODE_DEPTH_TEST | rm.MODE_DEPTH_WRITE | rm.MODE_DITHER))
+    link.write(raster.RAST_MODE, FEATURES & ~(rm.MODE_DEPTH_TEST | rm.MODE_DEPTH_WRITE | rm.MODE_DITHER))
     for n, word in enumerate(everything):
         assert link.read(raster.RAST_PARAM) == n and not mem
         link.write(raster.RAST_PARAM, word)
@@ -692,17 +693,17 @@ def test_the_list_from_corners():
         out = []
         for corners in (False, True):
             mem = CountingMemory()
-            model = rm.RasterModel(mem, corners=corners)
+            model = rm.RasterModel(mem)
             r = raster.Raster(ModelLink(model), 0, width, height)
             r.corners(corners)
             r.clear_depth()
             out.append((mem, model, r))
         return out
 
-    # A model of the hardware of today does not keep the bit.
+    # The mode register keeps twelve bits, this one the highest.
     (_, plain, _), (mem, model, r) = models()
     plain.write(rm.MODE, 0xFFFFFFFF)
-    assert plain.read(rm.MODE) == rm.MODE_MASK and model.mode & rm.MODE_CORNERS
+    assert plain.read(rm.MODE) == rm.MODE_MASK == 0xFFF and model.mode & rm.MODE_CORNERS and not r._mode & ~rm.MODE_MASK
 
     # The count: six corner words, then word 19.
     words = raster.triangle_words((16, 16, 5), (16 * 30, 16 * 2, 5), (16 * 3, 16 * 40, 5), corners=True)

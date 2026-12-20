@@ -410,9 +410,10 @@ triangles tried. **The values stay stepped** (user, the same day; not weights fo
 `docs/edges-in-fpga.md` and not built: the PC sends the corners' x and y in place of nineteen
 words, five steps of work from the model to the board. Step 1 of the five is done (model and
 library, `docs/hist/2026-12-20-corners-in-the-model.md`), and step 2 (the serial divider with
-its proof, `docs/hist/2026-12-20-serial-divider.md`), and step 3 (the set-up module, the
-model's words in simulation, `docs/hist/2026-12-20-setup-module.md`); next its wiring into
-the register block, with the mode bit and the system's tests.
+its proof, `docs/hist/2026-12-20-serial-divider.md`), step 3 (the set-up module, the
+model's words in simulation, `docs/hist/2026-12-20-setup-module.md`), and step 4 (wired into
+the register block, mode bit 11, the rasteriser's and the system's tests with corners,
+`docs/hist/2026-12-20-corners-wired-in.md`); next timing, a bitstream and the board.
 Then the stepped values in the FPGA.
 
 Not built, noted on 2026-12-19 when the user asked whether an alpha test or mask could stand

@@ -258,9 +258,7 @@ register reads as the number of the word that comes next.
 
 The list from corners
 ---------------------
-(Not in the hardware yet: docs/edges-in-fpga.md. A model made with
-`corners=True` has it; without, mode bit 11 is not kept, as in the hardware
-of today.)
+(docs/edges-in-fpga.md; in the hardware it is rtl/rast/rast_setup.sv.)
 
 With mode bit 11 the list begins with the triangle's three corners in place
 of words 0 to 18, and the hardware works those nineteen out:
@@ -316,8 +314,8 @@ MODE_MIP = 128
 MODE_MORTON = 256        # the surface is in Morton order, like a texture
 MODE_FOG = 512
 MODE_TRILINEAR = 1024    # with MIP levels: a mix of two copies of the texture
-MODE_CORNERS = 2048      # the list begins with the corners (a model made with corners=True only)
-MODE_MASK = 0x7FF        # the bits that the hardware keeps
+MODE_CORNERS = 2048      # the list begins with the corners
+MODE_MASK = 0xFFF        # the bits that the hardware keeps
 TEX_BITS = 8             # the largest texture is 256 x 256
 
 # The parameter words of a triangle, in the order they are written.
@@ -535,12 +533,11 @@ def perspective(s, t, q):
 
 
 class RasterModel:
-    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, corners=False):
+    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS):
         """`mem` is indexed by word address, for writing pixels and for
-        reading textures (a word that is not there reads as 0). `corners`:
-        with the list from corners, which the hardware does not have yet."""
+        reading textures (a word that is not there reads as 0)."""
         self.mem = mem
-        self.mode_mask = MODE_MASK | (MODE_CORNERS if corners else 0)
+        self.nothing = 0                 # lists from corners that had nothing to draw (no register: for the tests)
         self.depth = [0] * depth_words   # as a block RAM is after configuration
         self.tex_bits = tex_bits         # the largest texture is 1 << tex_bits texels a side
         self.tex_base = 0
@@ -571,7 +568,7 @@ class RasterModel:
         elif addr == DST_SIZE:
             self.dst_w, self.dst_h = size(value), size(value >> 16)
         elif addr == MODE:
-            self.mode = value & self.mode_mask
+            self.mode = value & MODE_MASK
         elif addr == COLOR:
             self.color = value & M16
         elif addr == FOG_COLOR:
@@ -592,6 +589,7 @@ class RasterModel:
                 if self.mode & MODE_CORNERS:
                     head = corner_words(self.params[:6], self.dst_h)
                     if head is None:
+                        self.nothing += 1
                         return
                     self.params[:P_Z] = head
                 self._triangle()
@@ -798,8 +796,8 @@ class CachedRasterModel(RasterModel):
     for its texels, whether the depth test then lets it pass or not; the
     cache looks for them in the order of their addresses' lowest two bits."""
 
-    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, sets=CACHE_SETS, ways=1, corners=False):
-        super().__init__(mem, depth_words, tex_bits, corners)
+    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, sets=CACHE_SETS, ways=1):
+        super().__init__(mem, depth_words, tex_bits)
         self.cache = BlockCache(sets, ways)
         self.fetched = []        # numbers of the blocks fetched, in order
         self.since_flush = 0     # what TEX_FETCHES reads

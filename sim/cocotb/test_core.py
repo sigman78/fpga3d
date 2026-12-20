@@ -473,6 +473,10 @@ async def triangles_and_rectangles(dut):
     r.triangle((-20, 0, 3000), (200, 0, 3000), (30, 150, 3000), color=0xF800)
     r.sync()
 
+    # From here on a triangle is sent as its three corners, and the
+    # rasteriser works its rows and edges out (rtl/rast/rast_setup.sv).
+    r.corners()
+
     # A second triangle through the first: nearer at its right end, further
     # away at its left.
     r.triangle((10, 40, 6000), (310, 20, 500), (250, 230, 500), color=0x07E0)
@@ -503,7 +507,7 @@ async def triangles_and_rectangles(dut):
     # (in the order the rasteriser wants them), and drawn enlarged and
     # filtered, lit by a colour per corner. The rasteriser fetches the
     # texture's four blocks of 64 words when the first pixels need them.
-    # (Each triangle is 115 bytes, more than this test bench's input buffer
+    # (Each triangle is 89 bytes, more than this test bench's input buffer
     # holds: each must find the rasteriser idle, so that its words are taken
     # as they come.)
     await link.send(pc)
@@ -557,7 +561,7 @@ async def triangles_and_rectangles(dut):
     assert await pc.read(raster.RAST_PARAM) == 3
     await pc.write(raster.RAST_CTRL, 0)
     assert await pc.read(raster.RAST_PARAM) == 0
-    assert await pc.read(raster.RAST_MODE) == raster.MODE_FILTER
+    assert await pc.read(raster.RAST_MODE) == raster.MODE_FILTER | raster.MODE_CORNERS
     assert await pc.read(raster.RAST_COLOR) == 0x2104
     assert await pc.read(raster.RAST_TEX_BASE) == texture_at and await pc.read(raster.RAST_TEX_SIZE) == 0x44
     assert await pc.read(raster.RAST_TEX_FETCHES) == 4
@@ -605,6 +609,8 @@ def test_core():
             rtl / "blit" / "blit_clip.sv",
             rtl / "rast" / "rasteriser.sv",
             rtl / "rast" / "rast_regs.sv",
+            rtl / "rast" / "rast_setup.sv",
+            rtl / "common" / "div_serial.sv",
             rtl / "rast" / "rast_engine.sv",
             rtl / "rast" / "rast_edge.sv",
             rtl / "rast" / "rast_attr.sv",

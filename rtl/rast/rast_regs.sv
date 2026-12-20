@@ -38,6 +38,9 @@
 //                        [10] with MIP levels: each pixel is a mix of two
 //                            levels, its own and the next ("trilinear");
 //                            such pixels take two clocks each
+//                        [11] the parameter list begins with the triangle's
+//                            three corners, and the rows and edges (words 0
+//                            to 18) are worked out here: see below
 //   +0x10 RAST_PARAM     write  [15:0] the next parameter word of a triangle;
 //                               the last one starts the drawing
 //                        read   [5:0] how many words of the list are there
@@ -97,6 +100,16 @@
 // list ends with the last word the mode has (24, 42, 54, 60 or 61), or any
 // word after that one (if the mode was changed within a list).
 // RAST_PARAM reads as the number of the word that comes next.
+//
+// With mode bit 11 the list begins with the three corners in place of words
+// 0 to 18: x and y of the top corner, of the middle one and of the bottom
+// one, in sixteenths of a pixel, signed (top to bottom by y; two with the
+// same y in either order). They are kept in places 0 to 5, and after word 5
+// comes word 19. When the list is complete, rtl/rast/rast_setup.sv makes
+// words 0 to 18 from them, in about 150 clocks, and then the drawing starts.
+// Nothing is drawn, and no triangle counted, if the corners are not in
+// order, if no row's centre on the surface is between the top and the bottom
+// one, or if the three are on one line.
 //
 // Keep this in step with sw/host/raster.py and sim/models/raster_model.py.
 //
@@ -181,6 +194,8 @@ module rast_regs #(
     // The last word of the depth, of the colours, of the texture
     // coordinates and of Q, the first of the texture coordinates, and the
     // word for the MIP level.
+    localparam logic [5:0] LAST_XY  = 6'd5;    // the last word of the corners, in a list from corners
+    localparam logic [5:0] FIRST_Z  = 6'd19;
     localparam logic [5:0] LAST_Z   = 6'd24;
     localparam logic [5:0] LAST_RGB = 6'd42;
     localparam logic [5:0] FIRST_UV = 6'd43;
@@ -238,6 +253,34 @@ module rast_regs #(
     logic [15:0] param_word;
     logic        start_next;   // the last word has been taken: `start` in the next clock
 
+    // A list from corners: the last word starts the set-up, not the
+    // drawing. The set-up reads the corners from places 0 to 5 (it keeps
+    // them: its own words go to the same places) and the height, and writes
+    // words 0 to 18 by the way a word from the bus takes, through the
+    // registers above. Its `done` comes after its last word, so that word
+    // is in the list when `start` follows two clocks later.
+    logic        corners;      // mode bit 11
+    logic        setup_go;     // the last word of a list from corners has been taken
+    logic        setup_busy, setup_wr, setup_done, setup_none;
+    logic [4:0]  setup_at;
+    logic [15:0] setup_word;
+
+    rast_setup u_setup (
+        .clk,
+        .rst,
+        .go     (setup_go),
+        .corners(params[16*6-1:0]),
+        .height (dst_h),
+        .busy   (setup_busy),
+        .wr     (setup_wr),
+        .wr_at  (setup_at),
+        .wr_data(setup_word),
+        .done   (setup_done),
+        .none   (setup_none)
+    );
+
+    wire setting_up = setup_go || setup_busy || setup_done;
+
     // `start`, `clear` and `tex_flush` are registers, so the rest sees them
     // one clock after the write (`start` two); `busy` covers those clocks too. `working` is gathered
     // from all over the rasteriser (the depth buffer's part of it sits among
@@ -245,10 +288,10 @@ module rast_regs #(
     // it travels on to the bus and to the rest of the system.
     logic working_q;
 
-    assign busy      = working_q || start_next || start || clear || tex_flush;
+    assign busy      = working_q || start_next || start || clear || tex_flush || setting_up;
     assign bus_ready = !(bus_write && busy);
 
-    always_ff @(posedge clk) working_q <= !rst && (working || start_next || start || clear || tex_flush);
+    always_ff @(posedge clk) working_q <= !rst && (working || start_next || start || clear || tex_flush || setting_up);
 
     // The counters. What they count comes from all over the rasteriser,
     // so each event waits in a flip-flop here first: counting is then a
@@ -273,9 +316,17 @@ module rast_regs #(
         zero       <= 1'b0;
         fog_we     <= 1'b0;
         param_we   <= 1'b0;
+        setup_go   <= 1'b0;
         if (param_we) params[16*param_at +: 16] <= param_word;
+        if (setup_wr) begin                 // (never with a word from the bus: `busy` keeps those away)
+            param_we   <= 1'b1;
+            param_at   <= 6'(setup_at);
+            param_word <= setup_word;
+        end
+        if (setup_done && !setup_none && !rst) start_next <= 1'b1;
         if (rst) begin
             count       <= '0;
+            corners     <= 1'b0;
             dst_base    <= '0;
             dst_w       <= 11'(WIDTH);
             dst_h       <= 11'(HEIGHT);
@@ -309,8 +360,8 @@ module rast_regs #(
                     dst_w <= size(bus_wdata[10:0]);
                     dst_h <= size(bus_wdata[26:16]);
                 end
-                A_MODE:  {trilin, fog, morton, mip, persp, filter, texture, dither, shade, depth_write, depth_test}
-                             <= bus_wdata[10:0];
+                A_MODE:  {corners, trilin, fog, morton, mip, persp, filter, texture, dither, shade, depth_write, depth_test}
+                             <= bus_wdata[11:0];
                 A_FOG_COLOR: fog_color <= bus_wdata[15:0];
                 A_FOG_TABLE: begin
                     fog_we    <= 1'b1;
@@ -329,8 +380,11 @@ module rast_regs #(
                     param_at   <= count;
                     param_word <= bus_wdata[15:0];
                     if (count >= last) begin
-                        count      <= '0;
-                        start_next <= 1'b1;
+                        count <= '0;
+                        if (corners) setup_go   <= 1'b1;
+                        else         start_next <= 1'b1;
+                    end else if (count == LAST_XY && corners) begin
+                        count <= FIRST_Z;
                     end else if (count == LAST_Z && !shade) begin
                         count <= FIRST_UV;
                     end else if (count == LAST_UV && !persp) begin
@@ -349,8 +403,8 @@ module rast_regs #(
             A_CTRL:     bus_rdata = {31'd0, busy};
             A_DST_BASE: bus_rdata = 32'(dst_base);
             A_DST_SIZE: bus_rdata = {5'd0, dst_h, 5'd0, dst_w};
-            A_MODE:     bus_rdata = {21'd0, trilin, fog, morton, mip, persp, filter, texture, dither, shade, depth_write,
-                                     depth_test};
+            A_MODE:     bus_rdata = {20'd0, corners, trilin, fog, morton, mip, persp, filter, texture, dither, shade,
+                                     depth_write, depth_test};
             A_FOG_COLOR: bus_rdata = {16'd0, fog_color};
             A_PARAM:    bus_rdata = {26'd0, count};
             A_COLOR:    bus_rdata = {16'd0, color};

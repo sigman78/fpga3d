@@ -1,9 +1,10 @@
 # Edges worked out in the FPGA: design
 
 *2026-12-20. The plan for the step, written before any hardware. Of its five steps of work
-(at the end) three are done: the model and the library have the list from corners, the
-set-up module gives the model's words in simulation, and the
-divider is written and proved. Nothing of it is in the design on the board yet.*
+(at the end) four are done: the model and the library have the list from corners, the
+divider is written and proved, the set-up module gives the model's words, and it is wired
+into the rasteriser, whose tests and the whole system's pass with corners in simulation.
+Nothing of it is in the design on the board yet.*
 
 Today the PC sends a triangle as numbers that are ready to step with: for each edge where it
 is in the first row and how it moves per row, for each value (depth, colour, texture) where it
@@ -169,7 +170,10 @@ by d, and the divider's proof says a remainder is below the divisor.
    148 clocks for a triangle (109 if one of the short edges has no rows), 436 flip-flops, 631
    lookup tables, one multiplier block, synthesised alone; no proof of its own. Not wired
    into the rasteriser yet.
-4. Wiring: `rast_regs`, the mode bit, the system's tests.
+4. Wiring: `rast_regs`, the mode bit, the system's tests. **Done**
+   (`hist/2026-12-20-corners-wired-in.md`): mode bit 11 in the hardware; the rasteriser's
+   whole test runs a second time with every triangle sent as corners. Not placed and routed,
+   not on the board.
 5. Timing, bitstream, board, measurements; the library sends corners by default.
 
 Each is a step of its own with a walk through the code, as before.
