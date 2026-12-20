@@ -1,0 +1,345 @@
+// A triangle's list from three kept corners: what the rasteriser's parameter
+// list has for a triangle whose stepped values are sent as they are at the
+// corners (rtl/rast/rast_regs.sv, mode bits 11 and 12), made of three
+// corners that are in the memory of corners.
+//
+// What comes out is defined by `gather` in sim/models/raster_model.py, word
+// for word; docs/corners-kept.md says what it is for. A kept corner is 16
+// words in the memory, of which these are in use:
+//
+//   0, 1     x and y, sixteenths of a pixel, signed
+//   2        depth
+//   3, 4     red and green; blue
+//   5..8     u and v in texels, 32 bits each, low half first, signed, 16.16
+//   9, 10    w, how near: 32 bits, not signed
+//
+// and the list's places are:
+//
+//   0..5     x and y of the top corner, the middle one, the bottom one
+//   19..21   their depths
+//   25..30   with shading: their two colour words
+//   43..48   with texture: u at the three, two words each (in perspective: S)
+//   49..54   v the same (in perspective: T)
+//   55..60   in perspective: Q the same
+//   61       with texture and MIP levels: the level's base, `level`
+//
+// The steps:
+//
+//   S_KEYS     x and y of the three corners, in the order their numbers came
+//   S_COMPARE  top to bottom by y, then left to right by x: each pair
+//   S_ORDER    compared (two at the same place stay in the order they came
+//              in); who is first, second, third; and whether that order
+//              turns the triangle over (`swapped`: an odd number of pairs
+//              changed places)
+//   S_COPY     for the top corner, the middle one, the bottom one: its words
+//              0 to 8 that the mode has, each to its place in the list.
+//              Without texture, or in perspective, not words 5 to 8.
+//   in perspective only:
+//   S_W        w of the three
+//   S_SCALE    all three moved left a bit at a time, as long as none has
+//              bit 30 or 31 set (30 times at most): they are Q now. The
+//              nearest corner's Q is then between 2**30 and 2**31 wherever
+//              the triangle is, and what is stepped across it keeps its
+//              bits (it is what a floating point number does with its
+//              exponent, once for the three)
+//   S_Q        Q's six words
+//   S_UV       for each corner, u and then v: its two words, times the
+//              corner's Q, and bits 59 to 28 of the product plus 2**27 are
+//              S (or T): u * Q / 2**28 rounded to the nearest, halves up
+//   S_LEVEL    the level's word
+//   S_END      `done`
+//
+// The product is 32 bits (signed) by 32 (not signed), in four multiplier
+// blocks of 18 by 18: each number's halves, the four products in registers,
+// then their sum. S_UV waits for it:
+//
+//   t          | 0       | 1        | 2         | 3        | 4   | 5        | 6
+//   memory     | <- low  | <- high  |           |          |     |          |
+//   mu         |         | low half | high half |          |     |          |
+//   p_..       |         |          |           | products |     |          |
+//   sum        |         |          |           |          | sum |          |
+//   the list   |         |          |           |          |     | <- low   | <- high
+//
+// A word read from the memory is there in the clock after its address, and
+// a word for the list is written in the clock in which `wr` is high. `done`
+// comes after the last one, never with it. 23 clocks with depth only, 6
+// more with colours, 13 more with u and v; in perspective 46 more than that
+// and one for each bit that w is moved: 118 at most.
+//
+// `numbers`, the mode's four bits and `level` are held from `go` to `done`.
+module rast_gather #(
+    parameter int unsigned NW = 8          // a kept corner's number has this many bits
+) (
+    input  logic            clk,
+    input  logic            rst,           // synchronous, active high
+
+    input  logic            go,            // one clock: make the list of these three corners
+    input  logic [3*NW-1:0] numbers,       // their numbers, the first that came lowest
+    input  logic            shade,
+    input  logic            texture,
+    input  logic            persp,
+    input  logic            mip,
+    input  logic [15:0]     level,         // the level's base, for place 61
+
+    output logic [NW+3:0]   rd_at,         // the memory of corners: a corner's number, and the word within it
+    input  logic [15:0]     rd_data,       // that word, a clock later
+
+    output logic            wr,            // a word for the list
+    output logic [5:0]      wr_at,         // its place
+    output logic [15:0]     wr_data,
+    output logic            done,          // one clock
+    output logic            swapped        // with `done`, and until the next `go`: the three from top
+                                           //   to bottom go round the other way than as they came
+);
+    localparam logic [5:0] P_Z = 6'd19, P_RGB = 6'd25, P_U = 6'd43, P_V = 6'd49, P_Q = 6'd55, P_LOD = 6'd61;
+    localparam logic [3:0] K_Z = 4'd2, K_B = 4'd4, K_U = 4'd5, K_V = 4'd7, K_LAST = 4'd8, K_W = 4'd9;
+
+    typedef enum logic [3:0] {
+        S_IDLE, S_KEYS, S_COMPARE, S_ORDER, S_COPY, S_W, S_SCALE, S_Q, S_UV, S_LEVEL, S_END
+    } state_t;
+
+    state_t     state;
+    logic [1:0] k;        // which corner: in S_KEYS as they came, afterwards from the top
+    logic [3:0] t;        // the step within a state; in S_COPY the word of the corner
+    logic       second;   // S_UV: v, after u
+    logic [4:0] n;        // S_SCALE: how many bits w has been moved
+
+    // A corner's place in the order: y above x, both with their sign bit
+    // turned over, so that comparing them as numbers without a sign gives
+    // the order of the signed ones.
+    logic [2:0][31:0] key;
+    logic             lt10, lt20, lt21;     // the second is before the first, the third before the first, ...
+    logic [2:0][1:0]  order;                // which of the three, as they came, is top, middle, bottom
+
+    logic [2:0][31:0]   q;                  // w, then Q, top to bottom
+    logic signed [31:0] mu;                 // u or v of the corner at hand
+
+    // A word for the list is made ready in registers a clock before it is
+    // written: its place, and either the word or "it is what the memory
+    // gives then".
+    logic        put;
+    logic        from_memory;
+    logic [5:0]  put_at;
+    logic [15:0] put_word;
+
+    assign wr      = put;
+    assign wr_at   = put_at;
+    assign wr_data = from_memory ? rd_data : put_word;
+
+    // The memory's address: the corner at hand, and its word.
+    wire [1:0] which = (state == S_KEYS) ? k : order[k];
+    logic [3:0] word;
+
+    always_comb begin
+        unique case (state)
+            S_KEYS:  word = {3'd0, t[0]};
+            S_COPY:  word = t;
+            S_W:     word = K_W + {3'd0, t[0]};
+            default: word = (second ? K_V : K_U) + {3'd0, t[0]};
+        endcase
+    end
+
+    assign rd_at = {numbers[NW*which +: NW], word};
+
+    // The product: mu (signed) times the corner's Q (not signed), and the
+    // half for rounding.
+    wire [31:0] mq = q[k];
+    logic signed [35:0] p_ll, p_lh, p_hl, p_hh;   // mu's low or high half times Q's low or high half
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic signed [63:0] sum;                      // (of which bits 59 to 28 are the result)
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    always_ff @(posedge clk) begin
+        p_ll <= $signed({2'b00, mu[15:0]}) * $signed({2'b00, mq[15:0]});
+        p_lh <= $signed({2'b00, mu[15:0]}) * $signed({2'b00, mq[31:16]});
+        p_hl <= $signed({{2{mu[31]}}, mu[31:16]}) * $signed({2'b00, mq[15:0]});
+        p_hh <= $signed({{2{mu[31]}}, mu[31:16]}) * $signed({2'b00, mq[31:16]});
+        sum  <= 64'(p_ll) + (64'(p_lh) <<< 16) + (64'(p_hl) <<< 16) + (64'(p_hh) <<< 32) + (64'sd1 <<< 27);
+    end
+
+    // Which word of a corner S_COPY takes after word `t`, or that there is
+    // none: 0, 1, 2; with shading 3, 4; with texture and no perspective 5
+    // to 8.
+    wire copy_uv = texture && !persp;
+    logic       last_word;
+    logic [3:0] next_word;
+
+    always_comb begin
+        last_word = 1'b0;
+        next_word = t + 4'd1;
+        if (t == K_Z && !shade) begin
+            next_word = K_U;
+            last_word = !copy_uv;
+        end
+        if (t == K_B && !copy_uv) last_word = 1'b1;
+        if (t == K_LAST)          last_word = 1'b1;
+    end
+
+    // The place in the list of the corner's word `t`.
+    logic [5:0] place;
+    wire  [5:0] k2 = {3'd0, k, 1'b0};   // two words a corner
+
+    always_comb begin
+        unique case (t)
+            4'd0:    place = k2;
+            4'd1:    place = k2 + 6'd1;
+            4'd2:    place = P_Z + 6'(k);
+            4'd3:    place = P_RGB + k2;
+            4'd4:    place = P_RGB + k2 + 6'd1;
+            4'd5:    place = P_U + k2;
+            4'd6:    place = P_U + k2 + 6'd1;
+            4'd7:    place = P_V + k2;
+            default: place = P_V + k2 + 6'd1;
+        endcase
+    end
+
+    wire [1:0] rank0 = {1'b0, lt10} + {1'b0, lt20};
+    wire [1:0] rank1 = {1'b0, !lt10} + {1'b0, lt21};
+
+    always_ff @(posedge clk) begin
+        done <= 1'b0;
+        put  <= 1'b0;
+        unique case (state)
+            S_IDLE: begin
+                if (go) begin
+                    state <= S_KEYS;
+                    k     <= 2'd0;
+                    t     <= 4'd0;
+                end
+            end
+
+            // x's address, y's address and x, y; the next corner.
+            S_KEYS: begin
+                t <= t + 4'd1;
+                if (t == 4'd1) key[k][15:0]  <= {!rd_data[15], rd_data[14:0]};
+                if (t == 4'd2) begin
+                    key[k][31:16] <= {!rd_data[15], rd_data[14:0]};
+                    t <= 4'd0;
+                    k <= k + 2'd1;
+                    if (k == 2'd2) state <= S_COMPARE;
+                end
+            end
+
+            S_COMPARE: begin
+                lt10  <= key[1] < key[0];
+                lt20  <= key[2] < key[0];
+                lt21  <= key[2] < key[1];
+                state <= S_ORDER;
+            end
+
+            S_ORDER: begin
+                for (int s = 0; s < 3; s++)
+                    order[s] <= (rank0 == 2'(s)) ? 2'd0 : (rank1 == 2'(s)) ? 2'd1 : 2'd2;
+                swapped <= lt10 ^ lt20 ^ lt21;
+                k       <= 2'd0;
+                t       <= 4'd0;
+                state   <= S_COPY;
+            end
+
+            // A word's address in every clock; it is in the list's register
+            // a clock later.
+            S_COPY: begin
+                put         <= 1'b1;
+                from_memory <= 1'b1;
+                put_at      <= place;
+                t           <= next_word;
+                if (last_word) begin
+                    t <= 4'd0;
+                    k <= k + 2'd1;
+                    if (k == 2'd2) begin
+                        k     <= 2'd0;
+                        state <= !texture ? S_END : persp ? S_W : S_LEVEL;
+                    end
+                end
+            end
+
+            // The low half's address, the high half's and the low half, the
+            // high half; the next corner.
+            S_W: begin
+                t <= t + 4'd1;
+                if (t == 4'd1) q[k][15:0] <= rd_data;
+                if (t == 4'd2) begin
+                    q[k][31:16] <= rd_data;
+                    t <= 4'd0;
+                    k <= k + 2'd1;
+                    if (k == 2'd2) begin
+                        k     <= 2'd0;
+                        n     <= 5'd0;
+                        state <= S_SCALE;
+                    end
+                end
+            end
+
+            S_SCALE: begin
+                if (n == 5'd30 || q[0][31:30] != 2'd0 || q[1][31:30] != 2'd0 || q[2][31:30] != 2'd0) begin
+                    state <= S_Q;
+                end else begin
+                    for (int i = 0; i < 3; i++) q[i] <= {q[i][30:0], 1'b0};
+                    n <= n + 5'd1;
+                end
+            end
+
+            S_Q: begin
+                put         <= 1'b1;
+                from_memory <= 1'b0;
+                put_at      <= P_Q + k2 + {5'd0, t[0]};
+                put_word    <= t[0] ? q[k][31:16] : q[k][15:0];
+                t           <= t + 4'd1;
+                if (t[0]) begin
+                    t <= 4'd0;
+                    k <= k + 2'd1;
+                    if (k == 2'd2) begin
+                        k      <= 2'd0;
+                        second <= 1'b0;
+                        state  <= S_UV;
+                    end
+                end
+            end
+
+            S_UV: begin
+                t <= t + 4'd1;
+                if (t == 4'd1) mu[15:0]  <= rd_data;
+                if (t == 4'd2) mu[31:16] <= rd_data;
+                if (t == 4'd5 || t == 4'd6) begin
+                    put         <= 1'b1;
+                    from_memory <= 1'b0;
+                    put_at      <= (second ? P_V : P_U) + k2 + {5'd0, t[0] == 1'b0};
+                    put_word    <= (t == 4'd5) ? sum[43:28] : sum[59:44];
+                end
+                if (t == 4'd6) begin
+                    t      <= 4'd0;
+                    second <= !second;
+                    if (second) begin
+                        k <= k + 2'd1;
+                        if (k == 2'd2) state <= S_LEVEL;
+                    end
+                end
+            end
+
+            S_LEVEL: begin
+                if (mip) begin
+                    put         <= 1'b1;
+                    from_memory <= 1'b0;
+                    put_at      <= P_LOD;
+                    put_word    <= level;
+                end
+                state <= S_END;
+            end
+
+            S_END: begin
+                done  <= 1'b1;
+                state <= S_IDLE;
+            end
+
+            default: state <= S_IDLE;
+        endcase
+        if (rst) begin
+            state <= S_IDLE;
+            done  <= 1'b0;
+            put   <= 1'b0;
+        end
+    end
+
+    // The promise of whoever uses this: no `go` while a list is being made.
+    promise not_go_while_busy (.clk, .rst, .kept(!(go && state != S_IDLE)));
+endmodule
