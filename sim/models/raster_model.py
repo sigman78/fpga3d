@@ -255,6 +255,29 @@ if shading is off and texture on, and after word 54 comes word 61 if
 perspective is off and MIP levels on. The list ends with the last word that
 the mode has (24, 42, 54, 60 or 61), or any word after that one. The PARAM
 register reads as the number of the word that comes next.
+
+The list from corners
+---------------------
+(Not in the hardware yet: docs/edges-in-fpga.md. A model made with
+`corners=True` has it; without, mode bit 11 is not kept, as in the hardware
+of today.)
+
+With mode bit 11 the list begins with the triangle's three corners in place
+of words 0 to 18, and the hardware works those nineteen out:
+
+    0, 1     x and y of the top corner, in sixteenths of a pixel (signed)
+    2, 3     of the middle corner
+    4, 5     of the bottom corner
+    19..     as above
+
+After word 5 comes word 19. When the list is complete, words 0 to 18 are
+made from words 0 to 5 (`corner_words` below) and the triangle is drawn as
+ever; the values' words (19 and on) are the PC's as before, and count from
+the same first pixel, the long edge's in the first row. Nothing is drawn,
+and no triangle counted, if the corners are not in order from top to bottom
+(by y; either order for two with the same y), if no row's centre is between
+the top and the bottom corner on the surface, or if the three are on one
+line. The surface's height is the DST_SIZE register's at that moment.
 """
 
 AW = 24
@@ -293,7 +316,8 @@ MODE_MIP = 128
 MODE_MORTON = 256        # the surface is in Morton order, like a texture
 MODE_FOG = 512
 MODE_TRILINEAR = 1024    # with MIP levels: a mix of two copies of the texture
-MODE_MASK = 0x7FF
+MODE_CORNERS = 2048      # the list begins with the corners (a model made with corners=True only)
+MODE_MASK = 0x7FF        # the bits that the hardware keeps
 TEX_BITS = 8             # the largest texture is 256 x 256
 
 # The parameter words of a triangle, in the order they are written.
@@ -358,8 +382,44 @@ def last_word(mode):
 
 def list_length(mode):
     """How many parameter words a triangle has in this mode."""
-    return 25 + (18 if mode & MODE_SHADE else 0) + (
+    return (12 if mode & MODE_CORNERS else 25) + (18 if mode & MODE_SHADE else 0) + (
         (18 if mode & MODE_PERSP else 12) + (1 if mode & MODE_MIP else 0) if mode & MODE_TEXTURE else 0)
+
+
+def first_row(y):
+    """The first row whose centre is at or below `y` (sixteenths of a pixel)."""
+    return (y + 7) >> 4
+
+
+def corner_edge(a, b, row):
+    """The five words of the edge from corner `a` down to corner `b`, in
+    `row`: x, step, remainder e, n, d (see edge_step). x is the first pixel
+    whose centre is at or to the right of the edge in that row; the
+    remainder counts in 1/dy of a pixel. Whole numbers only: two
+    multiplications and two divisions."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    p = (a[0] - 8) * dy + dx * (16 * row + 8 - a[1]) + 16 * dy - 1
+    x, e = divmod(p >> 4, dy)           # rounded down, also where p is negative
+    step, n = divmod(dx, dy)
+    return [x & M16, step & M16, e, n, dy]
+
+
+def corner_words(corners, height):
+    """Parameter words 0 to 18 from the six corner words, for a surface of
+    `height` rows; or None if there is nothing to draw."""
+    a, b, c = ((signed16(corners[i]), signed16(corners[i + 1])) for i in (0, 2, 4))
+    if not a[1] <= b[1] <= c[1]:
+        return None
+    area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
+    top, bottom = max(first_row(a[1]), 0), min(first_row(c[1]), height)
+    if top >= bottom or area == 0:
+        return None
+    middle = min(max(first_row(b[1]), top), bottom)
+    words = [FLAG_DIR if area < 0 else 0, top, middle - top, bottom - middle]
+    words += corner_edge(a, c, top)
+    words += corner_edge(a, b, top) if middle > top else [0] * 5
+    words += corner_edge(b, c, middle) if bottom > middle else [0] * 5
+    return words
 
 
 def signed32(value):
@@ -475,10 +535,12 @@ def perspective(s, t, q):
 
 
 class RasterModel:
-    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS):
+    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, corners=False):
         """`mem` is indexed by word address, for writing pixels and for
-        reading textures (a word that is not there reads as 0)."""
+        reading textures (a word that is not there reads as 0). `corners`:
+        with the list from corners, which the hardware does not have yet."""
         self.mem = mem
+        self.mode_mask = MODE_MASK | (MODE_CORNERS if corners else 0)
         self.depth = [0] * depth_words   # as a block RAM is after configuration
         self.tex_bits = tex_bits         # the largest texture is 1 << tex_bits texels a side
         self.tex_base = 0
@@ -509,7 +571,7 @@ class RasterModel:
         elif addr == DST_SIZE:
             self.dst_w, self.dst_h = size(value), size(value >> 16)
         elif addr == MODE:
-            self.mode = value & MODE_MASK
+            self.mode = value & self.mode_mask
         elif addr == COLOR:
             self.color = value & M16
         elif addr == FOG_COLOR:
@@ -527,7 +589,14 @@ class RasterModel:
             # (>= and not ==: the mode may have been changed within a list.)
             if self.count >= last_word(self.mode):
                 self.count = 0
+                if self.mode & MODE_CORNERS:
+                    head = corner_words(self.params[:6], self.dst_h)
+                    if head is None:
+                        return
+                    self.params[:P_Z] = head
                 self._triangle()
+            elif self.count == 5 and self.mode & MODE_CORNERS:
+                self.count = P_Z
             elif self.count == P_Z + 5 and not self.mode & MODE_SHADE:
                 self.count = P_U
             elif self.count == P_V + 5 and not self.mode & MODE_PERSP:
@@ -729,8 +798,8 @@ class CachedRasterModel(RasterModel):
     for its texels, whether the depth test then lets it pass or not; the
     cache looks for them in the order of their addresses' lowest two bits."""
 
-    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, sets=CACHE_SETS, ways=1):
-        super().__init__(mem, depth_words, tex_bits)
+    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, sets=CACHE_SETS, ways=1, corners=False):
+        super().__init__(mem, depth_words, tex_bits, corners)
         self.cache = BlockCache(sets, ways)
         self.fetched = []        # numbers of the blocks fetched, in order
         self.since_flush = 0     # what TEX_FETCHES reads

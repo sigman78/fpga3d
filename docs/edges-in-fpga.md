@@ -1,6 +1,8 @@
 # Edges worked out in the FPGA: design
 
-*2026-12-20. Not built: this is the plan for the step, written before any hardware.*
+*2026-12-20. The plan for the step, written before any hardware. Of its five steps of work
+(at the end) the first is done: the model and the library have the list from corners. No
+hardware yet.*
 
 Today the PC sends a triangle as numbers that are ready to step with: for each edge where it
 is in the first row and how it moves per row, for each value (depth, colour, texture) where it
@@ -38,10 +40,16 @@ place of words 0 to 18:
     x and y of the top corner, of the middle one, of the bottom one
 
 each a whole number of sixteenths of a pixel, -32767 to 32767, as the library has them now
-after rounding. Top to bottom means sorted by y, and by x where two have the same y: the PC
-sorts, as it does now. Everything after (depth, colours, texture, the level's word) is as it
-was. Without the bit, the list is the one of today, and both stay: the same triangle sent
-both ways must give the same picture, which is the main test of this step.
+after rounding. Top to bottom means sorted by y; two with the same y may come in either
+order. The PC sorts, as it does now. Everything after (depth, colours, texture, the level's
+word) is as it was. Without the bit, the list is the one of today, and both stay: the same
+triangle sent both ways must give the same picture, which is the main test of this step.
+
+The six words take the list's places 0 to 5, and after word 5 comes word 19. When the list is
+complete the FPGA makes words 0 to 18 from words 0 to 5, in the same places, and draws as
+ever. (Settled in step 1, with the model. It makes the list's count the only thing that the
+mode bit changes while words come in, and says what happens if the bit changes within a
+list without anything more to keep.)
 
 What it saves, at 5 bytes for a list and 2 for a word:
 
@@ -72,7 +80,12 @@ All in whole numbers. With a, b, c the corners from top to bottom, and `height` 
     rows along the first short edge  = middle - top
     rows along the second            = bottom - middle
     direction = sign of (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)
-    nothing to draw if top >= bottom, or if that product is 0
+    nothing to draw if top >= bottom, or if that product is 0,
+                    or if the corners are not in order (a.y <= b.y <= c.y)
+
+Nothing to draw ends the list without a triangle, and none is counted. The check of the order
+is two comparisons, and with it the divider never gets an edge that goes upwards: an edge is
+worked out only if it has rows, and then its dy is above 0.
 
 and for each of three edges (a to c from `top`; a to b from `top` if it has rows; b to c from
 `middle` if it has rows), with (xa, ya) its upper end, dx and dy its extent, `row` its first:
@@ -107,13 +120,13 @@ with these words and with the library's: the same x in every row. The sizes that
   parameters: 33 by 16 bits with 17 bits of quotient here, 64 by 32 in step 3. Proof: for
   small widths, every dividend and divisor (quotient * divisor + remainder is the dividend,
   and the remainder is below the divisor); test: random numbers at the widths used.
-- **`rtl/rast/rast_setup.sv`**, new: keeps the six corner words, and when a list is complete
-  goes through the sums above in order, with one multiplier (17 by 17 bits with signs, one
+- **`rtl/rast/rast_setup.sv`**, new: when a list is complete it takes the six corner words
+  from the list's places 0 to 5 and goes through the sums above in order, with one multiplier (17 by 17 bits with signs, one
   of the chip's 156 blocks, of which the design has 12 in use) and the divider. It writes
   the nineteen words into the parameter list where the engine reads them, one a clock,
   through the same way in as the bus has: nothing is added between the list and the engine.
-- **`rast_regs`**: with the corners bit, the first six words of a list go to the set-up and
-  the count goes on at word 19; the last word starts the set-up, and the set-up starts the
+- **`rast_regs`**: with the corners bit, the count goes from word 5 on to word 19; the last
+  word starts the set-up, and the set-up starts the
   drawing, or ends the list without drawing if there is nothing to draw. "Busy" covers the
   set-up, so the next write waits as it does for a drawing.
 - **`rast_edge`**, `rast_engine`: unchanged.
@@ -144,7 +157,10 @@ by d, and the divider's proof says a remainder is below the divisor.
 
 ## The order of work
 
-1. Model and library: the corners list in Python, tests both ways. No hardware.
+1. Model and library: the corners list in Python, tests both ways. No hardware. **Done**
+   (`hist/2026-12-20-corners-in-the-model.md`): `corner_words` in the model is the
+   definition of what the FPGA works out; a model made with `corners=True` has the list, the
+   library sends it after `Raster.corners(True)`.
 2. `div_serial` with its proof.
 3. `rast_setup` with its test against the model.
 4. Wiring: `rast_regs`, the mode bit, the system's tests.

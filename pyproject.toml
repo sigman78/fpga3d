@@ -22,3 +22,4 @@ package = false
 [tool.pytest.ini_options]
 testpaths = ["sim/cocotb"]
 addopts = "-ra"
+markers = ["once: a test of the rasteriser's model that is run once, not once for each kind of parameter list"]

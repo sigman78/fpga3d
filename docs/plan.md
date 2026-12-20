@@ -408,7 +408,9 @@ start value's one division, taken from the C++ player, makes the library exact o
 triangles tried. **The values stay stepped** (user, the same day; not weights for each pixel:
 `docs/hist/2026-12-20-edges-in-fpga-plan.md`). **Next: the edges in the FPGA**, designed in
 `docs/edges-in-fpga.md` and not built: the PC sends the corners' x and y in place of nineteen
-words, five steps of work from the model to the board. Then the stepped values in the FPGA.
+words, five steps of work from the model to the board. Step 1 of the five is done (model and
+library, `docs/hist/2026-12-20-corners-in-the-model.md`); next the serial divider with its
+proof. Then the stepped values in the FPGA.
 
 Not built, noted on 2026-12-19 when the user asked whether an alpha test or mask could stand
 in for blending: **a stipple mask** ("screen door"). A pixel is thrown away when the alpha is
