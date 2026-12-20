@@ -1,0 +1,49 @@
+// Simulation top for test_rast_setup.py: rast_setup, and what the register
+// block will do with its words: keep them in a list. The test then reads a
+// whole list at once and need not watch every clock. Also counted here: the
+// clocks a set-up takes, and words written twice or to a place past 18.
+module tb_setup (
+    input  logic         clk,
+    input  logic         rst,
+
+    input  logic         go,
+    input  logic [95:0]  corners,
+    input  logic [10:0]  height,
+
+    output logic         busy,
+    output logic         done,
+    output logic         none,
+
+    output logic [303:0] list,        // words 0 to 18 as written, word 0 lowest
+    output logic [18:0]  written,     // which of them, since the last `go`
+    output logic         bad_write,   // a place written twice, or past 18, or a write with `done`
+    output logic [15:0]  clocks       // from `go` to `done`
+);
+    logic        wr;
+    logic [4:0]  wr_at;
+    logic [15:0] wr_data;
+
+    rast_setup u_setup (.*);
+
+    logic counting;
+
+    always_ff @(posedge clk) begin
+        if (done) counting <= 1'b0;
+        if (go) begin                 // (also in the clock of the `done` before)
+            written   <= '0;
+            bad_write <= 1'b0;
+            clocks    <= 16'd0;
+            counting  <= 1'b1;
+        end else if (counting && !done) clocks <= clocks + 16'd1;
+
+        if (wr) begin
+            if (wr_at > 5'd18 || done) bad_write <= 1'b1;
+            else begin
+                list[16*wr_at +: 16] <= wr_data;
+                if (written[wr_at]) bad_write <= 1'b1;
+                written[wr_at] <= 1'b1;
+            end
+        end
+        if (rst) counting <= 1'b0;
+    end
+endmodule

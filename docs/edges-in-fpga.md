@@ -1,7 +1,8 @@
 # Edges worked out in the FPGA: design
 
 *2026-12-20. The plan for the step, written before any hardware. Of its five steps of work
-(at the end) two are done: the model and the library have the list from corners, and the
+(at the end) three are done: the model and the library have the list from corners, the
+set-up module gives the model's words in simulation, and the
 divider is written and proved. Nothing of it is in the design on the board yet.*
 
 Today the PC sends a triangle as numbers that are ready to step with: for each edge where it
@@ -134,6 +135,7 @@ with these words and with the library's: the same x in every row. The sizes that
 Time: six divisions of 17 clocks and eight multiplications, with the bookkeeping about 150
 clocks a triangle, under 2 microseconds; the 26 bytes saved are 7,200 clocks on the line.
 Size, estimated: about 300 flip-flops (96 of them the corners), one multiplier block.
+(As built, step 3: 148 clocks; 436 flip-flops, 631 lookup tables, one multiplier block.)
 
 A promise becomes a proof. `rast_edge` asks its user for n < d and e < d at every step, and
 says "it is the PC's to keep". With the set-up in the FPGA both are remainders of a division
@@ -163,7 +165,10 @@ by d, and the divider's proof says a remainder is below the divisor.
    library sends it after `Raster.corners(True)`.
 2. `div_serial` with its proof. **Done** (`hist/2026-12-20-serial-divider.md`): 55 flip-flops
    at the edge's size, a division in 17 clocks; not used by anything yet.
-3. `rast_setup` with its test against the model.
+3. `rast_setup` with its test against the model. **Done** (`hist/2026-12-20-setup-module.md`):
+   148 clocks for a triangle (109 if one of the short edges has no rows), 436 flip-flops, 631
+   lookup tables, one multiplier block, synthesised alone; no proof of its own. Not wired
+   into the rasteriser yet.
 4. Wiring: `rast_regs`, the mode bit, the system's tests.
 5. Timing, bitstream, board, measurements; the library sends corners by default.
 

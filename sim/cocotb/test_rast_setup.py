@@ -1,0 +1,233 @@
+"""cocotb test for rtl/rast/rast_setup.sv: a triangle's rows and edges
+worked out from its three corners.
+
+Top level is sim/cocotb/tb_setup.sv, which keeps the words the module writes
+in a list, as the register block will. What must come out is the reference
+model's `corner_words` (sim/models/raster_model.py), word for word: that
+function is checked against the library's own edges, row by row, in
+test_raster_model.py. So this test is "the hardware is the model", for
+
+  - triangles around a surface, over the whole range of the numbers, with a
+    flat top or bottom, thinner than a pixel, on one line, between two rows,
+    and any six 16-bit words at all (corners out of order among them);
+  - "nothing to draw": then no word may be written;
+  - the corners and the height changing while the module works: it must have
+    kept its own;
+  - one triangle started in the clock the one before is done;
+  - a reset in the middle.
+
+And how long it takes, which the design (docs/edges-in-fpga.md) had as an
+estimate.
+"""
+
+import random
+import sys
+from pathlib import Path
+
+import cocotb
+from cocotb.clock import Clock
+from cocotb.triggers import FallingEdge
+from cocotb_tools.runner import get_runner
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "sim" / "models"))
+
+import raster_model as rm  # noqa: E402
+
+M16 = 0xFFFF
+LOW, HIGH = -32768, 32767          # what 16 bits hold, in sixteenths of a pixel
+ALL_19 = (1 << 19) - 1
+MOST_CLOCKS = 160                  # a set-up may not take longer (seen: see the test's own report)
+
+
+async def reset(dut):
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+    dut.go.value = 0
+    dut.corners.value = 0
+    dut.height.value = 0
+    dut.rst.value = 1
+    for _ in range(3):
+        await FallingEdge(dut.clk)
+    dut.rst.value = 0
+    await FallingEdge(dut.clk)
+    assert not int(dut.busy.value) and not int(dut.done.value)
+
+
+def packed(words):
+    return sum(word << (16 * place) for place, word in enumerate(words))
+
+
+def cases(rng, count):
+    """Six words of corners and a height. Mostly from top to bottom, as the
+    list asks for; one in ten in any order."""
+    for _ in range(count):
+        kind = rng.choice(["near", "near", "far", "ends", "flat", "thin", "line", "between rows", "any"])
+        if kind == "near":
+            tri = [(rng.randint(-200, 1200), rng.randint(-200, 900)) for _ in range(3)]
+        elif kind == "far":
+            tri = [(rng.randint(LOW, HIGH), rng.randint(LOW, HIGH)) for _ in range(3)]
+        elif kind == "ends":
+            tri = [(rng.choice([LOW, HIGH, 0, 8, -8]), rng.choice([LOW, HIGH, 0, 8, 7, 9, -8, 16 * 1024 + 8])) for _ in range(3)]
+        elif kind == "flat":
+            y = rng.randint(-100, 900)
+            tri = [(rng.randint(-200, 1200), y), (rng.randint(-200, 1200), y), (rng.randint(-200, 1200), rng.randint(-100, 900))]
+        elif kind == "thin":
+            p, q = [(rng.randint(-30000, 30000), rng.randint(-2000, 3000)) for _ in range(2)]
+            t = rng.random()
+            tri = [p, q, (round(p[0] + t * (q[0] - p[0])) + rng.randint(-2, 2), round(p[1] + t * (q[1] - p[1])) + rng.randint(-2, 2))]
+        elif kind == "line":
+            p, d, k = (rng.randint(-300, 300), rng.randint(-300, 300)), (rng.randint(-9, 9), rng.randint(-9, 9)), rng.randint(2, 30)
+            tri = [p, (p[0] + d[0], p[1] + d[1]), (p[0] + k * d[0], p[1] + k * d[1])]
+        elif kind == "between rows":
+            y = 16 * rng.randint(0, 40) + rng.randint(9, 23)       # all three between two rows' centres
+            tri = [(rng.randint(-200, 1200), y + rng.randint(-1, 0)) for _ in range(3)]
+        else:
+            tri = [(rng.randint(LOW, HIGH), rng.randint(LOW, HIGH)) for _ in range(3)]
+        rng.shuffle(tri)
+        if kind == "any" or rng.random() < 0.9:
+            if kind != "any":
+                tri.sort(key=lambda corner: corner[1])
+        words = [part & M16 for corner in tri for part in corner]
+        yield words, rng.choice([0, 1, 30, 48, 240, 480, 1024])
+
+
+async def set_up(dut, rng, words, height, then=None):
+    """One triangle, from `go` to `done`, against the model. `then`: the next
+    one's words and height, to start in the clock of `done`. Returns what the
+    model has for this one (None: nothing to draw) and the clocks it took."""
+    want = rm.corner_words(words, height)
+    if not int(dut.go.value):                          # (else: started with the `done` before)
+        dut.go.value = 1
+        dut.corners.value = packed(words)
+        dut.height.value = height
+        await FallingEdge(dut.clk)
+    dut.go.value = 0
+    clocks = 0
+    while not int(dut.done.value):
+        assert int(dut.busy.value), f"{words}: neither busy nor done"
+        dut.corners.value = rng.getrandbits(96)        # the module has taken them: these must not matter
+        dut.height.value = rng.getrandbits(11)
+        await FallingEdge(dut.clk)
+        clocks += 1
+        assert clocks <= MOST_CLOCKS, f"{words}: no `done` after {clocks} clocks"
+    assert not int(dut.busy.value), f"{words}: busy with `done`"
+    assert clocks == int(dut.clocks.value), f"{words}: {clocks} clocks here, {int(dut.clocks.value)} counted in the bench"
+    assert not int(dut.bad_write.value), f"{words}: a place written twice, or past 18, or with `done`"
+    written, got = int(dut.written.value), int(dut.list.value)
+    if want is None:
+        assert int(dut.none.value), f"{words}, height {height}: nothing to draw, but `none` is low"
+        assert written == 0, f"{words}, height {height}: nothing to draw, but words written: {written:019b}"
+    else:
+        assert not int(dut.none.value), f"{words}, height {height}: `none`, but the model has {want}"
+        assert written == ALL_19, f"{words}, height {height}: words written: {written:019b}"
+        have = [(got >> (16 * place)) & M16 for place in range(19)]
+        assert have == want, f"{words}, height {height}:\n  module {have}\n  model  {want}"
+    if then is not None:
+        dut.go.value = 1
+        dut.corners.value = packed(then[0])
+        dut.height.value = then[1]
+        await FallingEdge(dut.clk)
+    return want, clocks
+
+
+@cocotb.test()
+async def the_model_s_words(dut):
+    """Many triangles of every kind: the words, or nothing, as the model."""
+    await reset(dut)
+    rng = random.Random(41)
+    drawn = nothing = 0
+    least, most = {}, {}
+    todo = list(cases(rng, 6000))
+    for n, (words, height) in enumerate(todo):
+        together = rng.random() < 0.3 and n + 1 < len(todo)
+        want, clocks = await set_up(dut, rng, words, height, then=todo[n + 1] if together else None)
+        if want is None:
+            nothing += 1
+            kind = "nothing"
+        else:
+            drawn += 1
+            kind = f"{sum(1 for rows in want[2:4] if rows)} short edges"
+        least[kind], most[kind] = min(least.get(kind, clocks), clocks), max(most.get(kind, clocks), clocks)
+        if not together:
+            none = int(dut.none.value)
+            for _ in range(rng.choice([0, 0, 1, 3])):
+                await FallingEdge(dut.clk)
+                assert not int(dut.busy.value) and not int(dut.done.value)
+                assert int(dut.none.value) == none, "`none` did not stay"
+                assert int(dut.written.value) in (0, ALL_19) and not int(dut.bad_write.value), "a word written after `done`"
+    assert drawn > 2500 and nothing > 1000, (drawn, nothing)
+    assert set(most) == {"nothing", "1 short edges", "2 short edges"}, most      # (rows at all: one short edge has some)
+    dut._log.info(f"{drawn} triangles with words, {nothing} with nothing to draw; clocks from `go` to `done`: "
+                  + ", ".join(f"{kind} {least[kind]} to {most[kind]}" for kind in sorted(most)))
+
+
+@cocotb.test()
+async def the_examples_of_the_design(dut):
+    """Triangles picked by hand, each with what it is there for."""
+    await reset(dut)
+    rng = random.Random(42)
+    examples = [
+        ("one pixel's worth", [(0, 0), (32, 0), (0, 32)], 48),
+        ("the other way round", [(32, 0), (0, 0), (32, 32)], 48),
+        ("a flat bottom", [(100, 10), (10, 200), (300, 200)], 48),
+        ("the whole range", [(LOW, LOW), (HIGH, 0), (LOW, HIGH)], 1024),
+        ("the whole range, mirrored", [(HIGH, LOW), (LOW, 0), (HIGH, HIGH)], 1024),
+        ("the steepest step there is", [(LOW, 8), (HIGH, 9), (LOW, 40)], 48),
+        ("the steepest the other way", [(HIGH, 8), (LOW, 9), (HIGH, 40)], 48),
+        ("above the surface, reaching in", [(50, LOW), (900, -300), (400, 300)], 48),
+        ("below the surface: nothing", [(50, 16 * 48 + 8), (900, 900), (400, 1000)], 48),
+        ("on one line: nothing", [(0, 0), (160, 160), (320, 320)], 48),
+        ("out of order: nothing", [(0, 100), (160, 0), (320, 320)], 48),
+        ("between two rows: nothing", [(0, 9), (160, 12), (320, 23)], 48),
+        ("a surface of no rows: nothing", [(0, 0), (160, 160), (0, 320)], 0),
+        ("the last row of the largest surface", [(0, 16 * 1023), (HIGH, 16 * 1023 + 8), (0, HIGH)], 1024),
+    ]
+    for name, tri, height in examples:
+        words = [part & M16 for corner in tri for part in corner]
+        want, _clocks = await set_up(dut, rng, words, height)
+        assert (want is None) == name.endswith("nothing"), name
+        await FallingEdge(dut.clk)
+
+
+@cocotb.test()
+async def reset_in_the_middle(dut):
+    """A reset at any clock of a set-up: idle after it, no `done`, and the
+    next triangle is right."""
+    await reset(dut)
+    rng = random.Random(43)
+    words = [part & M16 for corner in [(100, 10), (10, 200), (300, 400)] for part in corner]
+    for at in range(0, 150, 7):
+        dut.go.value = 1
+        dut.corners.value = packed(words)
+        dut.height.value = 48
+        await FallingEdge(dut.clk)
+        dut.go.value = 0
+        for _ in range(at):
+            await FallingEdge(dut.clk)
+        dut.rst.value = 1
+        await FallingEdge(dut.clk)
+        dut.rst.value = 0
+        for _ in range(3):
+            assert not int(dut.busy.value) and not int(dut.done.value), f"reset after {at} clocks"
+            await FallingEdge(dut.clk)
+        other, height = next(cases(rng, 1))
+        await set_up(dut, rng, other, height)
+        await FallingEdge(dut.clk)
+
+
+def test_rast_setup():
+    sim = get_runner("verilator")
+    build_dir = ROOT / "build" / "cocotb" / "rast_setup"
+    sim.build(
+        sources=[
+            ROOT / "sim" / "cocotb" / "tb_setup.sv",
+            ROOT / "rtl" / "rast" / "rast_setup.sv",
+            ROOT / "rtl" / "common" / "div_serial.sv",
+            ROOT / "rtl" / "common" / "promise.sv",
+        ],
+        hdl_toplevel="tb_setup",
+        build_dir=build_dir,
+        build_args=["--timing", "-Wall", "-Wno-fatal"],
+        always=True,
+    )
+    sim.test(hdl_toplevel="tb_setup", test_module="test_rast_setup", build_dir=build_dir, test_dir=build_dir)
