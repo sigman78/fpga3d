@@ -83,6 +83,31 @@
 //                               255 nothing but fog. Reads as 0; a reset does
 //                               not clear the table
 //
+//
+// Corners kept here, and triangles by their numbers (docs/corners-kept.md):
+//   +0x44 RAST_CORNER_AT write  [7:0] the number of the kept corner whose
+//                               first word is written next
+//                        read   [7:0] that number, [11:8] the word within it
+//   +0x48 RAST_CORNER    write  [15:0] the next word of that corner; after
+//                               its last the next corner's first
+//   +0x4C RAST_KIND      [1:0] how the numbers written to RAST_DRAW make
+//                              triangles: 0 (and 3) every three are one; 1
+//                              each with the two before it (a strip); 2 each
+//                              with the first and the one before it (a fan)
+//                        [2]   triangles are left out by the way their
+//                              corners go round on the screen, in the order
+//                              their numbers came (a strip's every second
+//                              triangle counts the other way round)
+//                        [3]   which: 0 those that go clockwise, 1 the others
+//                        A write begins anew: numbers before it are forgotten.
+//   +0x50 RAST_DRAW      write  [7:0] the number of a kept corner; [15] begin
+//                               anew with this one. The number that completes
+//                               a triangle starts it; or, with texture and MIP
+//                               levels on, the word written here after it
+//                               does: the level's base for that triangle.
+//                               (Any write here is followed by a busy clock or
+//                               two, in which the word is looked at.)
+//
 // The parameter words, in order (sim/models/raster_model.py says what the
 // rasteriser does with them, and has the same list as P_ names):
 //    0       [0] direction: 0 the long edge is the left one, 1 the right one
@@ -131,6 +156,27 @@
 // (250 clocks a value), and then the drawing starts. Bit 12 without bit 11
 // changes nothing.
 //
+// A kept corner is 16 words in a memory of 256 corners (four block RAMs):
+//    0, 1    x and y, sixteenths of a pixel, signed
+//    2       depth
+//    3, 4    with shading: red and green in one word, blue in the next
+//    5..8    with texture: u and v in texels, 32 bits each, low half first
+//    9, 10   with texture and perspective: w, how near, 32 bits, not signed
+// The words written to RAST_CORNER are those that the mode has at each
+// word, in this order: after word 2 comes word 5 if shading is off, and a
+// corner ends with the last word the mode has (2, 4, 8 or 10), or any word
+// after that one. What a corner holds before it is written is not defined:
+// reset does not clear the memory.
+//
+// A triangle by numbers is drawn as a list of values at the corners,
+// whatever mode bits 11 and 12 say: rtl/rast/rast_gather.sv makes that list
+// of the three kept corners (it sorts them from top to bottom, and in
+// perspective makes S, T and Q of u, v and w), in 25 to 120 clocks from the
+// write; then the two set-ups run and the drawing starts, as above. Between the two
+// set-ups a triangle that goes round the unwanted way is dropped: nothing
+// is drawn, no triangle counted. The parameter list is at its first word
+// afterwards.
+//
 // Keep this in step with sw/host/raster.py and sim/models/raster_model.py.
 //
 // A write to any of these registers waits until the drawing, clearing or
@@ -143,7 +189,8 @@ module rast_regs #(
     parameter int unsigned AW     = 24,
     parameter int unsigned TB     = 8,     // the largest texture is 2**TB texels a side
     parameter int unsigned BLOCK  = 6,     // a texture's address is a multiple of 2**BLOCK
-    parameter int unsigned PARAMS = 62
+    parameter int unsigned PARAMS = 62,
+    parameter int unsigned NW     = 8      // 2**NW corners are kept
 ) (
     input  logic                   clk,
     input  logic                   rst,        // synchronous, active high
@@ -209,6 +256,10 @@ module rast_regs #(
     localparam logic [7:0] A_COUNTERS = 8'h24;   // the first of them
     localparam logic [7:0] A_FOG_COLOR = 8'h3C;
     localparam logic [7:0] A_FOG_TABLE = 8'h40;
+    localparam logic [7:0] A_CORNER_AT = 8'h44;
+    localparam logic [7:0] A_CORNER    = 8'h48;
+    localparam logic [7:0] A_KIND      = 8'h4C;
+    localparam logic [7:0] A_DRAW      = 8'h50;
     localparam int unsigned COUNTERS  = 6;
 
     // The last word of the depth, of the colours, of the texture
@@ -366,12 +417,99 @@ module rast_regs #(
         .done     (values_done)
     );
 
+    // ---- kept corners, and triangles by their numbers ------------------------------------
+    // The memory of corners is written through a register, like the list:
+    // a word is there two clocks after its write, which is before anything
+    // reads it (`gather` reads its first word four clocks after the write
+    // that starts it, and writes wait while it works).
+    logic [NW-1:0] corner_no;      // the corner that the next word written belongs to
+    logic [3:0]    corner_word;    //   and the word within it
+    wire  [3:0]    corner_last = texture ? (persp ? 4'd10 : 4'd8) : shade ? 4'd4 : 4'd2;
+    logic          keep_we;
+    logic [NW+3:0] keep_at;
+    logic [15:0]   keep_word;
+
+    logic [NW+3:0] kept_at;
+    logic [15:0]   kept_word;
+
+    ram_dual_clock #(.WIDTH(16), .DEPTH(1 << (NW + 4))) u_kept (
+        .wr_clk (clk),
+        .wr_en  (keep_we),
+        .wr_addr(keep_at),
+        .wr_data(keep_word),
+        .rd_clk (clk),
+        .rd_addr(kept_at),
+        .rd_data(kept_word)
+    );
+
+    logic [1:0]      kind;         // RAST_KIND [1:0]: list, strip, fan
+    logic [1:0]      cull;         // RAST_KIND [3:2]: leave out, and which
+    logic [1:0]      seen;         // numbers there are for the next triangle: 0, 1 or 2
+    logic [NW-1:0]   first_no;     // those two
+    logic [NW-1:0]   second_no;
+    logic            odd;          // a strip's every second triangle
+    logic            waiting;      // a triangle has its numbers and waits for its level's word
+    logic [3*NW-1:0] three;        // the triangle that is being made: its numbers, the first that came lowest
+    logic            three_odd;    //   and whether it is a strip's every second one
+    logic [15:0]     level;        //   and its level's word
+    logic            by_numbers;   // the triangle in the set-ups came by numbers: set up from values at the corners
+
+    // For timing, three things wait in registers of their own here:
+    //  - A word written to RAST_DRAW: what it starts is worked out in the
+    //    clock after the write (the bus comes from far away and late), and
+    //    `setting_up` keeps other writes away for that clock.
+    //  - The mode that a triangle's list is made in: a copy taken when the
+    //    triangle starts, which it is safe to take, since the mode cannot
+    //    change while busy. (The mode's own bits go to the engine as well,
+    //    which is not near.)
+    //  - The made list's words on their way to the list: they come straight
+    //    out of the memory of corners, which is slow to give them.
+    logic            draw_we;
+    logic [15:0]     draw_word;
+    logic            g_shade, g_texture, g_persp, g_mip;
+
+    logic        gather_go, gather_wr, gather_done, gather_swapped;
+    logic [5:0]  gather_at;
+    logic [15:0] gather_word;
+    logic        gather_wr_q, gather_done_q;
+    logic [5:0]  gather_at_q;
+    logic [15:0] gather_word_q;
+
+    rast_gather #(.NW(NW)) u_gather (
+        .clk,
+        .rst,
+        .go      (gather_go),
+        .numbers (three),
+        .shade   (g_shade),
+        .texture (g_texture),
+        .persp   (g_persp),
+        .mip     (g_mip),
+        .level,
+        .rd_at   (kept_at),
+        .rd_data (kept_word),
+        .wr      (gather_wr),
+        .wr_at   (gather_at),
+        .wr_data (gather_word),
+        .done    (gather_done),
+        .swapped (gather_swapped)
+    );
+
+    // Left out: the corners, as their numbers came, go round the way that
+    // RAST_KIND does not want. The edges' set-up has the way round of the
+    // sorted three (`left`: not clockwise); the sort and the strip each may
+    // have turned it over.
+    wire left_out = by_numbers && cull[0] && ((setup_left ^ gather_swapped ^ three_odd) == cull[1]);
+
     // `start`, `clear` and `tex_flush` are registers, so the rest sees them
     // one clock after the write (`start` two); `busy` covers those clocks too. `working` is gathered
     // from all over the rasteriser (the depth buffer's part of it sits among
     // 75 block RAMs), so it goes through a flip-flop of its own here before
     // it travels on to the bus and to the rest of the system.
     logic working_q;
+
+    // RAST_DRAW's word with bit 15: the numbers before it do not count.
+    wire [1:0] seen_now = draw_word[15] ? 2'd0 : seen;
+    wire       odd_now  = !draw_word[15] && odd;
 
     assign busy      = working_q || start_next || start || clear || tex_flush || setting_up;
     assign bus_ready = !(bus_write && busy);
@@ -403,17 +541,69 @@ module rast_regs #(
         param_we   <= 1'b0;
         setup_go   <= 1'b0;
         values_go  <= 1'b0;
+        gather_go  <= 1'b0;
+        keep_we    <= 1'b0;
+        draw_we    <= 1'b0;
+        gather_wr_q   <= gather_wr && !rst;
+        gather_at_q   <= gather_at;
+        gather_word_q <= gather_word;
+        gather_done_q <= gather_done && !rst;
         if (param_we) params[16*param_at +: 16] <= param_word;
-        if (setup_wr || values_wr) begin    // (never with a word from the bus: `busy` keeps those away;
-            param_we   <= 1'b1;             //   and never both: one set-up runs after the other)
-            param_at   <= setup_wr ? 6'(setup_at) : values_at;
-            param_word <= setup_wr ? setup_word : values_word;
+        // A word on its way into the list: from one of the three that make
+        // words here, or else from the bus (never both: `busy` keeps the
+        // bus's away; and never two of the three: one runs after the
+        // other). What the word is and where it goes are taken in every
+        // clock, word or no word: so they do not wait for the bus's write
+        // to be decoded, which comes late, and `param_we` alone does.
+        // The same holds for a corner's word and for RAST_DRAW's.
+        param_at   <= setup_wr ? 6'(setup_at) : values_wr ? values_at : gather_wr_q ? gather_at_q : count;
+        param_word <= setup_wr ? setup_word : values_wr ? values_word : gather_wr_q ? gather_word_q : bus_wdata[15:0];
+        keep_at    <= {corner_no, corner_word};
+        keep_word  <= bus_wdata[15:0];
+        if (!draw_we) draw_word <= bus_wdata[15:0];     // (in the clock after its write it is looked at, below)
+        if (setup_wr || values_wr || gather_wr_q) param_we <= 1'b1;
+        // The list of a triangle by numbers is made: on to the edges' set-up.
+        if (gather_done_q && !rst) setup_go <= 1'b1;
+        // A word written to RAST_DRAW, in the clock after its write: a
+        // number, or the level's word of the triangle that has its numbers.
+        if (draw_we && !rst) begin
+            setting_up <= 1'b0;                     // unless a triangle starts, below
+            if (waiting || seen_now == 2'd2) begin
+                if (waiting) level <= draw_word;
+                if (waiting || !(texture && mip)) begin
+                    count      <= '0;
+                    by_numbers <= 1'b1;
+                    {g_shade, g_texture, g_persp, g_mip} <= {shade, texture, persp, mip};
+                    {gather_go, setting_up} <= 2'b11;
+                end
+            end
+            if (waiting) begin
+                waiting <= 1'b0;
+            end else if (seen_now != 2'd2) begin
+                if (seen_now == 2'd0) first_no  <= draw_word[NW-1:0];
+                else                  second_no <= draw_word[NW-1:0];
+                seen <= seen_now + 2'd1;
+                odd  <= odd_now;
+            end else begin                          // the third: a triangle
+                three     <= {draw_word[NW-1:0], second_no, first_no};
+                three_odd <= odd_now;
+                unique case (kind)
+                    2'd1: begin                         // a strip: the last two go on, turned over
+                        first_no  <= second_no;
+                        second_no <= draw_word[NW-1:0];
+                        odd       <= !odd_now;
+                    end
+                    2'd2: second_no <= draw_word[NW-1:0];       // a fan: the first and the last go on
+                    default: seen <= 2'd0;                      // a list: none does
+                endcase
+                waiting <= texture && mip;
+            end
         end
         // The edges' set-up is done: nothing to draw, or on to the values'
         // set-up, or to the drawing. The values' is done: the drawing.
         if (setup_done && !rst) begin
-            if (setup_none)      setting_up <= 1'b0;
-            else if (at_corners) values_go  <= 1'b1;
+            if (setup_none || left_out)        setting_up <= 1'b0;
+            else if (at_corners || by_numbers) values_go  <= 1'b1;
             else begin
                 setting_up <= 1'b0;
                 start_next <= 1'b1;
@@ -428,6 +618,15 @@ module rast_regs #(
             corners     <= 1'b0;
             values      <= 1'b0;
             setting_up  <= 1'b0;
+            by_numbers  <= 1'b0;
+            draw_we     <= 1'b0;
+            corner_no   <= '0;
+            corner_word <= '0;
+            kind        <= '0;
+            cull        <= '0;
+            seen        <= '0;
+            odd         <= 1'b0;
+            waiting     <= 1'b0;
             dst_base    <= '0;
             dst_w       <= 11'(WIDTH);
             dst_h       <= 11'(HEIGHT);
@@ -478,10 +677,9 @@ module rast_regs #(
                 end
                 A_PARAM: begin
                     param_we   <= 1'b1;
-                    param_at   <= count;
-                    param_word <= bus_wdata[15:0];
                     if (count >= last) begin
-                        count <= '0;
+                        count      <= '0;
+                        by_numbers <= 1'b0;
                         if (corners) {setup_go, setting_up} <= 2'b11;
                         else         start_next <= 1'b1;
                     end else if (count == LAST_XY && corners) begin
@@ -498,6 +696,31 @@ module rast_regs #(
                         count <= count + 6'd1;
                     end
                 end
+                A_CORNER_AT: begin
+                    corner_no   <= bus_wdata[NW-1:0];
+                    corner_word <= 4'd0;
+                end
+                A_CORNER: begin
+                    keep_we   <= 1'b1;
+                    if (corner_word >= corner_last) begin
+                        corner_no   <= corner_no + NW'(1);
+                        corner_word <= 4'd0;
+                    end else if (corner_word == 4'd2 && !shade) begin
+                        corner_word <= 4'd5;
+                    end else begin
+                        corner_word <= corner_word + 4'd1;
+                    end
+                end
+                A_KIND: begin
+                    {cull, kind} <= bus_wdata[3:0];
+                    seen         <= 2'd0;
+                    odd          <= 1'b0;
+                    waiting      <= 1'b0;
+                end
+                A_DRAW: begin                       // (looked at in the next clock, above)
+                    draw_we    <= 1'b1;
+                    setting_up <= 1'b1;
+                end
                 default: ;
             endcase
         end
@@ -512,6 +735,8 @@ module rast_regs #(
                                      depth_write, depth_test};
             A_FOG_COLOR: bus_rdata = {16'd0, fog_color};
             A_PARAM:    bus_rdata = {26'd0, count};
+            A_CORNER_AT: bus_rdata = {20'd0, corner_word, 8'(corner_no)};
+            A_KIND:     bus_rdata = {28'd0, cull, kind};
             A_COLOR:    bus_rdata = {16'd0, color};
             A_TEX_BASE: bus_rdata = 32'(tex_base);
             A_TEX_SIZE: bus_rdata = {23'd0, tex_levels, tex_nv, tex_nu};

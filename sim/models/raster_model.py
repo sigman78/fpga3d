@@ -783,6 +783,7 @@ class RasterModel:
         self.mem = mem
         self.nothing = 0                 # lists from corners that had nothing to draw (no register: for the tests)
         self.culled = 0                  # triangles by numbers left out for the way they go round (the same)
+        self.numbered = 0                # triangles by numbers started: drawn, left out, or with nothing to draw
         self.kept = [[0] * 16 for _ in range(KEPT)]   # the kept corners' words
         self.corner_at = self.corner_word = 0         # where the next word written to CORNER goes
         self.kind = 0
@@ -818,18 +819,19 @@ class RasterModel:
         if head is None:
             self.nothing += 1
             return
+        self.params[:P_Z] = head
         if odd is not None and self.kind & KIND_CULL:
             others = bool(head[P_FLAGS] & FLAG_DIR) != odd        # as the numbers came: not clockwise
             if others == bool(self.kind & KIND_OTHERS):
-                self.culled += 1
+                self.culled += 1              # (words 0 to 18 are in the list by then, as in the hardware)
                 return
-        self.params[:P_Z] = head
         if values:
             for place, at_corners, half in corner_values(self.params, self.mode):
                 self.params[place:place + 6] = value_words(corners, head, at_corners, half)
         self._triangle()
 
     def _by_numbers(self, numbers, odd, level=0):
+        self.numbered += 1
         words, swapped = gather([self.kept[n] for n in numbers], self.mode, level)
         for place, word in words.items():
             self.params[place] = word

@@ -45,10 +45,13 @@ BLOCK = rm.TEX_BLOCK
 # Every test's triangles are sent as rows and edges; or (RAST_WAY=corners)
 # as their three corners, for rtl/rast/rast_setup.sv to work the rest out; or
 # (RAST_WAY=values) with each stepped value as it is at the corners too, for
-# rtl/rast/rast_values.sv.
+# rtl/rast/rast_values.sv; or (RAST_WAY=kept) as three corners written into
+# the memory of corners and drawn by their numbers, for rtl/rast/rast_gather.sv
+# to make that list of. (A test that sends a list's words itself sends the
+# list of values at the corners then.)
 WAY = os.environ.get("RAST_WAY", "edges")
-CORNERS, VALUES = WAY != "edges", WAY == "values"
-SET_UP = {"edges": 0, "corners": 160, "values": 160 + 7 * 256}[WAY]     # clocks a triangle's set-up may take
+CORNERS, VALUES, KEPT = WAY != "edges", WAY in ("values", "kept"), WAY == "kept"
+SET_UP = {"edges": 0, "corners": 160, "values": 160 + 7 * 256, "kept": 120 + 160 + 7 * 256}[WAY]     # clocks a triangle's set-up may take
 
 
 def setup(width, height, base):
@@ -56,8 +59,7 @@ def setup(width, height, base):
     model = rm.CachedRasterModel(mem, DEPTH_WORDS, TEX_BITS, sets=CACHE_SETS)
     link = ModelLink(model)
     r = raster.Raster(link, base, width, height)
-    r.corners(CORNERS)
-    r.values(VALUES)
+    r.send_as(WAY)
     return mem, model, link, r
 
 
@@ -220,14 +222,17 @@ async def compare(bench, draw, base=0, width=40, height=30, seed=0, textures=Non
     assert await bench.read(rm.TEX_FETCHES) == model.since_flush
     # The counters. Four are the model's. The busy clocks are those that
     # the bench saw `busy` in, less the one clock by which `busy` is ahead
-    # at each start (of a drawing, and of a set-up from corners that finds
-    # nothing to draw); the cache's are among them, and are at least what its
-    # fetching (64 reads a block) and its forgetting (a clock a place) take.
+    # at each start (of a drawing, of a set-up from corners that finds
+    # nothing to draw, and at each write to RAST_DRAW: a triangle's last one
+    # starts it, and after any other there is one busy clock); the cache's
+    # are among them, and are at least what its fetching (64 reads a block)
+    # and its forgetting (a clock a place) take.
     counted = {addr: await bench.read(addr) for addr in model.counters}
     assert counted == model.counters, f"counters: hardware {counted}, model {model.counters}"
     clocks, waited = await bench.read(rm.CLOCKS), await bench.read(rm.CACHE_CLOCKS)
     orders = [value for addr, value in link.sent if addr == rm.CTRL]
-    starts = model.counters[rm.TRIANGLES] + model.nothing + sum(1 for value in orders if value & 3)
+    starts = model.counters[rm.TRIANGLES] + model.nothing + model.culled + sum(1 for value in orders if value & 3)
+    starts += sum(1 for addr, _value in link.sent if addr == rm.DRAW) - model.numbered
     flushes = sum(1 for value in orders if value & rm.CTRL_FLUSH_TEX)
     assert clocks == bench.busy_clocks - starts, f"{clocks} clocks counted, {bench.busy_clocks} busy, {starts} starts"
     assert 64 * model.counters[rm.FETCHED] + flushes * 2**CACHE_SETS <= waited <= clocks - model.counters[rm.TRIANGLES]
@@ -1170,6 +1175,306 @@ async def lists_of_values_at_the_corners(dut):
 
 
 @cocotb.test()
+async def triangles_by_numbers(dut):
+    """Corners kept in the memory of corners and drawn by their numbers
+    (whichever way the rest of this file sends its triangles): a grid whose
+    corners are kept once, as strips, as a list and as fans; with colours,
+    with a texture, in perspective with the level's word after each
+    completing number; triangles left out by the way they go round; numbers
+    begun anew; nothing to draw; corners of any words drawn in any mode;
+    and lists of the other kinds in between. Then how long writes wait, and
+    a reset in the middle."""
+    across, down = 5, 4
+    at = lambda i, j: j * (across + 1) + i  # noqa: E731
+    squares = [(i, j) for j in range(down) for i in range(across)]
+    as_list = [k for i, j in squares for k in (at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1))]
+    strips = [[at(i, j + k) for i in range(across + 1) for k in (0, 1)] for j in range(down)]
+    fans = [[at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)] for i, j in squares]
+
+    def draw(r, rng):
+        r.clear_depth()
+        r.texture(TEX_A, 16)
+        model = r.link.model
+        points = [(i * r.width / across + rng.uniform(-2, 2), j * r.height / down + rng.uniform(-2, 2), rng.randrange(65536))
+                  for j in range(down + 1) for i in range(across + 1)]
+        colors = [tuple(rng.randrange(256) for _ in range(3)) for _ in points]
+        uvs = [(rng.uniform(-40, 80), rng.uniform(-40, 80)) for _ in points]
+        ws = [rng.uniform(3, 40) for _ in points]
+        count = 2 * across * down
+
+        def all_kinds(first, **more):
+            """The grid three times over: strips, a list, fans."""
+            drawn = 0
+            for strip in strips:
+                drawn += r.draw([first + k for k in strip], "strip", **more)
+            drawn += r.draw([first + k for k in as_list], "list", **more)
+            for fan in fans:
+                drawn += r.draw([first + k for k in fan], "fan", **more)
+            assert drawn == 3 * count
+            return drawn
+
+        # Depth only, one colour; with colours; with a texture; in perspective; with levels.
+        before = model.read(rm.TRIANGLES)
+        r.keep(0, points)
+        all_kinds(0, color=0x1234)
+        r.keep(40, points, colors)
+        all_kinds(40)
+        r.keep(230, points, colors, uvs)                         # (the numbers go round past 255)
+        all_kinds(230)
+        r.nearest(2)
+        r.keep(100, points, colors, uvs, ws)
+        all_kinds(100)
+        r.texture(TEX_A, 16, levels=True)
+        r.trilinear(True)
+        all_kinds(100)                                           # the level's word after each completing number
+        r.keep(140, points, uvs=uvs)
+        all_kinds(140)                                           # and without perspective
+        r.trilinear(False)
+        r.texture(TEX_A, 16)
+        assert model.read(rm.TRIANGLES) == before + 6 * 3 * count and model.culled == 0
+
+        # Left out by the way they go round: the list's triangles and the
+        # fans go clockwise, the strips the other way.
+        r.clear_depth()
+        before = model.read(rm.TRIANGLES)
+        all_kinds(40, leave_out="clockwise")
+        assert (model.read(rm.TRIANGLES) - before, model.culled) == (count, 2 * count)
+        r.clear_depth()
+        all_kinds(40, leave_out="anticlockwise")
+        assert (model.read(rm.TRIANGLES) - before, model.culled) == (3 * count, 3 * count)
+
+        # Numbers that make no triangle, begun anew by RAST_KIND and by bit 15; and the registers read back.
+        before = model.read(rm.TRIANGLES)
+        r.link.write(raster.RAST_KIND, 0)                        # (a fan was the last: it would go on)
+        r.link.write(raster.RAST_DRAW, 41)
+        r.link.write(raster.RAST_DRAW, 47)
+        r.link.write(raster.RAST_KIND, 0)
+        for number in (40, 41, 46, 42 | raster.DRAW_ANEW, 43):
+            r.link.write(raster.RAST_DRAW, number)
+        r.link.write(raster.RAST_CORNER_AT, 77)
+        for number in (0x7F00 | 49, 40, 41, 46):                 # (the upper half of a number is not looked at, but for bit 15)
+            r.link.write(raster.RAST_DRAW, number)
+        r._sent.pop(raster.RAST_KIND, None)
+        r._kept_at = None
+        assert model.read(rm.TRIANGLES) == before + 3 and model.read(rm.CORNER_AT) == 77 and model.read(rm.KIND) == 0
+
+        # Nothing to draw: three corners on a line, and a triangle below the surface.
+        nothing = model.nothing
+        r.keep(200, [(1, 1, 5), (11, 11, 5), (21, 21, 5), (5, r.height + 1, 5), (15, r.height + 9, 5), (9, r.height + 20, 5)])
+        r.draw([200, 201, 202, 203, 204, 205])
+        assert model.nothing == nothing + 2 and model.read(rm.TRIANGLES) == before + 3
+
+        # Corners of any words, drawn in any mode, any kind, any numbers.
+        r.clear_depth()
+        word = lambda: rng.getrandbits(16)  # noqa: E731
+        about = lambda limit: rng.choice([rng.randint(-99, 16 * limit + 99), rng.randint(-99, 16 * limit + 99), word()]) & 0xFFFF  # noqa: E731
+        for number in range(16):
+            r.link.write(raster.RAST_CORNER_AT, number)
+            r._set_mode((raster.MODE_SHADE, raster.MODE_TEXTURE, raster.MODE_PERSP), (True, True, True))
+            words = [about(r.width), about(r.height)] + [word() for _ in range(7)]
+            w = rng.getrandbits(rng.randint(1, 32))
+            r._block(raster.RAST_CORNER, words + [w & 0xFFFF, w >> 16])
+        for _ in range(60):
+            shade, texture, persp, mip = (rng.random() < 0.5 for _ in range(4))
+            r._set_mode((raster.MODE_SHADE, raster.MODE_TEXTURE, raster.MODE_PERSP, raster.MODE_MIP, raster.MODE_FILTER),
+                        (shade, texture, persp, mip, rng.random() < 0.5))
+            if rng.random() < 0.3:
+                r.texture(TEX_A, rng.choice(TEXTURE_SIZES[TEX_A]), levels=rng.random() < 0.6)
+            r.link.write(raster.RAST_COLOR, word())
+            kind = rng.randrange(16)
+            r.link.write(raster.RAST_KIND, kind)
+            seen = 0
+            for _ in range(rng.randint(3, 12)):
+                number = rng.randrange(16) | rng.getrandbits(7) << 8 | (rng.random() < 0.15) << 15
+                r.link.write(raster.RAST_DRAW, number)
+                seen = (0 if number & raster.DRAW_ANEW else seen) + 1
+                if seen == 3:                                     # a triangle
+                    seen = 2 if kind & 3 in (1, 2) else 0
+                    if texture and mip:
+                        r.link.write(raster.RAST_DRAW, word())    # its level: any word, bit 15 too
+        r._sent.clear()                                           # (what the library believes is sent no longer holds)
+        r._set(raster.RAST_MODE, r._mode)
+        r._kept_at = None
+
+        # And the other kinds of list afterwards, and by numbers again.
+        r._set_mode((raster.MODE_SHADE, raster.MODE_TEXTURE, raster.MODE_PERSP, raster.MODE_MIP), (False,) * 4)
+        r.depth(test=False)
+        for way, colour in (("edges", 0x8888), ("corners", 0x9999), ("values", 0xAAAA), ("kept", 0xBBBB)):
+            r.send_as(way)
+            r.triangle((2, 2, 1), (38, 2, 1), (2, 28, 1), color=colour)
+        # By numbers a triangle is set up from values at the corners whatever
+        # mode bits 11 and 12 say; and a list that was begun is at its first
+        # word again afterwards.
+        r.send_as("edges")
+        r.keep(60, [(2, 2, 1), (38, 2, 1), (2, 28, 1)])
+        r.link.write(raster.RAST_PARAM, 0x1111)
+        r.link.write(raster.RAST_PARAM, 0x2222)
+        assert model.read(rm.PARAM) == 2 and not model.read(rm.MODE) & (rm.MODE_CORNERS | rm.MODE_VALUES)
+        r.draw([60, 61, 62], color=0xCCCC)
+        assert model.read(rm.PARAM) == 0
+        r.triangle((38, 28, 1), (38, 2, 1), (2, 28, 1), color=0xEEEE)
+        # Leaving out is for triangles by numbers: a list is drawn whichever way it goes round.
+        before = model.read(rm.TRIANGLES)
+        for kind in (rm.KIND_CULL, rm.KIND_CULL | rm.KIND_OTHERS):
+            r.link.write(raster.RAST_KIND, kind)
+            for way in ("edges", "corners", "values"):
+                r.send_as(way)
+                r.triangle((2, 2, 1), (38, 2, 1), (2, 28, 1), color=0xFFFF)
+                r.triangle((2, 2, 1), (2, 28, 1), (38, 2, 1), color=0xFFFF)
+        r._sent.pop(raster.RAST_KIND, None)
+        assert model.read(rm.TRIANGLES) == before + 12
+        # The same where a triangle by numbers starts at its level's word:
+        # after a list, with a list begun. And a triangle that waits for
+        # that word is forgotten at a write to RAST_KIND.
+        r.send_as("edges")
+        r.texture(TEX_A, 16, levels=True)
+        corners = [(2, 2, 1), (38, 2, 1), (2, 28, 1), (38, 28, 1)]
+        uvs = [(0, 0), (16, 0), (0, 16), (16, 16)]
+        r.keep(64, corners, uvs=uvs)
+        r.triangle(*corners[:3], uvs=uvs[:3])
+        r.link.write(raster.RAST_PARAM, 0x3333)
+        before = model.read(rm.TRIANGLES)
+        assert r.draw([64, 65, 66]) == 1 and model.read(rm.PARAM) == 0 and model.read(rm.TRIANGLES) == before + 1
+        r.triangle(*corners[1:], uvs=uvs[1:])
+        for number in (64, 65, 66):
+            r.link.write(raster.RAST_DRAW, number)
+        assert model.read(rm.TRIANGLES) == before + 2
+        r.link.write(raster.RAST_KIND, 0)
+        r._sent.pop(raster.RAST_KIND, None)
+        assert r.draw([65, 67, 66]) == 1 and model.read(rm.TRIANGLES) == before + 3
+        r.texture(TEX_A, 16)
+        r.depth()
+
+    bench = Bench(dut, stall=0.3, seed=9)
+    await bench.start()
+    writes = await compare(bench, draw, 0x3000, 40, 30, textures=some_textures(random.Random(1)))
+    colours = [data for _addr, data in bench.log]
+    assert writes > 8000 and all(colours.count(c) > 100 for c in (0x1234, 0x8888, 0x9999, 0xAAAA, 0xBBBB, 0xCCCC, 0xEEEE))
+
+    # The registers: what is kept of a write, and after a reset.
+    await bench.wait()
+    for value in (0, 1, 6, 0xF, 0xFFFFFFF5):
+        assert await bench.write(rm.KIND, value) == 0
+        assert await bench.read(rm.KIND) == value & 0xF
+    assert await bench.write(rm.KIND, 0) == 0
+    assert await bench.write(rm.MODE, rm.MODE_SHADE | rm.MODE_TEXTURE | rm.MODE_PERSP) == 0
+    assert await bench.write(rm.CORNER_AT, 0x3FE) == 0                # eight bits of it: 254
+    for number in (254, 255, 0):
+        for place in range(11):
+            assert await bench.read(rm.CORNER_AT) == place << 8 | number
+            assert await bench.write(rm.CORNER, 0) == 0
+    assert await bench.read(rm.CORNER_AT) == 1
+    assert await bench.read(rm.CORNER) == 0 and await bench.read(rm.DRAW) == 0     # nothing to read there
+    # The words a corner has in each mode; and a word after a mode's last
+    # (the mode changed in the middle of a corner) ends the corner too.
+    for mode, places in ((0, [0, 1, 2]), (rm.MODE_SHADE, [0, 1, 2, 3, 4]), (rm.MODE_TEXTURE, [0, 1, 2, 5, 6, 7, 8]),
+                         (rm.MODE_PERSP, [0, 1, 2]), (rm.MODE_SHADE | rm.MODE_PERSP, [0, 1, 2, 3, 4]),
+                         (rm.MODE_SHADE | rm.MODE_TEXTURE, list(range(9))), (rm.MODE_TEXTURE | rm.MODE_PERSP, [0, 1, 2, 5, 6, 7, 8, 9, 10])):
+        assert await bench.write(rm.MODE, mode) == 0
+        assert await bench.write(rm.CORNER_AT, 7) == 0
+        for place in places:
+            assert await bench.read(rm.CORNER_AT) == place << 8 | 7, f"mode {mode:#x}"
+            assert await bench.write(rm.CORNER, 0) == 0
+        assert await bench.read(rm.CORNER_AT) == 8, f"mode {mode:#x}"
+    for there, mode in ((6, 0), (9, rm.MODE_SHADE), (10, rm.MODE_SHADE | rm.MODE_TEXTURE), (3, 0), (4, 0)):
+        assert await bench.write(rm.MODE, rm.MODE_SHADE | rm.MODE_TEXTURE | rm.MODE_PERSP) == 0
+        assert await bench.write(rm.CORNER_AT, 30) == 0
+        for _ in range(there):
+            assert await bench.write(rm.CORNER, 0) == 0
+        assert await bench.write(rm.MODE, mode) == 0
+        assert await bench.read(rm.CORNER_AT) == there << 8 | 30
+        assert await bench.write(rm.CORNER, 0) == 0
+        assert await bench.read(rm.CORNER_AT) == 31
+
+    # A write behind the number that completes a triangle waits for the
+    # list to be made, both set-ups and the drawing: 25 clocks more than
+    # behind the same triangle sent as a list of values at the corners. A
+    # corner's word waits like any other write. Behind a triangle with
+    # nothing to draw, or one that is left out: the list and the edges'
+    # set-up only.
+    async def corners(first, xys, mode=0):
+        assert await bench.write(rm.MODE, mode) == 0
+        assert await bench.write(rm.CORNER_AT, first) == 0
+        for x, y in xys:
+            for word in (16 * x, 16 * y, 0) + ((0, 0) if mode & rm.MODE_SHADE else ()):
+                assert await bench.write(rm.CORNER, word) == 0
+
+    six_pixels = [(2, 2), (6, 2), (2, 6)]
+    waits = {}
+    for name, mode, kind, xys, pixels in (("depth only", 0, 0, six_pixels, 6), ("with colours", rm.MODE_SHADE, 0, six_pixels, 6),
+                                          ("nothing to draw", 0, 0, [(1, 1), (2, 2), (3, 3)], 0),
+                                          ("left out", 0, rm.KIND_CULL, six_pixels, 0),
+                                          ("the other way left out", 0, rm.KIND_CULL | rm.KIND_OTHERS, six_pixels, 6)):
+        await corners(9, xys, mode)
+        assert await bench.write(rm.KIND, kind) == 0
+        before = len(bench.log)
+        for number in (9, 10):
+            assert await bench.write(rm.DRAW, number) == 0
+            await ClockCycles(dut.clk, 3)                             # (busy for two clocks after any number)
+            await FallingEdge(dut.clk)
+            assert await bench.read(rm.CTRL) == 0                     # two numbers are no triangle
+        assert await bench.write(rm.DRAW, 11) == 0
+        assert await bench.read(rm.CTRL) == 1
+        waits[name] = await bench.write(rm.CORNER, 0x55)              # a corner's word: it waits too
+        assert await bench.read(rm.CORNER_AT) == 1 << 8 | 12
+        await bench.wait()
+        assert len(bench.log) - before == pixels and not bench.errors, name
+    dut._log.info(f"a write behind a triangle of six pixels drawn by numbers waited: {waits}")
+    assert 148 + 250 + 25 < waits["depth only"] < 148 + 250 + 25 + 120
+    assert abs(waits["with colours"] - waits["depth only"] - 3 * 249 - 6) < 20
+    # (The edges' set-up of this triangle is 111 clocks: it has a flat side, so one edge has no rows.)
+    assert 25 <= waits["nothing to draw"] <= 25 + 12 and 25 + 100 <= waits["left out"] <= 25 + 160
+    assert abs(waits["the other way left out"] - waits["depth only"]) < 20
+
+    # A reset in the middle of making the list, of either set-up or of the
+    # drawing: not busy after it, the registers are 0 again, the corners
+    # are still there (a memory is not cleared), and the next triangle is
+    # taken and drawn.
+    # Once while a triangle waits for its level's word: it is forgotten.
+    # After it a shaded triangle sent as a list from corners (not of
+    # values) is set up as such a list: nothing is "by numbers" any more.
+    mem, _model, link, r = setup(40, 30, 0x3000)
+    r.send_as("corners")
+    r.depth(test=False)
+    r.triangle((20, 3, 1), (33, 9, 1), (22, 14, 1), colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)])
+    a_list, its_writes = list(link.sent), list(mem.log)
+    assert len(its_writes) > 40
+    await corners(24, [(2, 2), (12, 2), (2, 4)])                      # nine pixels: not the six of the other
+    for after in (None, 1, 5, 12, 22, 24, 30, 100, 200, 500, 900, 1170):
+        await corners(20, six_pixels, rm.MODE_SHADE)
+        assert await bench.write(rm.CORNER, 0) == 0                   # and the first word of corner 23
+        assert await bench.write(rm.KIND, rm.KIND_STRIP | rm.KIND_CULL | rm.KIND_OTHERS) == 0
+        if after is None:
+            assert await bench.write(rm.MODE, rm.MODE_TEXTURE | rm.MODE_MIP) == 0
+        for number in (20, 21, 22):
+            assert await bench.write(rm.DRAW, number) <= 2            # (a number is two busy clocks)
+        await ClockCycles(dut.clk, after or 3)
+        await FallingEdge(dut.clk)
+        assert int(dut.busy.value) == (after is not None)
+        dut.rst.value = 1
+        await ClockCycles(dut.clk, 2)
+        await FallingEdge(dut.clk)
+        dut.rst.value = 0
+        for _ in range(2**CACHE_SETS + 20):          # (after a reset the texture cache empties itself: busy for that long)
+            await FallingEdge(dut.clk)
+        assert not int(dut.busy.value), f"still busy after a reset {after} clocks in"
+        assert await bench.read(rm.KIND) == 0 and await bench.read(rm.CORNER_AT) == 0 and await bench.read(rm.PARAM) == 0
+        before = len(bench.log)
+        for addr, value in a_list:
+            await bench.write(addr, value)
+        await bench.wait()
+        assert bench.log[before:] == its_writes, f"a list from corners after a reset {after} clocks in"
+        for addr, value in ((rm.DST_BASE, 0x3000), (rm.DST_SIZE, 30 << 16 | 40), (rm.MODE, 0), (rm.COLOR, 0xDDDD)):
+            assert await bench.write(addr, value) == 0
+        before = len(bench.log)
+        # (A strip was begun before the reset, with two numbers still held: they are forgotten.)
+        for number in (25, 26, 24):
+            assert await bench.write(rm.DRAW, number) <= 2
+        await bench.wait()
+        assert [data for _addr, data in bench.log[before:]] == [0xDDDD] * 9 and not bench.errors
+
+
+@cocotb.test()
 async def lists_from_corners(dut):
     """The list that begins with the corners (whichever way the rest of this
     file sends its triangles): triangles of every shape; lists with nothing
@@ -1370,7 +1675,10 @@ async def speed(dut):
         """The clocks that two triangles' set-up takes for values on top of
         the depth, where the FPGA works them out: 249 for a colour, 255 for
         one of the texture's numbers (rtl/rast/rast_values.sv)."""
-        return 2 * (249 * colours + 255 * numbers) if VALUES else 0
+        clocks = 2 * (249 * colours + 255 * numbers) if VALUES else 0
+        if KEPT:     # and making the list of the kept corners: 6 for the colours, 13 for u and v, 46 for S, T and Q
+            clocks += 2 * (6 * (colours > 0) + 13 * (numbers > 0) + 46 * (numbers == 3))
+        return clocks
 
     # The same with a colour per corner and dithering: not a clock more
     # for the drawing.
@@ -1457,7 +1765,10 @@ async def speed(dut):
     dut._log.info(f"a mix of two levels: {two - one} clocks more for {2 * pixels} pixels")
     assert one + 2 * pixels <= two <= one + 2 * pixels + BLOCK + 40
     assert await clocks_for(trilinear=True, levels=False) == one
-    assert await clocks_for(trilinear=True, mip=False) == one
+    # (By numbers a triangle with levels has its level's word, and a word
+    # written to RAST_DRAW that starts nothing is two busy clocks: four
+    # triangles here.)
+    assert await clocks_for(trilinear=True, mip=False) == one - (4 * 2 if KEPT else 0)
     plain = await clocks_for(trilinear=False, texture=False)
     assert await clocks_for(trilinear=True, texture=False) == plain < one
 
@@ -1472,6 +1783,7 @@ def run(tex_bits, cache_sets, only=None, way="edges"):
             rtl / "rast" / "rast_regs.sv",
             rtl / "rast" / "rast_setup.sv",
             rtl / "rast" / "rast_values.sv",
+            rtl / "rast" / "rast_gather.sv",
             rtl / "common" / "div_serial.sv",
             rtl / "rast" / "rast_engine.sv",
             rtl / "rast" / "rast_edge.sv",
@@ -1518,6 +1830,12 @@ def test_rasteriser_corners():
 def test_rasteriser_values():
     """And once more with every stepped value sent as it is at the corners."""
     run(7, 6, way="values")
+
+
+def test_rasteriser_kept():
+    """And with every triangle as three corners kept in the FPGA and their
+    three numbers."""
+    run(7, 6, way="kept")
 
 
 def test_rasteriser_smallest_cache():

@@ -873,6 +873,23 @@ class Raster:
         self._set_mode((MODE_CORNERS, MODE_VALUES), (way != "edges", way in ("values", "kept")))
         self._by_numbers = way == "kept"
 
+    @property
+    def by_numbers(self):
+        """Whether triangles go as kept corners and their numbers
+        (send_as("kept")). A program that has corners to share then does
+        better with keep() and draw() than with triangle()."""
+        return self._by_numbers
+
+    def free(self, count):
+        """The first of `count` numbers in a row that triangle() will not
+        take for its own corners (it takes three for each triangle, round
+        and round all 256), for keep()."""
+        if not 0 < count <= KEPT:
+            raise ValueError(f"1 to {KEPT} corners")
+        first = self._next
+        self._next = (self._next + count) % KEPT
+        return first
+
     def nearest(self, distance):
         """The distance from the eye that no corner given to keep() is
         nearer than (1 at first): a corner there is kept with w = 2**31,
@@ -1270,6 +1287,37 @@ def icosahedron():
     return solid(v, neighbours(v))
 
 
+def ball(times=1):
+    """A ball: an icosahedron with each face cut into four, `times` times
+    over, and the new corners pushed out to the ball's surface: 80 faces
+    on 42 corners for 1, 320 on 162 for 2. A corner has one place in the
+    texture for all its faces (the texture is laid flat across the ball,
+    as a slide is shown on it, and is seen mirrored on its back): so a
+    corner is the same corner in every face that has it, and a design
+    that keeps corners needs each only once."""
+    def on_surface(point):
+        length = math.hypot(*point)
+        return tuple(part / length for part in point)
+
+    vertices, faces, _uvs = icosahedron()
+    vertices = [on_surface(v) for v in vertices]
+    for _ in range(times):
+        between, cut = {}, []
+
+        def middle(i, j):
+            if (min(i, j), max(i, j)) not in between:
+                between[min(i, j), max(i, j)] = len(vertices)
+                vertices.append(on_surface([(a + b) / 2 for a, b in zip(vertices[i], vertices[j])]))
+            return between[min(i, j), max(i, j)]
+
+        for i, j, k in faces:
+            ij, jk, ki = middle(i, j), middle(j, k), middle(k, i)
+            cut += [(i, ij, ki), (ij, j, jk), (ki, jk, k), (ij, jk, ki)]
+        faces = cut
+    place = lambda m: (0.5 + vertices[m][0] / 2, 0.5 - vertices[m][1] / 2)  # noqa: E731
+    return solid(vertices, faces, [tuple(place(m) for m in face) for face in faces])
+
+
 def texture_crate(size=64):
     """Planks in a frame, with a brace across: rows of 16-bit colours."""
     from gfx import rgb
@@ -1345,6 +1393,11 @@ def draw_frieze(r, size, perspective=True, slide=0.0, far=9.5, bottom=2.3, top=3
     texels = 2 * half / (top - bottom) * height                     # across the band, at the texture's own shape
     corners = [(-half, top, far), (half, top, far), (half, bottom, far), (-half, bottom, far)]
     uvs = [(slide, 0), (slide + texels, 0), (slide + texels, height), (slide, height)]
+    if r.by_numbers:        # (a kept corner's u is not moved by whole textures for it: that is done here)
+        uvs = [(u - slide // width * width, v) for u, v in uvs]
+        first = r.free(4)
+        r.keep(first, [project(c, r.width, r.height) for c in corners], uvs=uvs, ws=[far] * 4 if perspective else None)
+        return r.draw(range(first, first + 4), "fan")
     for i, j, k in ((0, 1, 2), (0, 2, 3)):
         more = {"ws": [far] * 3} if perspective else {}
         r.triangle(*(project(corners[m], r.width, r.height) for m in (i, j, k)), uvs=[uvs[m] for m in (i, j, k)], **more)
@@ -1390,6 +1443,11 @@ def draw_floor(r, texture, perspective=True, level=-2.6, near=5.2, far=20.0, rep
     half = lambda z: 1.05 * z * r.width / (2 * FOCAL)  # noqa: E731
     corners = [(-half(near), level, near), (half(near), level, near), (half(far), level, far), (-half(far), level, far)]
     uvs = [(x * texture / repeat, -(z + slide % repeat) * texture / repeat) for x, _y, z in corners]
+    if r.by_numbers:        # four kept corners, and a fan of their numbers
+        first = r.free(4)
+        r.keep(first, [project(c, r.width, r.height) for c in corners], uvs=uvs,
+               ws=[z for _x, _y, z in corners] if perspective else None)
+        return r.draw(range(first, first + 4), "fan")
     for i, j, k in ((0, 1, 2), (0, 2, 3)):
         more = {"ws": [corners[m][2] for m in (i, j, k)]} if perspective else {}
         r.triangle(*(project(corners[m], r.width, r.height) for m in (i, j, k)), uvs=[uvs[m] for m in (i, j, k)], **more)
@@ -1409,7 +1467,19 @@ def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False
     `texture`: the size of the texture that is in use, if the solid is
     to show it; the light's colour then multiplies the texture's. With
     `perspective` each corner's distance from the eye goes along, and the
-    texture lies on the faces as on a real solid."""
+    texture lies on the faces as on a real solid.
+
+    Where triangles go by numbers (Raster.by_numbers), each corner is
+    kept once for all the faces that have it with the same colour and
+    the same place in the texture. A solid that is `smooth` and `round_`
+    and has fewer such corners than faces goes as a classic program gives
+    a mesh to its graphics card: all its corners, then all its faces as a
+    list of numbers, and the FPGA leaves out the faces on the far side by
+    the way they go round. (The PC has then no use for the faces' own
+    directions. The number returned is its count of the near side all the
+    same, which can differ from the FPGA's by a face seen edge on.) For
+    the other solids the PC leaves out the far side itself, and keeps the
+    near side's corners only: fewer bytes."""
     from gfx import rgb
 
     vertices, faces, face_uvs = shape
@@ -1423,13 +1493,18 @@ def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False
         return tuple(min(255, int(part * level)) for part in colour)
 
     drawn = 0
+    shared = r.by_numbers
+    mesh = shared and smooth and round_   # all faces may go, for the FPGA to leave out the far side
+    listed = []                           # by numbers: each face's three corners as kept, which of the solid's, its colour, away
+    clockwise, widest = None, 0.0         # which way round the near side's faces go on the screen
     for (i, j, k), uv in zip(faces, face_uvs):
         a, b, c = points[i], points[j], points[k]
         u = [b[m] - a[m] for m in range(3)]
         v = [c[m] - a[m] for m in range(3)]
         n = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
-        if sum(n[m] * a[m] for m in range(3)) >= 0:
-            continue                      # faces away from the camera: never seen on a closed solid
+        away = sum(n[m] * a[m] for m in range(3)) >= 0     # faces away from the camera: never seen on a closed solid
+        if away and not mesh:
+            continue
         corners = [project(q, r.width, r.height) for q in (a, b, c)]
         more = {"uvs": [(s * texture, t * texture) for s, t in uv]} if texture else {}
         if texture and perspective:
@@ -1439,8 +1514,45 @@ def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False
         else:
             middle = [(a[m] + b[m] + c[m]) / 3 for m in range(3)]
             more["color"] = rgb(*lit(middle, n))
-        r.triangle(*corners, **more)
-        drawn += 1
+        drawn += not away
+        if not shared:
+            r.triangle(*corners, **more)
+            continue
+        listed.append(([(corners[at], more["colors"][at] if smooth else None, more["uvs"][at] if texture else None,
+                         more["ws"][at] if "ws" in more else None) for at in range(3)], (i, j, k), more.get("color", 0xFFFF), away))
+        (x0, y0, _), (x1, y1, _), (x2, y2, _) = corners
+        area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)      # above 0: clockwise on the screen, where y goes down
+        if not away and abs(area) > widest:
+            clockwise, widest = area > 0, abs(area)
+
+    def numbered(faces):
+        """The corners to keep, each once, and each face's three places among them."""
+        where, kept, threes = {}, [], []
+        for three, which, colour, _away in faces:
+            for corner, m in zip(three, which):
+                if (m, corner) not in where:
+                    where[m, corner] = len(kept)
+                    kept.append(corner)
+            threes.append(([where[m, corner] for corner, m in zip(three, which)], colour))
+        return kept, threes
+
+    if shared and clockwise is not None:
+        kept, threes = numbered(listed)
+        # A mesh goes whole if that is fewer corners than faces: its corners are shared then.
+        whole = mesh and len(kept) < len(listed)
+        if mesh and not whole:
+            kept, threes = numbered([face for face in listed if not face[3]])
+        first = r.free(len(kept))
+        r.keep(first, [point for point, _colour, _uv, _w in kept],
+               colors=[colour for _point, colour, _uv, _w in kept] if smooth else None,
+               uvs=[uv for _point, _colour, uv, _w in kept] if texture else None,
+               ws=[w for _point, _colour, _uv, w in kept] if texture and perspective else None)
+        if smooth:      # one list; of a whole mesh's faces, those of the far side go round the other way
+            r.draw([first + place for three, _colour in threes for place in three],
+                   leave_out=("anticlockwise" if clockwise else "clockwise") if whole else None)
+        else:           # a colour for each face: each a list of its own
+            for three, colour in threes:
+                r.draw([first + place for place in three], color=colour)
     return drawn
 
 
@@ -1464,7 +1576,7 @@ def draw_live(r, texture, tick):
 
 
 def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, perspective=True, floor=True, mip=True,
-         floor_bias=-1.0, slow=None, live=False, fog=True, trilinear=True, frieze=True, way=None):
+         floor_bias=-1.0, slow=None, live=False, fog=True, trilinear=True, frieze=True, way=None, ball=0):
     """Solids turning through each other over a tiled floor that slides
     past below. The PC turns
     the corners, works out the light at each and sends triangles; the FPGA
@@ -1508,7 +1620,13 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     With `trilinear` every pixel is a mix of the two copies of its texture
     that are nearest to its size. Without, the floor has lines across it
     where one copy gives way to the next and it gets blurrier at once; they
-    move with the floor's bias, and are easiest to see with --floor-bias 0."""
+    move with the floor's bias, and are easiest to see with --floor-bias 0.
+
+    With `ball` the third solid is a ball of 80 faces (1) or 320 (2) and
+    not one of 20: a mesh whose corners are each in five or six faces.
+    Sent as corners kept in the FPGA and their numbers, a corner goes
+    once (docs/corners-kept.md); the other ways send it with every face,
+    and are then too many bytes for a frame every sixtieth."""
     from gfx import FRAMES, Gfx, rgb
 
     W, H = 320, 240
@@ -1528,8 +1646,8 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
          False, texture_crate(TEX)),
         (octahedron(), (255, 255, 255) if textured else (70, 180, 240), 2.2, (0.0, 0.0, 6.5), (-0.013, 0.008, 0.019),
          False, texture_tiles(TEX)),
-        (icosahedron(), (255, 255, 255) if textured else (130, 230, 100), 0.55, None, (0.03, 0.02, 0.01),
-         True, texture_stripes(TEX)),
+        (ball(ball) if ball else icosahedron(), (255, 255, 255) if textured else (130, 230, 100), 0.55, None,
+         (0.03, 0.02, 0.01), True, texture_stripes(TEX)),
     ][:solids]
     # The textures, each with its smaller copies, one after the other behind
     # the two pages: so placed they do not get in each other's way in the FPGA.
@@ -1557,6 +1675,7 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
         last.update(now)
 
     r.clear_stats()
+    on_the_line = link.sent if isinstance(getattr(link, "sent", None), int) else None     # bytes, if the link counts them
     started = time.perf_counter()
     back, drawn, triangles = 0, 0, 0
     try:
@@ -1604,8 +1723,9 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     seconds = time.perf_counter() - started
     shown = (link.read(FRAMES) - first_frame) & 0xFFFFFFFF
     print(f"{drawn} frames drawn in {seconds:.1f} s ({drawn / seconds:.1f} a second), {triangles / max(drawn, 1):.1f} "
-          f"triangles a frame, sent as {SENT_AS[way]}; "
-          f"the display showed {shown} frames meanwhile")
+          f"triangles a frame, sent as {SENT_AS[way]}"
+          + (f", {(link.sent - on_the_line) / max(drawn, 1):.0f} bytes a frame" if on_the_line is not None else "")
+          + f"; the display showed {shown} frames meanwhile")
     count()
     print(stats_text(counted, max(drawn, 1), seconds))
     return 0
@@ -1847,14 +1967,18 @@ def main():
     p.add_argument("--live", action="store_true",
                    help="the first solid shows a picture that the FPGA draws anew for every frame, into a texture")
     p.add_argument("--no-frieze", action="store_true", help="without the band at the back (a texture of 128 x 16)")
+    p.add_argument("--ball", type=int, nargs="?", const=1, default=0, choices=[0, 1, 2],
+                   help="the third solid is a ball of 80 faces (2: of 320), whose corners are shared: for --way kept")
     p.add_argument("--way", choices=WAYS, default=None,
-                   help="how a triangle is sent: its rows and edges and steps, worked out here; its corners; or its "
-                        "corners with each value as it is there (default: the last of these that the design has)")
+                   help="how a triangle is sent: its rows and edges and steps, worked out here; its corners; its "
+                        "corners with each value as it is there; or corners kept in the FPGA, and their numbers "
+                        "(default: the last of these that the design has)")
     p.add_argument("--edges", action="store_const", dest="way", const="edges", help="the same as --way edges")
     p = sub.add_parser("check", help="random triangles off screen, compared with the reference model")
     p.add_argument("--way", choices=WAYS, default=None,
-                   help="how a triangle is sent: its rows and edges and steps, worked out here; its corners; or its "
-                        "corners with each value as it is there (default: the last of these that the design has)")
+                   help="how a triangle is sent: its rows and edges and steps, worked out here; its corners; its "
+                        "corners with each value as it is there; or corners kept in the FPGA, and their numbers "
+                        "(default: the last of these that the design has)")
     p.add_argument("--edges", action="store_const", dest="way", const="edges", help="the same as --way edges")
     p.add_argument("--rounds", type=int, default=5)
     p.add_argument("--seed", type=int, default=1)
@@ -1867,7 +1991,7 @@ def main():
         if args.command == "demo":
             return demo(link, args.frames, args.solids, not args.flat, not args.plain, not args.blocky,
                         not args.affine, not args.no_floor, not args.no_mip, args.floor_bias, args.slow, args.live,
-                        not args.no_fog, not args.no_trilinear, not args.no_frieze, args.way)
+                        not args.no_fog, not args.no_trilinear, not args.no_frieze, args.way, args.ball)
         return check(link, args.rounds, args.seed, args.screen, args.slow, args.way)
 
 

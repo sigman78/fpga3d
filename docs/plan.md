@@ -424,7 +424,9 @@ behind mode bit 12, the rasteriser's tests a third way, 7 of 8 seeds at 83.33 MH
 (`docs/hist/2026-12-20-values-wired-in.md`); not on the board yet. And the last of the four
 stages is designed (`docs/corners-kept.md`: the FPGA keeps 256 corners, and triangles are
 sent as lists, strips and fans of their numbers) and is in the model and the library
-(`docs/hist/2026-12-20-corners-kept-in-the-model.md`). Next: its module and wiring, then the
+(`docs/hist/2026-12-20-corners-kept-in-the-model.md`), has its module
+(`docs/hist/2026-12-20-gather-module.md`) and is wired in: the rasteriser's tests a fourth
+way, 7 of 8 seeds at 83.33 MHz (`docs/hist/2026-12-20-corners-kept-wired-in.md`). Next: the
 board for both stages at once.
 
 Not built, noted on 2026-12-19 when the user asked whether an alpha test or mask could stand

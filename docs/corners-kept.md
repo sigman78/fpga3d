@@ -5,6 +5,11 @@ sending triangles as corners (`edges-in-fpga.md` has the table). The user's word
 "real tri-list submission ... to best of your knowledge", so the choices below are mine, each
 with its reason; none of them was asked back.*
 
+*Where it stands: steps 1 to 3 of "The order of work" are done, in simulation and placed
+(7 of 8 placements at 83.33 MHz). What the building changed in this plan is marked "as
+built". The write-ups: `hist/2026-12-20-corners-kept-in-the-model.md`,
+`hist/2026-12-20-gather-module.md`, `hist/2026-12-20-corners-kept-wired-in.md`.*
+
 After stage 3 (`values-in-fpga.md`) a triangle on the line is three corners, each with what
 is given at it, and one word for the level. But every triangle still brings all three of its
 corners, and a corner that six triangles of a mesh meet in is sent six times. In this stage
@@ -26,6 +31,14 @@ At 3 Mbaud (300,000 bytes a second) that is 4,110 triangles a second for stage 3
 11,500 for a strip, 17,600 for a grid, if the drawing keeps up: set-up is 2,000 clocks a
 triangle with everything on, 41,000 triangles a second at 83.33 MHz, so for small triangles
 the line is still what is slow.
+
+As built, counted by the model for a frame of the demo (three solids and the floor, with
+everything on): 1,346 bytes as corners with values, 1,303 by numbers. The demo's solids have
+flat faces, and a corner of a cube has another colour and another place in the texture on
+each face it is in: little is shared. With a ball of 80 faces as the third solid it is
+3,536 against 2,179, and with one of 320 faces 10,982 against 6,739. There the numbers
+themselves are the larger part (three and a level's word for each triangle), and strips
+would cut them to a third; the library draws strips but does not find them in a mesh.
 
 **The PC no longer has to know a triangle.** It sorts no corners, scales no Q, moves no u.
 What is given at a corner is that corner's alone, whoever uses it.
@@ -81,6 +94,10 @@ About 40 clocks for the copying, up to 120 with perspective (the shifting is a b
 a product with its reading and writing takes seven clocks, there are six). Against the 2,000
 clocks of the two set-ups that is little.
 
+As built: 25 clocks from the write with depth only, 31 with colours, 44 with u and v as
+well, and in perspective 90 to 120. Two of them are registers that timing asked for: one
+after the bus, one after the memory of corners.
+
 **Culling.** A solid's far side is made of triangles that face away, and the PC has left
 them out until now by looking at each triangle. With strips it cannot leave one out of the
 middle. So the FPGA can: the edges' set-up works out the sign of the triangle's area anyway
@@ -119,6 +136,8 @@ three kinds. A design that has all this keeps the bits of RAST_KIND; an older on
 there, which is how the library finds out.
 
 Writes to all four wait for the drawing before them, as every write to the rasteriser does.
+As built, the rasteriser is also busy for two clocks after every word written to `RAST_DRAW`
+that starts no triangle: the word is looked at in the clock after its write.
 (A corner could be taken while a triangle is being drawn, since the drawing no longer reads
 the memory of corners. That would let the line run ahead by more than its 4,096 bytes of
 buffer. Not done: it puts the register's address into the path of `bus_ready`, which is
@@ -175,9 +194,11 @@ board check that draw triangles can run this way too.
    the area's sign).
 2. The module (`rast_gather`): a test bench with the memory, against the model word for
    word; deliberate faults.
-3. Wired into `rast_regs`; the rasteriser's tests a fourth way; the system test.
-4. Timing over eight seeds (7 of 8 at 83.33 MHz as before), bitstream, board: the check all
-   four ways, the demo with a mesh that shares its corners, triangles a second measured.
+3. Wired into `rast_regs`; the rasteriser's tests a fourth way; the system test. Done, with
+   the timing: 7 of 8 placements at 83.33 MHz, after three changes for it
+   (`hist/2026-12-20-corners-kept-wired-in.md`).
+4. Bitstream, board: the check all four ways, the demo with a mesh that shares its corners,
+   triangles a second measured.
 
 ## What this does not do
 

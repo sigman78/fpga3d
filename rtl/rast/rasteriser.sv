@@ -101,7 +101,19 @@ module rasteriser #(
         .*
     );
 
+    // The engine gets the mode's bit for perspective a clock late, from a
+    // flip-flop of its own. The bit has users at both ends of the
+    // rasteriser (the register block's set-ups and its kept corners; the
+    // engine's division, which has ten levels of logic after it), and one
+    // flip-flop cannot be near both. A clock late is safe: the mode is
+    // written while nothing is drawn, and the engine starts two clocks
+    // after the write that starts it, at the earliest.
+    logic persp_e;
+
+    always_ff @(posedge clk) persp_e <= persp;
+
     rast_engine #(.AW(AW), .DEPTH_WORDS(DEPTH_WORDS), .DAW(DAW), .TB(TB), .BLOCK(BLOCK), .PARAMS(PARAMS)) u_engine (
+        .persp(persp_e),
         .req_valid(eng_valid),
         .req_ready(eng_ready),
         .req_addr (eng_addr),

@@ -7,7 +7,7 @@
 | `diagrams/` | Mermaid sources of those diagrams and their rendered SVG (`make diagrams`) |
 | `edges-in-fpga.md` | Design, built and on the board: the FPGA works a triangle's rows and edges out from its corners; second of four steps towards sending triangles as corners |
 | `values-in-fpga.md` | Design, built and placed, not on the board yet: the FPGA works depth, colour and texture steps out from their values at the corners; third of the four steps |
-| `corners-kept.md` | Design; in the model and the library: the FPGA keeps corners, and triangles are sent as lists, strips and fans of their numbers; last of the four steps |
+| `corners-kept.md` | Design; built, in simulation: the FPGA keeps corners, and triangles are sent as lists, strips and fans of their numbers; last of the four steps |
 | `speedup-loop.md` | Where the time of a change-check-place round goes, and the plan to shorten it |
 | `worklog.md` | Append-only log, one line per completed step |
 | `hist/` | One longer entry per change or decision: what was built, what was found on the way, and why it went the way it did. Raw material for write-ups. Named `YYYY-MM-DD-topic.md` |

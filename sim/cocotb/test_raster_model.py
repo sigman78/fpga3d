@@ -3101,3 +3101,93 @@ def test_what_keep_and_draw_refuse():
     assert model.kept[0][9:11] == [0, 0x8000]                       # 2**31 at the nearest distance
     with pytest.raises(ValueError):
         r.nearest(0)
+
+
+class CountingLink(ModelLink):
+    """A ModelLink that adds up the bytes its writes are on the serial line
+    (sw/host/hostlink.py): seven for a register, five for a block of words
+    to one register and two for each word."""
+
+    def __init__(self, model):
+        super().__init__(model)
+        self.bytes = 0
+
+    def write(self, addr, value):
+        self.bytes += 7
+        super().write(addr, value)
+
+    def write_block(self, addr, values):
+        self.bytes += 5 + 2 * len(values) - 7 * len(values)
+        super().write_block(addr, values)
+
+
+@once
+def test_the_demo_s_solids_share_their_corners():
+    """The demo's scene, sent as corners with their values and as kept
+    corners and their numbers: the same triangles, and the same pixels
+    drawn. Without a texture the very same picture. With one, in
+    perspective and with its levels mixed, a pixel in three is a step of
+    its colour's 32 off and one in a hundred more than two: Q's scale is
+    then the one the FPGA finds for a triangle's three kept corners, up to
+    twice the PC's or half of it, and what is rounded (the place in the
+    texture, the level) is rounded a little differently. And fewer bytes:
+    by a fifth for a ball in colours only, whose corners are each in five
+    or six faces, and by a third and more for one with a texture."""
+    W, H, TEX = 320, 240, 32
+
+    def frames(way, textured, third, ticks):
+        mem = CountingMemory()
+        model = rm.RasterModel(mem, W * H)
+        link = CountingLink(model)
+        r = raster.Raster(link, 0, W, H)
+        r.send_as(way)
+        r.dither(True)
+        r.filter(True)
+        r.trilinear(True)
+        shapes = [(raster.cube(), (255, 250, 240), 1.25, (0.0, 0.0, 6.5), (0.011, 0.017, 0.005), False),
+                  (raster.octahedron(), (255, 255, 255), 2.2, (0.0, 0.0, 6.5), (-0.013, 0.008, 0.019), False),
+                  (third, (255, 255, 255), 0.55, None, (0.03, 0.02, 0.01), True)]
+        for at, word in enumerate(raster.texture_words(raster.texture_tiles(TEX))):     # with its smaller copies
+            dict.__setitem__(mem, 2 * W * H + at, word)
+        out = []
+        for tick in ticks:
+            for addr in range(W * H):
+                mem.pop(addr, None)
+            r.clear_depth()
+            sent, drawn, left_out, near_side = link.bytes, model.read(rm.TRIANGLES), model.culled, 0
+            if textured:
+                r.texture(2 * W * H, TEX, levels=True)
+            for shape, colour, size, centre, turn, round_ in shapes:
+                centre = centre or (2.6 * math.cos(tick * 0.02), 0.8 * math.sin(tick * 0.031), 6.5 + 2.6 * math.sin(tick * 0.02))
+                near_side += raster.draw_solid(r, shape, colour, size, centre, tuple(tick * t for t in turn), True, round_,
+                                               TEX if textured else None, True)
+            if textured:
+                near_side += raster.draw_floor(r, TEX, True, slide=tick * 0.02)
+                near_side += raster.draw_frieze(r, (TEX, TEX), True, slide=tick * 0.4)
+            out.append((link.bytes - sent, model.read(rm.TRIANGLES) - drawn, model.culled - left_out, near_side,
+                        {addr: mem[addr] for addr in range(W * H) if addr in mem}))
+        return out
+
+    def a_step_off(a, b):
+        """Pixels that differ, and those that differ by more than two steps of a colour's 32."""
+        differ = [(a[addr], b[addr]) for addr in a if a[addr] != b[addr]]
+        far = [1 for x, y in differ if any(abs((x >> at & 31) - (y >> at & 31)) > 2 for at in (0, 6, 11))]
+        return len(differ), len(far)
+
+    for textured, third, ticks, least in ((False, raster.icosahedron(), (0, 400), 1.0), (True, raster.icosahedron(), (77,), 1.0),
+                                          (False, raster.ball(), (77, 1234), 1.2), (True, raster.ball(), (400,), 1.4)):
+        for values, kept in zip(frames("values", textured, third, ticks), frames("kept", textured, third, ticks)):
+            (bytes_values, drawn_values, _none, near_values, picture_values) = values
+            (bytes_kept, drawn_kept, left_out, near_kept, picture_kept) = kept
+            faces = len(third[1])
+            assert drawn_values == near_values == near_kept and abs(drawn_kept - drawn_values) <= 1
+            whole = not textured or faces > 20                              # (the solid of 20 faces has a place in the texture for each face)
+            assert 0.3 * faces <= left_out <= 0.7 * faces if whole else left_out == 0     # the far side, left out by the model
+            assert picture_kept.keys() == picture_values.keys() or drawn_kept != drawn_values
+            differ, far = a_step_off(picture_kept, picture_values)
+            if textured:
+                assert differ < 0.4 * len(picture_values) and far < 0.01 * len(picture_values), (differ, far)
+            else:
+                assert differ == 0
+            assert bytes_values >= least * bytes_kept, (bytes_values, bytes_kept)
+
