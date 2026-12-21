@@ -2,7 +2,7 @@
 title: Inside the rasteriser - a pixel's way from the parameter list to the memory (clk_sys, 83.3 MHz)
 ---
 flowchart TB
-    bus(["register bus"]) --> regs["rast_regs<br/>mode, surface, colour;<br/>parameter list, 62 words;<br/>six counters"]
+    bus(["register bus"]) --> regs["rast_regs<br/>mode, surface, colour; depth,<br/>blend and alpha test state;<br/>parameter list, 62 words;<br/>six counters"]
     regs --> rows["rows (in rast_engine)<br/>2 x rast_edge: the long edge and<br/>the short edge of the moment;<br/>4 clocks per row"]
     rows --> walk["the walk<br/>one pixel per clock along the row<br/>(trilinear: each pixel twice);<br/>waits while 64 pixels are between<br/>here and the memory"]
     walk --> attr["9 x rast_attr<br/>depth, red, green, blue,<br/>S = u/w, T = v/w, Q = 1/w:<br/>one addition each per pixel"]
@@ -46,6 +46,8 @@ flowchart TB
     regs -->|"the LOD base"| lod
     regs -->|"where the texture is, its size;<br/>'flush'"| cache
     regs -->|"blend state: on, additive;<br/>dithering"| blend
+    regs -->|"texel format"| mix
+    regs -->|"constant alpha; alpha test:<br/>reference value, compare function"| lit
 
     classDef sysd fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
     classDef ext fill:#ffffff,stroke:#334155,color:#0f172a

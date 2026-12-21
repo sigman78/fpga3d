@@ -401,6 +401,10 @@ what is there, or, additive, alpha of the pixel added to what is there. The orde
 program's: opaque things first, then the translucent ones from far to near with the depth write
 off.
 
+![A pixel's alpha](diagrams/alpha.svg)
+
+(`alpha.md` is the reference for what follows: registers, arithmetic, use, cost.)
+
 **A pixel's alpha, and the alpha test.** Every pixel has an alpha, 0 to 255, and two things look
 at it: blending weights the pixel by it, and the alpha test draws the pixel or not by it. It has
 two sources, multiplied (255 stands for 1): the constant alpha in `RAST_BLEND`, one value for

@@ -3,7 +3,7 @@
 | File | What it is |
 | --- | --- |
 | `plan.md` | Scope, roadmap and current next steps |
-| `design.md` | Block diagrams: blocks, clock domains and crossings, the path from the PC to the SDRAM, a pixel's way through the rasteriser |
+| `design.md` | Block diagrams: blocks, clock domains and crossings, the path from the PC to the SDRAM, a pixel's way through the rasteriser, a pixel's alpha |
 | `glossary.md` | The rasteriser's terms (vertex, vertex buffer, index, setup, gradient, LOD...) and the names they replaced on 2026-12-20 |
 | `command-stream.md` | How the PC tells the FPGA what to draw, in one place: wire format, address map, the rasteriser's commands and formats, how it compares with other designs, known rough edges |
 | `goal-10k-tris.md` | Proposal, nothing built: what it takes to draw 10,000 triangles a frame once the link is no limit; the budget, what changes stage by stage, what it costs, two open decisions |
@@ -11,6 +11,7 @@
 | `edge-setup.md` | Design, built and on the board: edge setup in the FPGA, which works a triangle's edge parameters out from its vertex positions; second of four steps towards sending triangles as vertices |
 | `attribute-setup.md` | Design, built and on the board: attribute setup in the FPGA, which works the gradients of depth, colour and texture coordinates out from their per-vertex values; third of the four steps |
 | `vertex-buffer.md` | Design, built and on the board: the FPGA has a vertex buffer, and indexed triangles are sent as lists, strips and fans of indices; last of the four steps |
+| `alpha.md` | Reference, built and on the board: a pixel's alpha, the texel formats (RGB565, ARGB1555, ARGB4444), the alpha test and alpha blending; registers, arithmetic, how to use them from the library, how they are built, what they cost |
 | `speedup-loop.md` | Where the time of a change-check-place round goes, and the plan to shorten it |
 | `worklog.md` | Append-only log, one line per completed step |
 | `hist/` | One longer entry per change or decision: what was built, what was found on the way, and why it went the way it did. Raw material for write-ups. Named `YYYY-MM-DD-topic.md` |

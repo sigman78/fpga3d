@@ -74,7 +74,7 @@ compare function (a bit each for less, equal, greater, as for the depth; 7, alwa
 pixel whose alpha fails writes nothing, no depth either.
 
 **Texel format:** `RAST_TEX_SIZE` bits 10:9: 0 RGB565, 1 ARGB1555, 2 ARGB4444. It is part of
-binding a texture, like its size.
+binding a texture, like its size. (`alpha.md` has all three in full.)
 
 Measured on the board, a 15 x 15 grid of quads, triangles a second (bytes a triangle):
 

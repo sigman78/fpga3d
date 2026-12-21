@@ -1,0 +1,57 @@
+---
+title: A pixel's alpha - where it comes from, and the two things that look at it (clk_sys, 83.3 MHz)
+config:
+  flowchart:
+    wrappingWidth: 340
+---
+flowchart TB
+    regs["rast_regs<br/>RAST_TEX_SIZE [10:9]: the texel format<br/>RAST_BLEND: constant alpha; blending on; additive<br/>RAST_ALPHA_TEST: reference value, compare function"]
+    cache["rast_cache<br/>the four texels around the pixel,<br/>16 bits each"]
+
+    subgraph engine["rast_engine: the pixel pipeline"]
+        widen["stage 30: widen by the texel format<br/>RGB565: red, green, blue; alpha 255<br/>ARGB1555: 1 bit of alpha, 0 or 255; 5, 5, 5<br/>ARGB4444: 4 bits of alpha; 4, 4, 4<br/>to four parts of 8 bits"]
+        filter["stages 31 to 33: the filter<br/>bilinear, and trilinear between two<br/>mip levels: the alpha is mixed as<br/>a fourth colour part"]
+        product["stage 34<br/>pixel alpha = constant alpha<br/>times the texture's alpha<br/>(255 stands for 1; without<br/>texture: the constant alone)"]
+        test{{"stage 35: the alpha test<br/>does the alpha pass the compare<br/>function against the reference value?"}}
+        both{{"stage 38<br/>and does the depth pass<br/>the depth test?"}}
+        dropped(["not drawn: no colour,<br/>no depth, no read;<br/>one clock"])
+        fifo["stage 39<br/>the depth is written; the pixel goes<br/>into a FIFO of 64: address, colour,<br/>alpha, dither number"]
+    end
+
+    subgraph blend["rast_blend: from the FIFO to the memory"]
+        off["blending off<br/>the pixel as it is"]
+        ask["blending on: ask the memory for the<br/>word at the pixel's address;<br/>up to 56 reads in a batch"]
+        waiting["the pixel waits in a FIFO<br/>for its answer, with its alpha"]
+        mix["mix, for each colour part<br/>weight = alpha + alpha[7], 0 to 256<br/>over: there + (part - there) * weight / 256<br/>additive: there + part * weight / 256,<br/>stopping at 255"]
+        cut["dither; cut to RGB565"]
+        finished["a FIFO of finished pixels;<br/>written in a batch when the<br/>reads' answers are all in"]
+    end
+
+    mem(["memory:<br/>port 4 of mem_arbiter<br/>(shared with the texture<br/>cache's fetches)"])
+
+    cache -->|"4 texels"| widen
+    regs -->|"texel format"| widen
+    widen --> filter
+    filter -->|"the texture's colour, to the pixel's colour;<br/>the texture's alpha"| product
+    regs -->|"constant alpha"| product
+    product --> test
+    regs -->|"reference value,<br/>compare function"| test
+    test -->|"result, alongside<br/>the pixel"| both
+    both -->|"either fails"| dropped
+    both -->|"both pass"| fifo
+    fifo --> off
+    fifo --> ask
+    regs -->|"blending on; additive"| ask
+    ask --> waiting
+    ask ==>|"reads"| mem
+    mem ==>|"what is there"| mix
+    waiting --> mix
+    off --> cut
+    mix --> cut
+    cut --> finished
+    finished ==>|"writes"| mem
+
+    classDef sysd fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
+    classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
+    class regs,cache,widen,filter,product,test,both,fifo,off,ask,waiting,mix,cut,finished sysd
+    class mem,dropped ext
