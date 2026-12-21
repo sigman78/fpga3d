@@ -369,3 +369,6 @@ strips are 15 % faster. `hist/2026-12-21-bounded-division.md` has the numbers.
   for the long way.
 - The whole check, the eight seeds, the board's check in the four formats, and triangles a
   second before and after.
+
+*What comes after this: `attribute-reciprocal.md`, a design (not built) that takes the
+divisions out of attribute setup altogether.*

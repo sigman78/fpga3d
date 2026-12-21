@@ -1,0 +1,41 @@
+---
+title: Attribute setup with a reciprocal (design, not built) - an attribute enters every six clocks
+config:
+  flowchart:
+    wrappingWidth: 320
+---
+flowchart TB
+    edge["rast_edge_setup<br/>the area (32 bits, above 0) in its 8th clock;<br/>about 100 clocks more for the edges"]
+
+    subgraph recip["the reciprocal: once a triangle, while edge setup works on"]
+        norm["move the area left until bit 31 is set:<br/>n places, a place a clock, 31 at most"]
+        div["div_serial, 34 quotient bits, 35 clocks<br/>inverse = (2**65 - 1) / that:<br/>34 bits, the top one set"]
+    end
+
+    list[("parameter list<br/>62 words of 16 bits")]
+
+    subgraph pipe["rast_attr_setup: one attribute after another, six clocks apart"]
+        fetch["fetch: 3 or 6 words, one a clock<br/>va, vb - va, vc - va"]
+        m1["multiplier 1, 33 by 18 bits, four products<br/>across = (vb - va)(c.y - a.y) - (vc - va)(b.y - a.y)<br/>down = (vc - va)(b.x - a.x) - (vb - va)(c.x - a.x)"]
+        m3["multiplier 3, 50 by 18 bits, two products<br/>along = across * dx + down * dy<br/>(the way to the first pixel)"]
+        m2["multiplier 2, 68 by 18 bits, six products<br/>16 across, 16 down and along,<br/>each times the inverse's two halves"]
+        shift["move right by 65 - n and round:<br/>three quotients, 32 bits kept of each"]
+        m4["multiplier 4, 32 by 18 bits, one product<br/>the long edge's step times 'per pixel'"]
+        out["per pixel = the first quotient<br/>per row = the second + the step's product<br/>start = va + the third (+ half a unit)"]
+    end
+
+    edge -->|"area, when it is known"| norm
+    norm --> div
+    div -->|"inverse, n: ready before<br/>edge setup is done"| m2
+    div -->|"n"| shift
+    edge -->|"vertex positions, dx, dy, step"| m1
+    list -->|"per-vertex words"| fetch
+    fetch --> m1
+    m1 -->|"across, down"| m3
+    m1 -->|"across, down"| m2
+    m3 -->|"along"| m2
+    m2 --> shift
+    shift -->|"per pixel"| m4
+    shift --> out
+    m4 --> out
+    out -->|"6 words, one a clock"| list

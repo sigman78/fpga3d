@@ -4,6 +4,7 @@ each word: what changes in the words, and what that does to the pixels?
     python sim/models/recip_study.py words [triangles, default 100000]
     python sim/models/recip_study.py pixels [triangles, default 3000]
     python sim/models/recip_study.py pictures
+    python sim/models/recip_study.py rule [triangles, default 100000]
 
 A study, not part of the design. Attribute setup as built
 (rtl/rast/rast_attr_setup.sv) divides three times for each attribute, 70
@@ -22,6 +23,12 @@ The ways, each named as in setup_study.py:
              a start value).
   r R n N    the same with the dividend cut to its upper N bits first: an N
              by R + 1 bit multiplication.
+  design     the arithmetic of docs/attribute-reciprocal.md, as the hardware
+             is to do it (class Design): the area moved left until its bit
+             31 is set, a reciprocal of 34 bits of that, the whole dividend
+             times it, moved right and rounded. No half of the area in the
+             dividend. It is `recip 33` but for areas that are a power of
+             two.
 
 Three parts:
 
@@ -38,6 +45,9 @@ Three parts:
              depth differs from today's. One scene is made to be hard: pairs
              of triangles in nearly the same plane, where which one a pixel
              shows hangs on the last depth step.
+  rule       for `design` only: each of a value's three quotients (per
+             pixel, per row before the step's product is added, the start)
+             against the exact quotient: how far apart at most.
 """
 
 import math
@@ -54,8 +64,36 @@ W, H = cache_study.W, cache_study.H
 KINDS = ("depth", "colour", "texture")
 
 
+class Design(ss.Fixed):
+    """The arithmetic of the design: see the top."""
+    name = "design"
+    BITS = 34
+
+    @classmethod
+    def reciprocal(cls, area):
+        """(inverse, n): the area moved left n bits has bit 31 set, and
+        inverse is 2**65 - 1 divided by that: 34 bits, the top one set."""
+        n = 32 - area.bit_length()
+        return ((1 << (31 + cls.BITS)) - 1) // (area << n), n
+
+    @classmethod
+    def quotients(cls, across, down, along, area):
+        inverse, n = cls.reciprocal(area)
+
+        def quotient(dividend):
+            return ((dividend * inverse >> (30 + cls.BITS - n)) + 1) >> 1
+
+        return quotient(across * SUB), quotient(down * SUB), quotient(along)
+
+    def plane(self, a, b, c, part, x, row, step, bias):
+        across, down, area, _ = self.steps(a, b, c, part)
+        along = across * (SUB * x + ss.HALF - a[0]) + down * (SUB * row + ss.HALF - a[1])
+        per_px, down_q, start_q = self.quotients(across, down, along, area)
+        return ss.six(part[0][0] + bias * 32768 + start_q, down_q + step * per_px, per_px)
+
+
 def ways():
-    return [ss.Recip(24), ss.Recip(28), ss.Recip(32), ss.Recip(33), ss.Recip(36), ss.Recip(40), ss.Recip(50),
+    return [Design(), ss.Recip(24), ss.Recip(28), ss.Recip(32), ss.Recip(33), ss.Recip(36), ss.Recip(40), ss.Recip(50),
             ss.Recip(32, 32), ss.Recip(33, 34), ss.Recip(36, 36), ss.Recip(40, 40), ss.Recip(50, 34), ss.Recip(33, 51)]
 
 
@@ -257,7 +295,7 @@ def pictures():
               ("the demo, frame 30", cache_study.demo, 30)]
     scenes += [(f"60 random triangles, seed {seed}", ss.scattered(seed), 0) for seed in (3, 4, 5, 6)]
     scenes += [(f"24 pairs in nearly one plane, seed {seed}", nearly_one_plane(seed), 0) for seed in (1, 2)]
-    some = [way for way in ways() if way.name in ("recip 24", "recip 28", "recip 32", "recip 33", "recip 36", "recip 40",
+    some = [way for way in ways() if way.name in ("design", "recip 24", "recip 28", "recip 32", "recip 33", "recip 36", "recip 40",
                                                    "r 33 n 34", "r 36 n 36", "r 40 n 40")]
 
     def draw(way, scene, frame):
@@ -296,6 +334,33 @@ def pictures():
         print(f"  {name:12} {colour:8d} {far:26d} {depth:8d}")
 
 
+def rule(count):
+    """The design's three quotients against the exact ones (rounded to the
+    nearest, halves up, as today), for values whose gradient fits."""
+    rng = random.Random(13)
+    fixed = ss.Fixed()
+    for name, kind in (("Around a 320 x 240 screen", "on screen"), ("Extreme: huge, slivers, tiny, nearly flat", "extreme")):
+        most = {"per pixel": 0, "per row": 0, "start": 0}
+        apart_by = {"per pixel": 0, "per row": 0, "start": 0}
+        values = 0
+        for args in ss.random_triangles(rng, count, kind):
+            g = geometry(args)
+            a, b, c = g["a"], g["b"], g["c"]
+            for (_kind, part, _bias), thin in zip(g["parts"], g["thin"]):
+                if thin:
+                    continue
+                values += 1
+                across, down, area, _ = fixed.steps(a, b, c, part)
+                along = across * (SUB * g["x_first"] + ss.HALF - a[0]) + down * (SUB * g["top"] + ss.HALF - a[1])
+                exact = (ss.rdiv(across * SUB, area), ss.rdiv(down * SUB, area), ss.rdiv(along, area))
+                for what, new, old in zip(most, Design.quotients(across, down, along, area), exact):
+                    most[what] = max(most[what], abs(new - old))
+                    apart_by[what] += new != old
+        print(f"\n{name}: {values} values that fit. A quotient of the design against the exact one:")
+        for what in most:
+            print(f"  {what:10} differs in {apart_by[what]:8d} ({100 * apart_by[what] / values:.3f} %), by at most {most[what]}")
+
+
 if __name__ == "__main__":
     part = sys.argv[1] if len(sys.argv) > 1 else "words"
     number = int(sys.argv[2]) if len(sys.argv) > 2 else None
@@ -305,5 +370,7 @@ if __name__ == "__main__":
         pixels(number or 3000)
     elif part == "pictures":
         pictures()
+    elif part == "rule":
+        rule(number or 100000)
     else:
         sys.exit(__doc__)

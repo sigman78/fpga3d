@@ -95,6 +95,19 @@ scenes); from 28 bits on it did not.
 - The edges are not part of this: an edge's x and remainder say which pixels a triangle has,
   and stay exact.
 
+## Later the same day: the arithmetic of the design
+
+The design that followed (`attribute-reciprocal.md`) fixes the arithmetic: the area moved left
+until its bit 31 is set, a reciprocal of 34 bits of that, the whole dividend times it, moved
+right and rounded (way `design` in the study; it is `recip 33` but for areas that are a power
+of two). Measured for exactly that: each of a value's three quotients is within 1 of the exact
+one on 1.2 million values (it differs at all for 0.04 to 0.08 % of them around the screen);
+25 pixels of 37 million with another depth, by one step; the nine scenes as today's.
+
+One thing the first tables hid: the per-row word is a quotient plus the long edge's step
+times "per pixel", so where "per pixel" is off by 1 that word is off by the step. The 1,230 of
+a 32-bit reciprocal on extreme triangles was that, not a quotient 1,230 off.
+
 ## Not looked at
 
 - Hardware: no multiplier, no count of clocks or logic, no timing. The estimate of 400 to 500
