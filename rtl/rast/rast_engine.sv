@@ -946,7 +946,9 @@ module rast_engine #(
     logic fifo_in_ready;            // always high (see on_the_way): looked at by the check below only
     /* verilator lint_on UNUSEDSIGNAL */
 
-    fifo_sync #(.WIDTH(AW + 24 + 8 + 3), .DEPTH(FIFO_DEPTH)) u_fifo (
+    // (In LUTs: from a block RAM's output to the blender's FIFO, which can be
+    // far, was the design's slowest path in one placement of eight.)
+    fifo_sync #(.WIDTH(AW + 24 + 8 + 3), .DEPTH(FIFO_DEPTH), .STYLE("distributed")) u_fifo (
         .clk      (clk),
         .rst      (rst),
         .in_data  ({fifo_in_addr, fifo_in_color, fifo_in_alpha, fifo_in_dither}),

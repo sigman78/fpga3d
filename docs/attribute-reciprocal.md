@@ -239,6 +239,11 @@ its register, allows 90.6 MHz in the worst placement. The bitstream on the board
 85.08 MHz. Not chased in this step: the two paths want a register each, and primitive
 assembly is to be reworked next anyway.
 
+**Later the same day** those two paths were fixed, and then the two that came up after them
+(attribute setup's read of the list, which now reads a copy of its own in LUT memory, and the
+engine's pixel FIFO, now in LUTs too). Each fixed path left the slow ones and the count stayed
+at 6 of 8 (80.35 to 89.14, middle 86.03, mean 85.11): `hist/2026-12-21-timing-after-reciprocal.md`.
+
 **On the board,** the grid of small triangles, before (the bounded division, this morning)
 and after:
 

@@ -464,8 +464,16 @@ module rast_regs #(
     logic [5:0]  attr_rd_at, attr_at;
     logic [15:0] attr_word;
 
+    // Attribute setup reads a copy of the list of its own: a small memory in
+    // LUTs, written with every word that the list is. The list's flip-flops
+    // stand where the rasteriser's units need them, all over the chip, and
+    // one word picked out of the 62 there was the design's slowest path in
+    // one placement of eight. A word is in the copy in the same clock as in
+    // the list, and is read in the clock of its address, as it was.
     // (The list has 62 places and a place's number 6 bits.)
-    wire [1023:0] params_and_more = {{(1024 - 16*PARAMS){1'b0}}, params};
+    logic [15:0] attr_copy [64];
+
+    always_ff @(posedge clk) if (param_we) attr_copy[param_at] <= param_word;
 
     rast_attr_setup u_attr_setup (
         .clk,
@@ -482,7 +490,7 @@ module rast_regs #(
         .long_x   (edge_x),
         .long_step(edge_step),
         .rd_at    (attr_rd_at),
-        .rd_data  (params_and_more[16*attr_rd_at +: 16]),
+        .rd_data  (attr_copy[attr_rd_at]),
         .wr       (attr_wr),
         .wr_at    (attr_at),
         .wr_data  (attr_word),

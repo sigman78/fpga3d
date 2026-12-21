@@ -9,9 +9,18 @@
 // after the address, the read address is always the slot that will be at the
 // head after this clock, and a word written into an empty FIFO shows up at the
 // output two clocks later.
+//
+// STYLE says where synthesis puts the storage and changes nothing else:
+// "auto" leaves it the choice, which for all but the smallest is a block RAM,
+// whose output comes late in the clock (5.8 ns after the edge on the ECP5).
+// With "distributed" the storage is in LUTs and out_data in flip-flops of
+// its own (0.5 ns): for a small FIFO whose output has far to go.
 module fifo_sync #(
     parameter int unsigned WIDTH = 8,
-    parameter int unsigned DEPTH = 16  // power of two, at least 2
+    parameter int unsigned DEPTH = 16,  // power of two, at least 2
+    /* verilator lint_off UNUSEDPARAM */
+    parameter              STYLE = "auto"   // (an attribute of the storage: only synthesis reads it)
+    /* verilator lint_on UNUSEDPARAM */
 ) (
     input  logic             clk,
     input  logic             rst,       // synchronous, active high
@@ -30,6 +39,7 @@ module fifo_sync #(
         $error("fifo_sync: DEPTH must be a power of two, at least 2");
     end
 
+    (* ram_style = STYLE *)
     logic [WIDTH-1:0] mem [DEPTH];
 
     // Pointers carry one bit more than the address. Equal pointers mean empty;
