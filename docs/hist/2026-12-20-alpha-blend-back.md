@@ -196,6 +196,44 @@ could not see the monitor and read the two pages back from the memory to look at
 them was the first frame. No test runs the demo's loop. The loop's variable has another name
 now.
 
+## Tune-up: longer batches of memory reads and writes
+
+The blend unit reads a batch of framebuffer words from the SDRAM, then writes the batch back
+mixed. The SDRAM does one access a clock within a batch and loses clocks at every changeover
+between reads and writes, and so does the unit (the last answers have to come back and the six
+mix stages have to empty before it writes). A batch was at most 56 pixels, because the unit's two
+FIFOs held 64. They are a parameter of the rasteriser now (`BLEND_FIFO`), 512 on the board: a
+batch is up to 504 pixels. One test run keeps them at 16, so that "the unit is full" still
+happens all the time somewhere.
+
+Measured on the board, ten full screens:
+
+| | Batches of 56 | Batches of 504 |
+| --- | --- | --- |
+| Opaque, clocks a pixel | 1.11 | 1.05 |
+| Blended (over or additive), clocks a pixel | 2.59 | 2.13 |
+| Blended, million pixels a second | 32 | 39 |
+
+Two accesses a pixel is the floor on this memory; 2.13 is close to it. (Why the opaque pixel got
+faster too I have not looked into: it takes the same way through the unit, through the larger
+FIFO.)
+
+What it does not help: small triangles. 960 triangles of 24 pixels each took 4.26 clocks a pixel
+opaque and 6.38 blended. That is about 50 clocks a triangle more, and it is not the memory: a
+blended triangle's pixels are read, mixed and written before the next triangle may start, and
+that wait is per triangle whatever the batch size.
+
+The price is timing margin. The FIFOs are block RAM at this size, a block RAM's word comes late
+in its clock, and the finished pixels' FIFO feeds the memory request directly:
+
+| | Seeds that meet 83.33 MHz | Slowest | Mean |
+| --- | --- | --- | --- |
+| Batches of 56 | 8 of 8 | 85.24 | 89.46 |
+| Batches of 504 | 7 of 8 | 82.60 | 85.76 |
+
+That meets the project's rule (7 of 8), with less room than before. The fix, if it is needed, is
+a register after the finished pixels' FIFO.
+
 ## Not done
 
 - Alpha per vertex, alpha in textures, an alpha test.

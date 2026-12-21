@@ -1959,7 +1959,7 @@ async def speed(dut):
     assert await clocks_for(trilinear=True, texture=False) == plain < one
 
 
-def run(tex_bits, cache_sets, only=None, way="gradients"):
+def run(tex_bits, cache_sets, only=None, way="gradients", blend_fifo=512):
     build_dir = ROOT / "build" / "cocotb" / f"rasteriser_tex{tex_bits}_cache{cache_sets}{'' if way == 'gradients' else '_' + way}"
     rtl = ROOT / "rtl"
     runner = get_runner("verilator")
@@ -1989,7 +1989,7 @@ def run(tex_bits, cache_sets, only=None, way="gradients"):
             rtl / "common" / "delay_line.sv",
         ],
         hdl_toplevel="rasteriser",
-        parameters={"DEPTH_WORDS": DEPTH_WORDS, "TEX_BITS": tex_bits, "CACHE_SETS": cache_sets},
+        parameters={"DEPTH_WORDS": DEPTH_WORDS, "TEX_BITS": tex_bits, "CACHE_SETS": cache_sets, "BLEND_FIFO": blend_fifo},
         build_args=["-Wall"],
         timescale=("1ns", "1ps"),
         build_dir=build_dir,
@@ -2027,7 +2027,9 @@ def test_rasteriser_indexed():
 
 
 def test_rasteriser_smallest_cache():
-    run(5, 2, only="textured_triangles|texture_sizes|texture_levels|any_parameters|what_is_cached|flushing|drawn_textures|fog|two_levels|not_square|blended")
+    """Also with the smallest FIFOs in rast_blend: blended pixels are then
+    read and written in batches of 8, and the unit is full most of the time."""
+    run(5, 2, blend_fifo=16, only="textured_triangles|texture_sizes|texture_levels|any_parameters|what_is_cached|flushing|drawn_textures|fog|two_levels|not_square|blended")
 
 
 def test_rasteriser_as_on_the_board():

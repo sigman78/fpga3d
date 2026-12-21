@@ -34,7 +34,9 @@ module rasteriser #(
     parameter int unsigned AW          = 24,
     parameter int unsigned DEPTH_WORDS = 320 * 240,
     parameter int unsigned TEX_BITS    = 8,     // the largest texture is 2**TEX_BITS texels a side
-    parameter int unsigned CACHE_SETS  = 10     // the texture cache keeps 2**CACHE_SETS blocks of 64 words
+    parameter int unsigned CACHE_SETS  = 10,    // the texture cache keeps 2**CACHE_SETS blocks of 64 words
+    parameter int unsigned BLEND_FIFO  = 512    // blended pixels are read from the memory, and then written, in
+                                                //   batches of up to this many less 8: a power of two, at least 16
 ) (
     input  logic          clk,
     input  logic          rst,        // synchronous, active high
@@ -157,7 +159,7 @@ module rasteriser #(
         .out_ready(px_ready)
     );
 
-    rast_blend #(.AW(AW)) u_blend (
+    rast_blend #(.AW(AW), .DEPTH(BLEND_FIFO)) u_blend (
         .clk      (clk),
         .rst      (rst),
         .blend    (blend),

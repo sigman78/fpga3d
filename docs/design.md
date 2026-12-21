@@ -417,8 +417,12 @@ the FIFO's word comes late in the clock and would otherwise go on to the memory 
 address in the same clock. Dithering and the cut to 16 bits moved here from the engine, since they come after the
 mixing.
 
-Measured on the board with triangles that fill the screen: an opaque pixel takes 1.11 clocks (75
-million a second), a blended one 2.59 (32 million a second), whether over or additive.
+Blended pixels are read from the memory and written back in batches of up to 504 (the unit's
+FIFOs, `BLEND_FIFO`, hold 512), because the SDRAM loses clocks at every changeover between reads
+and writes. Measured on the board with triangles that fill the screen: an opaque pixel takes 1.05
+clocks (80 million a second), a blended one 2.13 (39 million a second), whether over or additive.
+With triangles of 24 pixels a blended triangle costs about 50 clocks more than an opaque one: its
+pixels have to be in the memory before the next triangle starts.
 
 **Inside** (`rtl/rast/rast_engine.sv`). Per row, four clocks of preparation, in which the edges
 step on. Then one pixel per clock goes into a pipeline of 40 stages: divide for u and v and
