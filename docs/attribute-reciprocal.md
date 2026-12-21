@@ -242,7 +242,11 @@ assembly is to be reworked next anyway.
 **Later the same day** those two paths were fixed, and then the two that came up after them
 (attribute setup's read of the list, which now reads a copy of its own in LUT memory, and the
 engine's pixel FIFO, now in LUTs too). Each fixed path left the slow ones and the count stayed
-at 6 of 8 (80.35 to 89.14, middle 86.03, mean 85.11): `hist/2026-12-21-timing-after-reciprocal.md`.
+at 6 of 8 (80.35 to 89.14, middle 86.03, mean 85.11). What moved it was primitive assembly:
+the vertex buffer has a register on either side there now, and of sixteen seeds 15 meet the
+clock (84.65 to 90.54 MHz, middle 88.54; one did not finish routing). Assembly is 24 clocks
+with depth only and 97 with everything on, where it was 23 and 103, so setup of an indexed
+triangle with everything is about 310 clocks: `hist/2026-12-21-timing-after-reciprocal.md`.
 
 **On the board,** the grid of small triangles, before (the bounded division, this morning)
 and after:
