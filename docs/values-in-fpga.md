@@ -8,7 +8,10 @@ recommendations").*
 *Built so far: steps 1 to 3 of 4 (the same day; see "The order of work"): the list in the
 model and the library, the module `rast_values`, and its wiring into the register block
 behind mode bit 12. All of it in simulation, and placed and routed (7 of 8 seeds at 83.33
-MHz); not yet on the board, which gets it together with stage 4 (`corners-kept.md`).*
+MHz). On the board it went together with stage 4 (`corners-kept.md`), in one bitstream:
+the board's check passes with triangles sent this way, and a grid of small triangles with
+everything on is 3,858 triangles a second, 73.1 bytes each
+(`hist/2026-12-20-corners-kept-on-the-board.md`).*
 
 Stage 2 (`edges-in-fpga.md`) took the rows and edges off the line: a triangle's list begins
 with its three corners' x and y. What still goes over the line ready-made is every stepped
@@ -265,7 +268,8 @@ one to plan with.
    seed 84.0); before, 8 of 8 (88.6 to 96.8). The design is 940 flip-flops, 2,070 LUTs and
    3 multiplier blocks larger. The seed that misses does so on a path of the engine that
    was there before (`c_34`), which a fuller chip routes worse. Bitstream, board and
-   measurements: with stage 4, in one loading of the board.
+   measurements: **done** with stage 4, in one loading of the board
+   (`hist/2026-12-20-corners-kept-on-the-board.md`).
 
 Each is a step of its own with a walk through the code, as before.
 

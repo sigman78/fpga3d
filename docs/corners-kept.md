@@ -5,10 +5,13 @@ sending triangles as corners (`edges-in-fpga.md` has the table). The user's word
 "real tri-list submission ... to best of your knowledge", so the choices below are mine, each
 with its reason; none of them was asked back.*
 
-*Where it stands: steps 1 to 3 of "The order of work" are done, in simulation and placed
-(7 of 8 placements at 83.33 MHz). What the building changed in this plan is marked "as
-built". The write-ups: `hist/2026-12-20-corners-kept-in-the-model.md`,
-`hist/2026-12-20-gather-module.md`, `hist/2026-12-20-corners-kept-wired-in.md`.*
+*Where it stands: all four steps of "The order of work" are done, and the design on the
+board takes triangles this way (7 of 8 placements at 83.33 MHz). Measured on the board, a
+grid of small triangles with everything on: 3,858 triangles a second as corners with their
+values, 13,208 as a list of numbers, 14,481 as strips; with depth only 12,361, 28,128 and
+49,555. What the building changed in this plan is marked "as built". The write-ups:
+`hist/2026-12-20-corners-kept-in-the-model.md`, `hist/2026-12-20-gather-module.md`,
+`hist/2026-12-20-corners-kept-wired-in.md`, `hist/2026-12-20-corners-kept-on-the-board.md`.*
 
 After stage 3 (`values-in-fpga.md`) a triangle on the line is three corners, each with what
 is given at it, and one word for the level. But every triangle still brings all three of its
@@ -39,6 +42,14 @@ each face it is in: little is shared. With a ball of 80 faces as the third solid
 3,536 against 2,179, and with one of 320 faces 10,982 against 6,739. There the numbers
 themselves are the larger part (three and a level's word for each triangle), and strips
 would cut them to a third; the library draws strips but does not find them in a mesh.
+
+Measured on the board for a grid of 16 by 16 corners with everything on: 73.1 bytes a
+triangle as corners with values, 20.6 as a list of numbers, 16.9 as strips (the estimates
+above: 73, 17 for a grid; the difference is the blocks' headers and the level's words). In
+triangles a second: 3,858, 13,208 and 14,481. As a list of numbers the line is all but
+full again; as strips it is four fifths full and the FPGA busy a third of the time, and
+what holds it back is most likely the link's wait for a reply every 4,096 bytes
+(`hist/2026-12-20-corners-kept-on-the-board.md`).
 
 **The PC no longer has to know a triangle.** It sorts no corners, scales no Q, moves no u.
 What is given at a corner is that corner's alone, whoever uses it.
@@ -198,7 +209,7 @@ board check that draw triangles can run this way too.
    the timing: 7 of 8 placements at 83.33 MHz, after three changes for it
    (`hist/2026-12-20-corners-kept-wired-in.md`).
 4. Bitstream, board: the check all four ways, the demo with a mesh that shares its corners,
-   triangles a second measured.
+   triangles a second measured. Done (`hist/2026-12-20-corners-kept-on-the-board.md`).
 
 ## What this does not do
 

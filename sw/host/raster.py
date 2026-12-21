@@ -1576,7 +1576,7 @@ def draw_live(r, texture, tick):
 
 
 def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, perspective=True, floor=True, mip=True,
-         floor_bias=-1.0, slow=None, live=False, fog=True, trilinear=True, frieze=True, way=None, ball=0):
+         floor_bias=-1.0, slow=None, live=False, fog=True, trilinear=True, frieze=True, way=None, ball_cuts=0):
     """Solids turning through each other over a tiled floor that slides
     past below. The PC turns
     the corners, works out the light at each and sends triangles; the FPGA
@@ -1622,7 +1622,7 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     where one copy gives way to the next and it gets blurrier at once; they
     move with the floor's bias, and are easiest to see with --floor-bias 0.
 
-    With `ball` the third solid is a ball of 80 faces (1) or 320 (2) and
+    With `ball_cuts` the third solid is a ball of 80 faces (1) or 320 (2) and
     not one of 20: a mesh whose corners are each in five or six faces.
     Sent as corners kept in the FPGA and their numbers, a corner goes
     once (docs/corners-kept.md); the other ways send it with every face,
@@ -1646,7 +1646,7 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
          False, texture_crate(TEX)),
         (octahedron(), (255, 255, 255) if textured else (70, 180, 240), 2.2, (0.0, 0.0, 6.5), (-0.013, 0.008, 0.019),
          False, texture_tiles(TEX)),
-        (ball(ball) if ball else icosahedron(), (255, 255, 255) if textured else (130, 230, 100), 0.55, None,
+        (ball(ball_cuts) if ball_cuts else icosahedron(), (255, 255, 255) if textured else (130, 230, 100), 0.55, None,
          (0.03, 0.02, 0.01), True, texture_stripes(TEX)),
     ][:solids]
     # The textures, each with its smaller copies, one after the other behind
@@ -1852,6 +1852,21 @@ def check(link, rounds, seed=1, screen=False, slow=None, way=None):
             elif kind < 0.28:
                 r.fog(rng.random() < 0.7, rng.getrandbits(16),
                       [rng.getrandbits(8) for _ in range(64)] if rng.random() < 0.3 else None)
+            elif way == "kept" and rng.random() < 0.25:
+                # Corners that triangles share: kept once, with any of
+                # colours, places in the texture and distances, and drawn
+                # as a list, a strip or a fan of their numbers, any numbers;
+                # some with one way round left out.
+                count = rng.randint(3, 12)
+                first = r.free(count)
+                has = rng.randrange(8)
+                r.keep(first, [(rng.uniform(-width / 4, 1.25 * width), rng.uniform(-height / 4, 1.25 * height),
+                                rng.randrange(65536)) for _ in range(count)],
+                       colors=[[rng.randrange(256) for _ in range(3)] for _ in range(count)] if has & 1 else None,
+                       uvs=[(rng.uniform(-100, 100), rng.uniform(-100, 100)) for _ in range(count)] if has & 2 else None,
+                       ws=[rng.uniform(1.0, 8.0) for _ in range(count)] if has & 4 else None)
+                r.draw([first + rng.randrange(count) for _ in range(rng.randint(3, 14))], rng.choice(["list", "strip", "fan"]),
+                       rng.choice([None, None, "clockwise", "anticlockwise"]), color=rng.getrandbits(16))
             else:
                 spread = rng.choice([1.0, 1.0, 3.0])   # some reach far outside the surface
                 tri = [(rng.uniform(-spread * width / 2, (1 + spread / 2) * width),

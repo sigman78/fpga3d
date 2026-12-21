@@ -426,8 +426,15 @@ stages is designed (`docs/corners-kept.md`: the FPGA keeps 256 corners, and tria
 sent as lists, strips and fans of their numbers) and is in the model and the library
 (`docs/hist/2026-12-20-corners-kept-in-the-model.md`), has its module
 (`docs/hist/2026-12-20-gather-module.md`) and is wired in: the rasteriser's tests a fourth
-way, 7 of 8 seeds at 83.33 MHz (`docs/hist/2026-12-20-corners-kept-wired-in.md`). Next: the
-board for both stages at once.
+way, 7 of 8 seeds at 83.33 MHz (`docs/hist/2026-12-20-corners-kept-wired-in.md`). Both
+stages are on the board (`docs/hist/2026-12-20-corners-kept-on-the-board.md`): its check
+passes all four ways, and a grid of small triangles with everything on is 3,858 triangles a
+second as corners with values and 14,481 as strips of kept corners' numbers. The four
+steps towards sending triangles as corners are done. The line is still what is slow for
+lists; for strips with colours or a texture neither the line nor the FPGA is full, and
+what holds them back is most likely the link's wait for a reply every 4,096 bytes (not
+measured by itself). Left out: strips found in a mesh, the level's word in the FPGA,
+clipping.
 
 Not built, noted on 2026-12-19 when the user asked whether an alpha test or mask could stand
 in for blending: **a stipple mask** ("screen door"). A pixel is thrown away when the alpha is
