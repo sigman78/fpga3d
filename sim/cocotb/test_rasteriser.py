@@ -2094,7 +2094,7 @@ def run(tex_bits, cache_sets, only=None, way="gradients", blend_fifo=64):
             rtl / "rast" / "rasteriser.sv",
             rtl / "rast" / "rast_regs.sv",
             rtl / "rast" / "rast_edge_setup.sv",
-            rtl / "rast" / "rast_attr_setup.sv",
+            rtl / "rast" / "rast_attr_setup_div.sv",
             rtl / "rast" / "rast_prim_assembly.sv",
             rtl / "common" / "div_serial.sv",
             rtl / "rast" / "rast_engine.sv",

@@ -64,7 +64,9 @@
 // one and needs the same triangle: the vertex positions as kept here, and
 // what was worked out on the way and is in no word of the list, or not all
 // of it (the direction's sum; the long edge's step, of which word 5 has the
-// lower 16 bits of 17).
+// lower 16 bits of 17). The direction's sum is there long before `done`,
+// and `area_known` says when: attribute setup makes its reciprocal of it
+// while the edges are worked out here.
 module rast_edge_setup (
     input  logic        clk,
     input  logic        rst,       // synchronous, active high
@@ -80,9 +82,12 @@ module rast_edge_setup (
     output logic        done,      // one clock
     output logic        reject,    // with `done`, and until the next `go`: the triangle is rejected
 
+    output logic        area_known, // one clock: `area` and `left` are there from this clock on, and the
+                                    //   triangle is not rejected for its vertices being on one line
+
     // With a `done` without `reject`, and until the next `go`:
     output logic [95:0]        verts_q,    // the vertex positions as they were at `go`
-    output logic [31:0]        area,       // the direction's sum without its sign: above 0
+    output logic [31:0]        area,       // the direction's sum without its sign: above 0 (from `area_known` on)
     output logic               left,       // its sign: the long edge is the right one (word 0)
     output logic [10:0]        top_row,    // word 1
     output logic signed [15:0] long_x,     // the long edge in the top row: its x (word 4),
@@ -211,6 +216,7 @@ module rast_edge_setup (
     always_ff @(posedge clk) begin
         wr   <= 1'b0;
         done <= 1'b0;
+        area_known <= state == S_AREA && sum != 36'sd0 && !rst;
 
         unique case (state)
             S_IDLE: if (go) begin

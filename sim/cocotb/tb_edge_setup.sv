@@ -27,6 +27,7 @@ module tb_edge_setup (
     // What edge setup has for attribute setup: not looked at here
     // (tb_attr_setup.sv has the two together).
     /* verilator lint_off UNUSEDSIGNAL */
+    logic               area_known;
     logic [95:0]        verts_q;
     logic [31:0]        area;
     logic               left;

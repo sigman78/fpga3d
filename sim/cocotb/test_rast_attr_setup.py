@@ -5,11 +5,11 @@ Top level is sim/cocotb/tb_attr_setup.sv: edge setup (rast_edge_setup) and
 attribute setup one after the other on one list of 62 words, as the register
 block will have them. What must be in the list at the end is what the
 reference model makes of the same list (sim/models/raster_model.py:
-`edge_setup_words`, then `attr_setup_words` for every attribute the mode
-has), word for word; and a place that belongs to no attribute of the mode
-must be as it was sent. `attr_setup_words` is checked against exact
-arithmetic in test_raster_model.py. So this test is "the hardware is the
-model", for
+`edge_setup_words`, then `attr_setup_words_recip` for every attribute the
+mode has), word for word; and a place that belongs to no attribute of the
+mode must be as it was sent. `attr_setup_words_recip` is checked against
+exact arithmetic in test_raster_model.py. So this test is "the hardware is
+the model", for
 
   - the triangles of test_rast_edge_setup.py (around a surface, over the whole
     range, flat, thin, any six words), each with depth only, with colour,
@@ -20,10 +20,12 @@ model", for
   - rejected triangles: then no word may be written;
   - the list, the height and the mode changing while the modules work;
   - one triangle started in the clock the one before is done;
+  - the reciprocal of the area not there yet when attribute setup is
+    started (the bench begins it a second time, late): the same words, later;
   - a reset in the middle.
 
-And how long it takes, which the design (docs/attribute-setup.md) had as an
-estimate.
+And how long it takes, which the design (docs/attribute-reciprocal.md) had
+as an estimate.
 """
 
 import random
@@ -43,7 +45,8 @@ from test_rast_edge_setup import cases  # noqa: E402
 
 M16, M32 = 0xFFFF, 0xFFFFFFFF
 LOW, HIGH = -32768, 32767
-MOST_CLOCKS = 160 + 7 * 260        # edge and attribute setup may not take longer (seen: see the test's own report)
+MOST_CLOCKS = 160 + 140            # edge and attribute setup may not take longer (seen: see the test's own report)
+AGAIN_AFTER = 6                    # the bench's: clocks from the second `area_known` to attribute setup's start
 ENDS_32 = [0, 1, M32, 0x7FFFFFFF, 0x80000000, 0x80000001, 0x7FFFFFFE, 0x00010000, 0xFFFF0000]
 
 
@@ -53,6 +56,7 @@ async def reset(dut):
     dut.first.value = 0
     dut.height.value = 0
     dut.shade.value = dut.texture.value = dut.persp.value = 0
+    dut.again.value = 0
     dut.rst.value = 1
     for _ in range(3):
         await FallingEdge(dut.clk)
@@ -113,7 +117,7 @@ def wanted(words, height, mode):
     params, written, far = list(words), (1 << rm.P_Z) - 1, 0
     params[:rm.P_Z] = head
     for place, values, half in rm.vertex_attrs(words, mode):
-        params[place:place + 6] = rm.attr_setup_words(words[:6], head, values, half)
+        params[place:place + 6] = rm.attr_setup_words_recip(words[:6], head, values, half)
         written |= 0b111111 << place
         far += quotient_outside_32_bits(words[:6], values)
     return params, written, far
@@ -131,22 +135,25 @@ def quotient_outside_32_bits(verts, values):
     return per_px >= 1 << 31
 
 
-async def set_up(dut, rng, words, height, flags, then=None):
+async def set_up(dut, rng, words, height, flags, then=None, again=False):
     """One triangle, from `go` to `done`, against the model. `then`: the next
-    one's (words, height, flags), to start in the clock of `done`. Returns
-    whether the triangle was not rejected, how many of its attributes had a
-    quotient outside 32 bits, and the clocks of attribute setup."""
+    one's (words, height, flags, again), to start in the clock of `done`.
+    `again`: the reciprocal is begun a second time, late. Returns whether
+    the triangle was not rejected, how many of its attributes had a quotient
+    outside 32 bits, and the clocks of attribute setup."""
     want, places, far = wanted(words, height, mode_of(*flags))
     if not int(dut.go.value):                          # (else: started with the `done` before)
         dut.go.value = 1
         dut.first.value = packed(words)
         dut.height.value = height
         dut.shade.value, dut.texture.value, dut.persp.value = flags
+        dut.again.value = int(again)
         await FallingEdge(dut.clk)
     dut.go.value = 0
     dut.first.value = rng.getrandbits(16 * rm.PARAMS)  # the bench has taken them: these must not matter
     dut.height.value = rng.getrandbits(11)
     dut.shade.value, dut.texture.value, dut.persp.value = (rng.getrandbits(1) for _ in range(3))
+    dut.again.value = rng.getrandbits(1)
     assert int(dut.busy.value) and not int(dut.done.value), f"{words}: not busy after `go`"
     await with_timeout(RisingEdge(dut.done), 10 * MOST_CLOCKS, "ns")
     await FallingEdge(dut.clk)
@@ -169,6 +176,7 @@ async def set_up(dut, rng, words, height, flags, then=None):
         dut.first.value = packed(then[0])
         dut.height.value = then[1]
         dut.shade.value, dut.texture.value, dut.persp.value = then[2]
+        dut.again.value = int(then[3])
         await FallingEdge(dut.clk)
     return want is not None, far, clocks
 
@@ -180,7 +188,7 @@ def triangles(rng, count):
     for verts, height in cases(rng, count):
         kind = rng.choice(["picture", "picture", "ends", "level", "any"])
         flags = (rng.getrandbits(1), rng.getrandbits(1), rng.getrandbits(1))
-        yield a_list(rng, verts, kind), height, flags
+        yield a_list(rng, verts, kind), height, flags, rng.random() < 0.1
 
 
 @cocotb.test()
@@ -189,19 +197,28 @@ async def the_model_s_words(dut):
     as the model's, or nothing."""
     await reset(dut)
     rng = random.Random(51)
-    drawn = nothing = values = far = 0
-    least, most = {}, {}
+    drawn = nothing = values = far = waited = 0
+    seen, wait_least, wait_most = set(), 1000, 0
     todo = list(triangles(rng, 20000))
-    for n, (words, height, flags) in enumerate(todo):
+    for n, (words, height, flags, again) in enumerate(todo):
         together = rng.random() < 0.3 and n + 1 < len(todo)
-        some, outside, clocks = await set_up(dut, rng, words, height, flags, then=todo[n + 1] if together else None)
+        some, outside, clocks = await set_up(dut, rng, words, height, flags, then=todo[n + 1] if together else None, again=again)
         if some:
             drawn += 1
             count = 1 + (3 if flags[0] else 0) + ((3 if flags[2] else 2) if flags[1] else 0)
             values += count
             far += outside
-            kind = (count, ((3 if flags[2] else 2) if flags[1] else 0))            # values, and those of two words a vertex
-            least[kind], most[kind] = min(least.get(kind, clocks), clocks), max(most.get(kind, clocks), clocks)
+            seen.add(count)
+            # The clocks: 28 for the first value and 6 for each one more.
+            # With the reciprocal begun again AGAIN_AFTER clocks before the
+            # start, the wait for it on top: it takes 38 to 69 clocks.
+            if again:
+                waited += 1
+                wait = clocks - (22 + 6 * count)
+                assert 38 - AGAIN_AFTER <= wait <= 69 - AGAIN_AFTER, f"{count} values, the reciprocal late: {clocks} clocks"
+                wait_least, wait_most = min(wait_least, wait), max(wait_most, wait)
+            else:
+                assert clocks == 22 + 6 * count, f"{count} values: {clocks} clocks"
         else:
             nothing += 1
             assert clocks == 0, "attribute setup ran for a rejected triangle"
@@ -211,21 +228,12 @@ async def the_model_s_words(dut):
                 assert not int(dut.busy.value) and not int(dut.done.value)
                 assert not int(dut.bad_write.value), "a word written after `done`"
     assert drawn > 8000 and nothing > 3000, (drawn, nothing)
-    assert sorted(most) == [(1, 0), (3, 2), (4, 0), (4, 3), (6, 2), (7, 3)], most       # depth; + S, T; + colour; + S, T, Q; ...
-    # The clocks: a division is 35 clocks of waiting where the quotient fits
-    # 34 bits and 69 where it does not, three for a value. A value is 147
-    # clocks with three short ones (153 with two words a vertex), 102 more
-    # with three long ones; and one clock at the end.
-    for count, wide in most:
-        kind = (count, wide)
-        shortest = 147 * count + 6 * wide + 1
-        assert shortest <= least[kind] and most[kind] <= shortest + 102 * count, (kind, least[kind], most[kind])
-        assert least[kind] == shortest, f"{kind}: never all divisions the short way ({least[kind]} clocks, {shortest} expected)"
-    assert most[(1, 0)] == 250, f"depth only: never three long divisions ({most[(1, 0)]} clocks)"
+    assert seen == {1, 3, 4, 6, 7}, seen                   # depth; + S, T; + colour or S, T, Q; + colour, S, T; all seven
+    assert waited > 500 and wait_least < 40 and wait_most > 55, (waited, wait_least, wait_most)
     assert far > values // 40, f"only {far} of {values} values with a quotient outside 32 bits"
     dut._log.info(f"{drawn} triangles with {values} values ({far} of them with a change per pixel outside 32 bits), "
-                  f"{nothing} rejected; clocks of attribute setup: "
-                  + ", ".join(f"{count} values ({wide} of two words) {least[count, wide]} to {most[count, wide]}" for count, wide in sorted(most)))
+                  f"{nothing} rejected; clocks of attribute setup: 28 with one value, 6 more for each value more, 64 with seven; "
+                  f"{waited} triangles waited for the reciprocal, {wait_least} to {wait_most} clocks")
 
 
 def by_hand(tri, depth, colour=None, s=None, t=None, q=None, junk=0x5A5A):
@@ -278,9 +286,19 @@ async def the_examples_of_the_design(dut):
         ("out of order: nothing", 48, by_hand([(0, 100), (160, 0), (320, 320)], [1, 2, 3], three)),
     ]
     for name, height, (words, flags) in examples:
-        some, _far, _clocks = await set_up(dut, rng, words, height, flags)
+        some, _far, clocks = await set_up(dut, rng, words, height, flags)
         assert some != name.endswith("nothing"), name
         await FallingEdge(dut.clk)
+        # The same with the reciprocal late: the longest wait there is for
+        # the smallest area (moved left 31 places), the shortest for the
+        # largest (not moved).
+        if some:
+            _some, _far, late = await set_up(dut, rng, words, height, flags, again=True)
+            wait = late - clocks
+            assert 38 - AGAIN_AFTER <= wait <= 69 - AGAIN_AFTER, (name, wait)
+            assert not name.startswith("the smallest area") or wait == 69 - AGAIN_AFTER, (name, wait)
+            assert not name.startswith("the whole range") or wait == 38 - AGAIN_AFTER, (name, wait)
+            await FallingEdge(dut.clk)
 
     # The first of them by its numbers: a level attribute starts half a unit
     # up and has no gradients.
@@ -294,19 +312,22 @@ async def the_examples_of_the_design(dut):
 async def reset_in_the_middle(dut):
     """A reset at any clock of edge setup and attribute setup: idle after
     it, no `done`, no word written, and the next triangle is right. At every
-    clock for a triangle with depth only (about 400 clocks), and at clocks
-    all through one with everything."""
+    clock for a triangle with depth only and for one with everything (about
+    180 and 215 clocks), and for one that waits for the reciprocal."""
     await reset(dut)
     rng = random.Random(53)
     tri = [(100, 10), (10, 200), (300, 400)]
     depth_only = by_hand(tri, [5, 60000, 700])
     everything = by_hand(tri, [5, 60000, 700], [(1, 2, 3), (250, 128, 0), (0, 255, 77)],
                          [0, 1 << 30, -5], [7, 8, 1 << 20], [1 << 31, 1 << 29, 1 << 30])
-    for (words, flags), at in [(depth_only, at) for at in range(0, 410)] + [(everything, at) for at in range(150, 1950, 37)]:
+    runs = [(depth_only, at, False) for at in range(0, 190)] + [(everything, at, False) for at in range(0, 225)]
+    runs += [(everything, at, True) for at in range(100, 290)]
+    for (words, flags), at, again in runs:
         dut.go.value = 1
         dut.first.value = packed(words)
         dut.height.value = 48
         dut.shade.value, dut.texture.value, dut.persp.value = flags
+        dut.again.value = int(again)
         await FallingEdge(dut.clk)
         dut.go.value = 0
         for _ in range(at):
@@ -318,8 +339,8 @@ async def reset_in_the_middle(dut):
             assert not int(dut.busy.value) and not int(dut.done.value), f"reset after {at} clocks"
             assert not int(dut.u_attr_setup.busy.value) and not int(dut.u_attr_setup.wr.value), f"reset after {at} clocks"
             await FallingEdge(dut.clk)
-        other, height, other_flags = next(triangles(rng, 1))
-        await set_up(dut, rng, other, height, other_flags)
+        other, height, other_flags, other_again = next(triangles(rng, 1))
+        await set_up(dut, rng, other, height, other_flags, again=other_again)
         await FallingEdge(dut.clk)
 
 
@@ -330,6 +351,7 @@ def test_rast_attr_setup():
         sources=[
             ROOT / "sim" / "cocotb" / "tb_attr_setup.sv",
             ROOT / "rtl" / "rast" / "rast_attr_setup.sv",
+            ROOT / "rtl" / "rast" / "rast_attr_recip.sv",
             ROOT / "rtl" / "rast" / "rast_edge_setup.sv",
             ROOT / "rtl" / "common" / "div_serial.sv",
             ROOT / "rtl" / "common" / "promise.sv",

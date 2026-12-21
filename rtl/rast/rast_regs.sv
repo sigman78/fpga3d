@@ -420,6 +420,9 @@ module rast_regs #(
     logic        edge_busy;
     /* verilator lint_on UNUSEDSIGNAL */
     logic        edge_wr, edge_done, edge_reject;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic        edge_area_known;   // (for attribute setup with a reciprocal, which is not in here yet)
+    /* verilator lint_on UNUSEDSIGNAL */
     logic [4:0]  edge_at;
     logic [15:0] edge_word;
 
@@ -442,6 +445,7 @@ module rast_regs #(
         .wr_at  (edge_at),
         .wr_data(edge_word),
         .done   (edge_done),
+        .area_known(edge_area_known),
         .reject   (edge_reject),
         .verts_q     (edge_verts),
         .area     (edge_area),
@@ -462,7 +466,7 @@ module rast_regs #(
     // (The list has 62 places and a place's number 6 bits.)
     wire [1023:0] params_and_more = {{(1024 - 16*PARAMS){1'b0}}, params};
 
-    rast_attr_setup u_attr_setup (
+    rast_attr_setup_div u_attr_setup (
         .clk,
         .rst,
         .go       (attr_go),
