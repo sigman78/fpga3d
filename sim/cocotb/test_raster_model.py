@@ -998,6 +998,104 @@ def test_vertex_attributes_give_the_exact_words():
 
 
 @once
+def test_the_reciprocal_s_words_are_within_the_rule():
+    """Attribute setup with a reciprocal (docs/attribute-reciprocal.md; the
+    model's attr_setup_words_recip, not the hardware's arithmetic yet). The
+    rule: each of an attribute's three quotients (per pixel; per row before
+    the step's product is added; the start before the value at the vertex
+    is) is within 1 of the exact quotient, rounded to the nearest. Here for
+    every quotient below 2**32 either way, which is more than every one
+    that fits its 32 bits; and never away from 0. What the reciprocal is.
+    And that the words are those of the arithmetic that was measured
+    (recip_study.py, way `design`)."""
+    import recip_study
+    import setup_study
+
+    # The reciprocal: 34 bits with the top one set, and the largest number
+    # that times the moved area is below 2**65.
+    rng = random.Random(31)
+    areas = [1, 2, 3, 0xFFFFFFFF, 0xFFFFFFFE, 0x80000000, 0x80000001, 0x7FFFFFFF, 65535 * 65535]
+    areas += [1 << k for k in range(32)] + [(1 << k) - 1 for k in range(2, 32)] + [rng.getrandbits(rng.randint(1, 32)) | 1 for _ in range(2000)]
+    for area in areas:
+        inverse, n = rm.attr_reciprocal(area)
+        moved = area << n
+        assert 0 <= n <= 31 and 1 << 31 <= moved < 1 << 32 and 1 << 33 <= inverse < 1 << 34, area
+        assert inverse * moved < 1 << 65 <= (inverse + 1) * moved + 1, area
+        # A quotient: exact where the area goes into the dividend, 0 for 0.
+        for times in (0, 1, -1, 5, -5, (1 << 31) - 1, -(1 << 31), rng.randint(-(1 << 31), 1 << 31)):
+            assert rm.attr_quotient(times * area, inverse, n) == times, (area, times)
+
+    seen = {"values": 0, "apart": 0, "far": 0, "level": 0}
+    design = recip_study.Design()
+
+    def quotients(verts, head, values):
+        """The three, exact and by the reciprocal, from the model's sums."""
+        (ax, ay), (bx, by), (cx, cy) = verts
+        va, vb, vc = values
+        area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay)
+        across = (vb - va) * (cy - ay) - (vc - va) * (by - ay)
+        down = (vc - va) * (bx - ax) - (vb - va) * (cx - ax)
+        left = area < 0
+        if left:
+            area, across, down = -area, -across, -down
+        along = across * (16 * (rm.signed16(head[rm.P_MAJOR]) - left) + 8 - ax) + down * (16 * head[rm.P_Y] + 8 - ay)
+        inverse, n = rm.attr_reciprocal(area)
+        return [(setup_study.rdiv(d, area), rm.attr_quotient(d, inverse, n)) for d in (16 * across, 16 * down, along)], (cx - ax) // (cy - ay)
+
+    def check(verts, height, values, half):
+        words = [part & 0xFFFF for v in verts for part in v]
+        head = rm.edge_setup_words(words, height)
+        if head is None:
+            return
+        got = rm.attr_setup_words_recip(words, head, values, half)
+        pairs, step = quotients(verts, head, values)
+        fits = all(abs(exact) < 1 << 32 for exact, _ in pairs)
+        for exact, ours in pairs:
+            if abs(exact) < 1 << 32:
+                assert ours in (exact, exact - 1 if exact > 0 else exact + 1 if exact < 0 else 0), (verts, values, exact, ours)
+                seen["apart"] += ours != exact
+        # The six words are those quotients put together, whatever their size.
+        (_, per_px), (_, down), (_, along) = pairs
+        assert got == setup_study.six(values[0] + along + (0x8000 if half else 0), down + step * per_px, per_px), (verts, values)
+        seen["values"] += 1
+        seen["far"] += not fits
+        if values[0] == values[1] == values[2]:
+            assert got == setup_study.six(values[0] + (0x8000 if half else 0), 0, 0), (verts, values)
+            seen["level"] += 1
+
+    # Triangles as a picture has them and extreme ones, with the library's
+    # own per-vertex values: the measured arithmetic gives the same words.
+    for kind in ("on screen", "extreme"):
+        for a, b, c, colors, uvs, height, ws, wrap, mip in setup_study.random_triangles(rng, 1500, kind):
+            sent = raster.triangle_words(a, b, c, colors, uvs, height, ws, wrap, mip, attr_setup=True)
+            if sent is None:
+                continue
+            mode = FULL_SETUP | (rm.MODE_SHADE if colors else 0) | (rm.MODE_TEXTURE if uvs else 0) | (
+                rm.MODE_PERSP if uvs and ws else 0) | (rm.MODE_MIP if uvs and mip is not None else 0)
+            params, _places = in_the_list(sent, mode)
+            head = rm.edge_setup_words(params[:6], height)
+            verts = [(rm.signed16(params[i]), rm.signed16(params[i + 1])) for i in (0, 2, 4)]
+            major = raster.Edge(verts[0], verts[2])
+            top = max(raster.first_row(verts[0][1]), 0)
+            x_first = major.at_row(top)[0] - (1 if area2(*verts) < 0 else 0)
+            for _place, values, half in rm.vertex_attrs(params, mode):
+                check(verts, height, values, half)
+                assert rm.attr_setup_words_recip(params[:6], head, values, half) == design.plane(
+                    *verts, (list(values), 65536), x_first, top, major.dx // major.dy, 1 if half else 0), (verts, values)
+
+    # Any vertex positions and any words for the attributes.
+    ends = [0, 1, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF]
+    for tri, height in corner_cases(rng, 12000):
+        verts = sorted(tri, key=lambda v: (v[1], v[0]))
+        whole = [rng.choice(ends + [rng.getrandbits(32)] * 5) for _ in range(3)]
+        if rng.random() < 0.1:
+            whole = [whole[0]] * 3
+        for values, half in ((whole, False), ([rm.signed32(value) for value in whole], False), ([(value & 0xFFFF) << 16 for value in whole], True)):
+            check(verts, height, values, half)
+    assert seen["values"] > 30000 and seen["apart"] > 100 and seen["far"] > 1000 and seen["level"] > 1000, seen
+
+
+@once
 def test_the_list_of_vertices():
     """The list that has each attribute as it is at the vertices: its
     length, its count, what the mode register keeps, what is not drawn, and
