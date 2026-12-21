@@ -1105,8 +1105,8 @@ class Raster:
         if not levels:
             raise ValueError("this texture has no room for mip levels")
         was = (self.base, self.width, self.height, self.morton, self._mode, self._mip, self._level,
-               self._sent.get(RAST_TEX_BASE), self._tex_size, self._tex_levels)
-        self.depth(test=False, write=False)
+               self._sent.get(RAST_TEX_BASE), self._tex_size, self._tex_levels, self._depth_only)
+        self.depth(test=False, write=False, only=False)
         self.dither(False)
         self.fog(False)
         self.trilinear(False)
@@ -1130,6 +1130,8 @@ class Raster:
                       | (TEX_LEVELS if was[9] else 0))
         self._mode = was[4]
         self._set(RAST_MODE, self._mode)
+        self._depth_only = was[10]
+        self._set_depth()
 
     def fetches(self):
         """How many blocks of 64 texture words the FPGA has fetched from the

@@ -396,6 +396,18 @@ def test_depth_only():
     r.triangle((0, 0, 9), (64, 0, 9), (0, 48, 9), color=3)
     assert set(mem.values()) == {2} and model.depth == before
 
+    # The mip levels of a drawn texture are drawn all the same, and "depth
+    # only" is on again afterwards.
+    textures = raster.Textures(r, 0x8000)
+    drawn_texture = textures.room(4)
+    r.target(drawn_texture)
+    r.depth(test=False, write=False, only=False)
+    r.triangle((0, 0, 0), (8, 0, 0), (0, 8, 0), color=raster_color(8, 8, 8))
+    r.depth(only=True)
+    r.make_levels(drawn_texture)
+    assert set(mem[drawn_texture.base + n] for n in range(21)) == {raster_color(8, 8, 8)}
+    assert model.read(rm.DEPTH) & rm.DEPTH_ONLY and model.mode & rm.MODE_DEPTH_TEST
+
 
 def test_the_farther_wins_with_greater():
     """The depth buffer the other way round: cleared to the nearest depth,
