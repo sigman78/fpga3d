@@ -35,8 +35,11 @@ module rasteriser #(
     parameter int unsigned DEPTH_WORDS = 320 * 240,
     parameter int unsigned TEX_BITS    = 8,     // the largest texture is 2**TEX_BITS texels a side
     parameter int unsigned CACHE_SETS  = 10,    // the texture cache keeps 2**CACHE_SETS blocks of 64 words
-    parameter int unsigned BLEND_FIFO  = 512    // blended pixels are read from the memory, and then written, in
-                                                //   batches of up to this many less 8: a power of two, at least 16
+    parameter int unsigned BLEND_FIFO  = 64     // blended pixels are read from the memory, and then written, in
+                                                //   batches of up to this many less 8: a power of two, at least 16.
+                                                //   (512 was measured: 18 % faster for large blended triangles,
+                                                //   and the FIFOs are then block RAM, which cost timing margin:
+                                                //   docs/hist/2026-12-20-alpha-blend-back.md)
 ) (
     input  logic          clk,
     input  logic          rst,        // synchronous, active high

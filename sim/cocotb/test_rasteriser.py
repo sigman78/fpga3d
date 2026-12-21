@@ -1959,7 +1959,7 @@ async def speed(dut):
     assert await clocks_for(trilinear=True, texture=False) == plain < one
 
 
-def run(tex_bits, cache_sets, only=None, way="gradients", blend_fifo=512):
+def run(tex_bits, cache_sets, only=None, way="gradients", blend_fifo=64):
     build_dir = ROOT / "build" / "cocotb" / f"rasteriser_tex{tex_bits}_cache{cache_sets}{'' if way == 'gradients' else '_' + way}"
     rtl = ROOT / "rtl"
     runner = get_runner("verilator")
