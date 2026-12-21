@@ -62,6 +62,20 @@ sets every entry to the DEPTH register's clear value, after reset the
 farthest. The upper half of the 16.16 depth
 is what is compared and stored.
 
+A pixel has an alpha, 0 to 255: the BLEND register's constant alpha (bits
+7..0; 255 after reset), and with texture on that times the texture's alpha
+there (see "The texture"), where the texture's 255 stands for 1:
+(constant * (texture's + 1)) >> 8. So it is the constant alpha where the
+texture is opaque or has no alpha, and the texture's alpha when the constant
+is 255. Two things look at it: the alpha test, and blending.
+
+The alpha test comes with the depth test, before anything is written. The
+pixel's alpha is compared with the ALPHA_TEST register's reference value
+(bits 7..0) by that register's alpha compare function (bits 10..8: a bit
+each for less, equal and greater, as for the depth; after reset all three,
+"always"). A pixel that does not pass is not drawn: no colour, no depth, and
+nothing is read for blending. It still counts as a pixel.
+
 Its colour is the COLOR register's, or with shading on the red, green and
 blue interpolated for it (8 bits each: bits 23..16 of the 16.16 values). With
 texture on, each part is then multiplied by the texture's there (see below),
@@ -91,7 +105,19 @@ A picture of 1, 2, 4, ... up to 256 pixels ("texels") wide, and as many or
 any other of those high, in the memory at address TEX_BASE, which is a
 multiple of 64 (the lowest six bits written are not kept). TEX_SIZE says how
 large: bits 3..0 the width's logarithm, 0 to 8, and bits 7..4 the height's.
-A texel is a word like a pixel of the framebuffer.
+A texel is a word like a pixel of the framebuffer: RGB565. Bits 10..9 of
+TEX_SIZE say if the texture has another format, one with alpha:
+
+  0  RGB565    no alpha: it counts as 255 everywhere
+  1  ARGB1555  bit 15 alpha (1 opaque, which counts as 255, and 0 as 0),
+               bits 14..10 red, 9..5 green, 4..0 blue
+  2  ARGB4444  bits 15..12 alpha, 11..8 red, 7..4 green, 3..0 blue
+  3            (taken for 2)
+
+Each part is widened to 8 bits by repeating its upper bits below. With
+bilinear filtering (and with trilinear, between two levels) the alpha is
+mixed as the colour's parts are: between an opaque texel and a transparent
+one it goes from 255 to 0 by sixteenths, also in ARGB1555.
 
 The texels are not stored row after row but in "Morton order": the bits of a
 texel's place are those of u and v in turn, u's lowest bit lowest. So texels
@@ -160,10 +186,11 @@ Blending
 --------
 A blended pixel reads the memory word at its place first (if it passes the
 depth test, and is not drawn "depth only": otherwise nothing is read),
-widens it to 8 bits a part like any 16-bit colour, and mixes. The BLEND
-register has the alpha in bits 7..0: 0 to 255, how much of the pixel's own
-colour goes in, the same for all pixels of a triangle; bit 8 turns blending
-on, and bit 9 makes it additive.
+widens it to 8 bits a part like any 16-bit colour, and mixes. How much of
+the pixel's own colour goes in is the pixel's alpha, 0 to 255 (see "What
+happens to a pixel": the BLEND register's constant alpha in bits 7..0, times
+the texture's alpha); bit 8 of the register turns blending on, and bit 9
+makes it additive.
 
     weight = alpha + (alpha >> 7)                          0 .. 256
     part   = there + (((part - there) * weight) >> 8)      bit 9 clear: over what is there
@@ -435,16 +462,22 @@ DEPTH_FUNC_SHIFT = 16
 DEPTH_ONLY = 1 << 19     # a pixel that passes writes its depth (with depth write on), and not its colour
 DEPTH_MASK = 0xFFFFF     # the bits that the hardware keeps
 DEPTH_RESET = DEPTH_LESS << DEPTH_FUNC_SHIFT | FAR
-BLEND = 0x58             # blend state: [7:0] alpha, [8] alpha blending on, [9] additive
+BLEND = 0x58             # blend state: [7:0] the constant alpha, [8] alpha blending on, [9] additive
 BLEND_ON = 1 << 8        # mix the pixel with what is in the memory there
 BLEND_ADD = 1 << 9       # with BLEND_ON: add to it
 BLEND_MASK = 0x3FF       # the bits that the hardware keeps
 BLEND_RESET = 0xFF       # off; alpha 255
+ALPHA_TEST = 0x5C        # alpha test: [7:0] the alpha reference value, [10:8] the alpha compare function
+ALPHA_FUNC_SHIFT = 8     #   (the same numbers as the depth compare function: DEPTH_NEVER .. DEPTH_ALWAYS)
+ALPHA_MASK = 0x7FF       # the bits that the hardware keeps
+ALPHA_RESET = DEPTH_ALWAYS << ALPHA_FUNC_SHIFT       # every pixel passes
 
 CTRL_CLEAR_DEPTH = 1
 CTRL_FLUSH_TEX = 2       # the hardware flushes its texture cache: nothing to do here
 CTRL_ZERO = 4            # the counters to 0
 TEX_LEVELS = 256         # TEX_SIZE: the texture's mip levels follow it
+TEX_FORMAT_SHIFT = 9     #   [10:9] the texel format:
+TEX_RGB565, TEX_ARGB1555, TEX_ARGB4444 = range(3)
 TEX_BLOCK = 64           # words the hardware fetches at a time; TEX_BASE is a multiple of it
 MODE_DEPTH_TEST = 1
 MODE_DEPTH_WRITE = 2
@@ -496,6 +529,27 @@ def expand565(color):
     """An RGB565 word to 8 bits per part: the upper bits repeated below."""
     r, g, b = color >> 11, (color >> 5) & 0x3F, color & 0x1F
     return r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2
+
+
+def expand1555(color):
+    """An ARGB1555 word to 8 bits per part, red, green, blue and alpha: the
+    colours' upper bits repeated below, and alpha 255 or 0."""
+    r, g, b = (color >> 10) & 0x1F, (color >> 5) & 0x1F, color & 0x1F
+    return r << 3 | r >> 2, g << 3 | g >> 2, b << 3 | b >> 2, 255 * (color >> 15)
+
+
+def expand4444(color):
+    """An ARGB4444 word to 8 bits per part, red, green, blue and alpha: each
+    part's four bits twice."""
+    return ((color >> 8) & 15) * 17, ((color >> 4) & 15) * 17, (color & 15) * 17, (color >> 12) * 17
+
+
+def texel_parts(word, tex_format):
+    """A texel's red, green, blue and alpha, 8 bits each, for a texture of
+    that format (TEX_SIZE bits 10..9)."""
+    if tex_format & 2:
+        return expand4444(word)
+    return expand1555(word) if tex_format else (*expand565(word), 255)
 
 
 def to565(r, g, b, x, y, dither):
@@ -856,6 +910,8 @@ class RasterModel:
         self.mode = MODE_DEPTH_TEST | MODE_DEPTH_WRITE
         self.depth_state = DEPTH_RESET
         self.blend_state = BLEND_RESET
+        self.alpha_state = ALPHA_RESET
+        self.tex_format = TEX_RGB565     # what a texel's bits are
         self.dst_reads = []              # addresses read for blending, in order
         self.color = 0
         self.params = [0] * PARAMS
@@ -920,6 +976,8 @@ class RasterModel:
             self.depth_state = value & DEPTH_MASK
         elif addr == BLEND:
             self.blend_state = value & BLEND_MASK
+        elif addr == ALPHA_TEST:
+            self.alpha_state = value & ALPHA_MASK
         elif addr == COLOR:
             self.color = value & M16
         elif addr == FOG_COLOR:
@@ -932,6 +990,7 @@ class RasterModel:
             self.tex_nu = min(value & 0xF, self.tex_bits)
             self.tex_nv = min((value >> 4) & 0xF, self.tex_bits)
             self.tex_levels = bool(value & TEX_LEVELS)
+            self.tex_format = (value >> TEX_FORMAT_SHIFT) & 3
         elif addr == PARAM:
             self.params[self.count] = value & M16
             # (>= and not ==: the mode may have been changed within a list.)
@@ -995,10 +1054,12 @@ class RasterModel:
             PRIM: self.prim,
             DEPTH: self.depth_state,
             BLEND: self.blend_state,
+            ALPHA_TEST: self.alpha_state,
             COLOR: self.color,
             FOG_COLOR: self.fog_color,
             TEX_BASE: self.tex_base,
-            TEX_SIZE: self.tex_nu | self.tex_nv << 4 | (TEX_LEVELS if self.tex_levels else 0),
+            TEX_SIZE: self.tex_nu | self.tex_nv << 4 | (TEX_LEVELS if self.tex_levels else 0)
+                      | self.tex_format << TEX_FORMAT_SHIFT,
             **self.counters,
         }.get(addr, 0)
 
@@ -1059,17 +1120,26 @@ class RasterModel:
             func = self.depth_state >> DEPTH_FUNC_SHIFT
             if not known or not func >> (0 if depth < self.depth[at] else 1 if depth == self.depth[at] else 2) & 1:
                 return
-        if self.mode & MODE_DEPTH_WRITE and known:
-            self.depth[at] = depth
-        if self.depth_state & DEPTH_ONLY:
-            return
-        parts = [(v >> 16) & 0xFF for v in here[1:4]] if shade else expand565(self.color)
+        texel = None
         if texture:
             points, frac = self.texture_points(here)
             texel = self.texel(*points[0])
             if len(points) == 2:
                 other = self.texel(*points[1])
                 texel = [own + (((smaller - own) * frac) >> 4) for own, smaller in zip(texel, other)]
+        # The pixel's alpha, and the alpha test: the same three bits, for
+        # the alpha against the reference value.
+        alpha, ref = self.blend_state & 0xFF, self.alpha_state & 0xFF
+        if texel:
+            alpha = (alpha * (texel[3] + 1)) >> 8
+        if not self.alpha_state >> ALPHA_FUNC_SHIFT >> (0 if alpha < ref else 1 if alpha == ref else 2) & 1:
+            return
+        if self.mode & MODE_DEPTH_WRITE and known:
+            self.depth[at] = depth
+        if self.depth_state & DEPTH_ONLY:
+            return
+        parts = [(v >> 16) & 0xFF for v in here[1:4]] if shade else expand565(self.color)
+        if texel:
             parts = [(t * (c + 1)) >> 8 for t, c in zip(texel, parts)]
         if self.mode & MODE_FOG:
             weight = fog_weight(self.fog_table, depth)
@@ -1078,7 +1148,6 @@ class RasterModel:
         if self.blend_state & BLEND_ON:
             self.dst_reads.append(addr)
             there = expand565(self._mem_read(addr))
-            alpha = self.blend_state & 0xFF
             weight = alpha + (alpha >> 7)
             if self.blend_state & BLEND_ADD:
                 parts = [min(255, d + ((c * weight) >> 8)) for c, d in zip(parts, there)]
@@ -1136,15 +1205,15 @@ class RasterModel:
         return [(self.tex_base + texel_place(self.tex_nu, self.tex_nv, level, x, y)) & MASK for y, x in around], fu, fv
 
     def texel(self, u, v, level=0):
-        """The texture's red, green and blue (8 bits each) at u, v, which
-        are 12 bits each and count in sixteenths of a texel of level 0,
-        taken from the given level."""
+        """The texture's red, green, blue and alpha (8 bits each; 255 for a
+        texture without alpha) at u, v, which are 12 bits each and count in
+        sixteenths of a texel of level 0, taken from the given level."""
         where, fu, fv = self.texels_around(u, v, level)
         if len(where) == 1:
-            return expand565(self._mem_read(where[0]))
-        t00, t01, t10, t11 = (expand565(self._mem_read(addr)) for addr in where)
+            return list(texel_parts(self._mem_read(where[0]), self.tex_format))
+        t00, t01, t10, t11 = (texel_parts(self._mem_read(addr), self.tex_format) for addr in where)
         out = []
-        for part in range(3):
+        for part in range(4):
             upper = t00[part] * 16 + (t01[part] - t00[part]) * fu     # sixteenths
             lower = t10[part] * 16 + (t11[part] - t10[part]) * fu
             out.append((upper * 16 + (lower - upper) * fv + 128) >> 8)

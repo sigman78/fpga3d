@@ -65,9 +65,16 @@ perspective 1/w (32 bits).
 15:0 the depth clear value, bits 18:16 the depth compare function (a bit each for less, equal,
 greater: 1 is less, 3 less or equal, 7 always), bit 19 depth only (no colour write).
 
-**Blend state:** `RAST_BLEND` (+0x58): bits 7:0 alpha, one value for all the pixels of a triangle;
-bit 8 alpha blending on (alpha of the pixel over what is in the framebuffer); bit 9 additive (alpha
-of the pixel added to it).
+**Blend state:** `RAST_BLEND` (+0x58): bits 7:0 the constant alpha; bit 8 alpha blending on (alpha
+of the pixel over what is in the framebuffer); bit 9 additive (alpha of the pixel added to it). A
+pixel's alpha is the constant alpha times its texture's alpha, if the texture has one.
+
+**Alpha test:** `RAST_ALPHA_TEST` (+0x5C): bits 7:0 the alpha reference value, bits 10:8 the alpha
+compare function (a bit each for less, equal, greater, as for the depth; 7, always, after reset). A
+pixel whose alpha fails writes nothing, no depth either.
+
+**Texel format:** `RAST_TEX_SIZE` bits 10:9: 0 RGB565, 1 ARGB1555, 2 ARGB4444. It is part of
+binding a texture, like its size.
 
 Measured on the board, a 15 x 15 grid of quads, triangles a second (bytes a triangle):
 

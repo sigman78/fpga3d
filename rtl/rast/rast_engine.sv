@@ -59,26 +59,32 @@
 //   27..28  ... which takes three clocks (rtl/rast/rast_cache.sv)
 //   29      the four texels are there, or the cache says that it does not
 //           have them all: see below
-//   30      the four in order: upper left, upper right, lower left, lower right
+//   30      the four in order: upper left, upper right, lower left, lower
+//           right; each widened to 8 bits a part as the texture's format
+//           says: red, green, blue and alpha (255 if the format has none)
 //   31      bilinear filtering: the upper two mixed by the fraction of u,
 //           the lower two the same
-//   32      those two mixed by the fraction of v: the texture's colour
-//   33      with trilinear filtering: mixed with the colour from the other
-//           level (see below)
-//   34      the pixel's colour times the texture's
+//   32      those two mixed by the fraction of v: the texture's colour and
+//           alpha
+//   33      with trilinear filtering: mixed with the colour and alpha from
+//           the other level (see below)
+//   34      the pixel's colour times the texture's; the pixel's alpha: the
+//           constant alpha times the texture's
 //   35      how far it is from the fog's colour, and how much fog there is
 //           at the pixel's depth (rtl/rast/rast_fog.sv, which was given the
 //           depth in stage 31). The depth buffer is asked for its value
-//           (rtl/rast/rast_depth.sv, three clocks)
+//           (rtl/rast/rast_depth.sv, three clocks). Does the alpha pass the
+//           alpha test?
 //   36      the colour moved that much towards the fog's
 //   37      (waits for the depth)
 //   38      the depth is there: does the pixel pass the depth test?
-//   39      if so, the new depth is written to the depth buffer, and the
-//           pixel goes into a FIFO: memory address, colour (still 8 bits a
-//           part), and the dithering pattern's number for its place.
+//   39      if so, and if it passed the alpha test, the new depth is written
+//           to the depth buffer, and the pixel goes into a FIFO: memory
+//           address, colour (still 8 bits a part), alpha, and the dithering
+//           pattern's number for its place.
 //
 // A pixel without texture goes the same way: it asks the cache for nothing,
-// and stage 34 passes its colour on as it is. Without fog the amount of fog
+// and stage 34 passes its colour on as it is, and the constant alpha. Without fog the amount of fog
 // is 0, and stage 36 passes the colour on as it is. Without bilinear
 // filtering only the upper left texel is asked for, the fractions are zero,
 // and the result is that texel. Without perspective Q is set to 2**28 for
@@ -149,6 +155,9 @@ module rast_engine #(
     input  logic [2:0]           depth_func,  // a pixel passes if its depth is [0] less than,
                                               //   [1] equal to, [2] greater than the buffer's
     input  logic                 depth_only,  // a pixel that passes writes its depth, not its colour
+    input  logic [7:0]           alpha,       // the constant alpha: a pixel's alpha is this times its texture's
+    input  logic [2:0]           alpha_func,  // a pixel is drawn only if its alpha is [0] less than,
+    input  logic [7:0]           alpha_ref,   //   [1] equal to, [2] greater than this
     input  logic                 shade,
     input  logic                 dither,
     input  logic                 texture,
@@ -169,6 +178,7 @@ module rast_engine #(
     input  logic [3:0]           tex_nu,     // the texture is 2**tex_nu texels wide
     input  logic [3:0]           tex_nv,     //   and 2**tex_nv high,
     input  logic                 tex_levels, //   and its mip levels follow it
+    input  logic [1:0]           tex_format, // its texels: 0 RGB565, 1 ARGB1555, 2 or 3 ARGB4444
     output logic                 working,
     output logic                 pixel_in,   // one clock: a pixel has left the walk, for the counters
     output logic                 pixel_out,  // one clock: a pixel goes on to the memory
@@ -195,6 +205,7 @@ module rast_engine #(
     input  logic                 req_ready,
     output logic [AW-1:0]        req_addr,
     output logic [23:0]          req_color,     // red, green, blue
+    output logic [7:0]           req_alpha,     // how much of it, for blending
     output logic [2:0]           req_dither     // the dithering pattern's number there, or 0
 );
     // ---- the parameter words (see rtl/rast/rast_regs.sv) ------------------------
@@ -440,6 +451,14 @@ module rast_engine #(
         return {c[15:11], c[15:13], c[10:5], c[10:9], c[4:0], c[4:2]};
     endfunction
 
+    // A texel with 8 bits per part, alpha on top: what its 16 bits are is
+    // the texture's format. Each part's upper bits are repeated below.
+    function automatic logic [31:0] texel(input logic [15:0] c, input logic [1:0] fmt);
+        if (fmt[1])      return {c[15:12], c[15:12], c[11:8], c[11:8], c[7:4], c[7:4], c[3:0], c[3:0]};
+        else if (fmt[0]) return {{8{c[15]}}, c[14:10], c[14:12], c[9:5], c[9:7], c[4:0], c[4:2]};
+        else             return {8'hFF, wide(c)};
+    endfunction
+
     // A number times a fraction f/16, as four shifted copies added up. (Not
     // written as a multiplication, so that it does not become a multiplier
     // block far from the logic around it: it is small.)
@@ -606,15 +625,19 @@ module rast_engine #(
     logic [2*TB-1:0] sv0_25, sv1_25;   // v's share for it, and for its neighbour below
     logic [2*TB+1:0] start_25;         // where the level begins, counted from the texture's address
     logic [7:0]      from [QO+2:HIT];  // which quarter each texel is in: lower right, lower left, upper right, upper left
-    logic [15:0]    t00_30, t01_30, t10_30, t11_30;
-    logic [11:0]    upper_31 [3];      // the upper two texels mixed, for each part; in sixteenths
-    logic [11:0]    lower_31 [3];
-    logic [7:0]     tex_32 [3];        // the texture's colour, from one level
-    logic [11:0]    own_33 [3];        // with trilinear filtering: the colour from the pixel's own level
-                                       //   (its share of the mix, in sixteenths),
+    logic [31:0]    t00_30, t01_30, t10_30, t11_30;   // the four texels, 8 bits a part, alpha on top
+    // (Four parts: blue, green, red and, as part 3, alpha.)
+    logic [11:0]    upper_31 [4];      // the upper two texels mixed, for each part; in sixteenths
+    logic [11:0]    lower_31 [4];
+    logic [7:0]     tex_32 [4];        // the texture's colour and alpha, from one level
+    logic [11:0]    own_33 [4];        // with trilinear filtering: those from the pixel's own level
+                                       //   (their share of the mix, in sixteenths),
     logic           merged;            //   kept while that pixel is dropped
-    logic [7:0]     tex_33 [3];        // the texture's colour
+    logic [7:0]     tex_33 [4];        // the texture's colour and alpha
     logic [23:0]       c_34, c_35;     // the pixel's colour, lit
+    logic [7:0]        a_34;           // the pixel's alpha,
+    logic [7:0]        al [35:CMP];    //   on its way to the FIFO,
+    logic              ak [35:CMP];    //   and whether it passed the alpha test
     logic signed [8:0] step_35 [3];    // from it to the fog's colour, for each part
     logic [8:0]        fog_35;         // how much of that way it goes: 0..256
     logic [23:0]       c_36;           // in the fog
@@ -732,10 +755,10 @@ module rast_engine #(
         else              need_25 = 4'b1111;
     end
 
-    wire [23:0]     t00 = wide(t00_30);
-    wire [23:0]     t01 = wide(t01_30);
-    wire [23:0]     t10 = wide(t10_30);
-    wire [23:0]     t11 = wide(t11_30);
+    wire [31:0]     t00 = t00_30;
+    wire [31:0]     t01 = t01_30;
+    wire [31:0]     t10 = t10_30;
+    wire [31:0]     t11 = t11_30;
 
     assign depth_raddr = sa[ASK][DAW-1:0];
 
@@ -745,14 +768,20 @@ module rast_engine #(
     wire z_less  = sz[CMP] < depth_rdata;
     wire z_equal = sz[CMP] == depth_rdata;
     wire z_pass  = (depth_func[0] && z_less) || (depth_func[1] && z_equal) || (depth_func[2] && !z_less && !z_equal);
-    wire pass    = !depth_test || (pk[CMP] && z_pass);
+    wire pass    = ak[CMP] && (!depth_test || (pk[CMP] && z_pass));
+
+    // The alpha compare function, the same way, a stage after the alpha is there.
+    wire a_less  = a_34 < alpha_ref;
+    wire a_equal = a_34 == alpha_ref;
+    wire a_pass  = (alpha_func[0] && a_less) || (alpha_func[1] && a_equal) || (alpha_func[2] && !a_less && !a_equal);
 
     // Stage 39.
     logic          fifo_in_valid;
     logic [AW-1:0] fifo_in_addr;
     logic [23:0]   fifo_in_color;
+    logic [7:0]    fifo_in_alpha;
     logic [2:0]    fifo_in_dither;
-    logic          rejected;      // a pixel has just failed the depth test, or passed it with `depth_only`
+    logic          rejected;      // a pixel has just failed the alpha or the depth test, or passed with `depth_only`
 
     always_ff @(posedge clk) begin
         // What every stage up to the queue passes on.
@@ -836,14 +865,18 @@ module rast_engine #(
         from[QO+2] <= {q11_25, q10_25, q01_25, q00_25};
         for (int i = QO + 3; i <= HIT; i++) from[i] <= from[i-1];
 
-        // 30: each texel from the quarter that its lowest bits say.
-        t00_30 <= lk_data[from[HIT][1:0]];
-        t01_30 <= lk_data[from[HIT][3:2]];
-        t10_30 <= lk_data[from[HIT][5:4]];
-        t11_30 <= lk_data[from[HIT][7:6]];
+        // 30: each texel from the quarter that its lowest bits say, and
+        // widened as the texture's format says. (Here and not in stage 31,
+        // where the format's choice came before the filter's subtraction,
+        // multiplication and addition: that was the design's slowest path,
+        // and four of eight placements failed on it.)
+        t00_30 <= texel(lk_data[from[HIT][1:0]], tex_format);
+        t01_30 <= texel(lk_data[from[HIT][3:2]], tex_format);
+        t10_30 <= texel(lk_data[from[HIT][5:4]], tex_format);
+        t11_30 <= texel(lk_data[from[HIT][7:6]], tex_format);
 
         // 31, 32
-        for (int part = 0; part < 3; part++) begin
+        for (int part = 0; part < 4; part++) begin
             upper_31[part] <= across(t00[8*part +: 8], t01[8*part +: 8], fu[HIT+1]);
             lower_31[part] <= across(t10[8*part +: 8], t11[8*part +: 8], fu[HIT+1]);
             tex_32[part]   <= down(upper_31[part], lower_31[part], fv[HIT+2]);
@@ -857,7 +890,7 @@ module rast_engine #(
         // subtraction, multiplication and addition in the second clock,
         // this was the design's slowest path. Both times the pixel has
         // the same number of sixteenths: checked at the end of this file.)
-        for (int part = 0; part < 3; part++) begin
+        for (int part = 0; part < 4; part++) begin
             if (sv[MIX] && sh[MIX]) own_33[part] <= rest(tex_32[part], fl[MIX]);
             tex_33[part] <= two ? with_rest(own_33[part], tex_32[part], fl[MIX]) : tex_32[part];
         end
@@ -866,6 +899,15 @@ module rast_engine #(
         // 34
         c_34 <= texture ? {lit(tex_33[2], sc[TEX][23:16]), lit(tex_33[1], sc[TEX][15:8]), lit(tex_33[0], sc[TEX][7:0])}
                         : sc[TEX];
+        a_34 <= lit(alpha, texture ? tex_33[3] : 8'hFF);
+
+        // 35 .. 38: the alpha test's result and the alpha, alongside.
+        al[35] <= a_34;
+        ak[35] <= a_pass;
+        for (int i = 36; i <= CMP; i++) begin
+            al[i] <= al[i-1];
+            ak[i] <= ak[i-1];
+        end
 
         // 35, 36: the fog
         c_35 <= c_34;
@@ -885,6 +927,7 @@ module rast_engine #(
         fifo_in_valid <= sv[CMP] && pass && !depth_only && !rst;
         fifo_in_addr  <= sm[CMP];
         fifo_in_color  <= c_38;
+        fifo_in_alpha  <= al[CMP];
         fifo_in_dither <= st[CMP];
         rejected      <= sv[CMP] && (!pass || depth_only) && !rst;
     end
@@ -894,13 +937,13 @@ module rast_engine #(
     logic fifo_in_ready;            // always high (see on_the_way): looked at by the check below only
     /* verilator lint_on UNUSEDSIGNAL */
 
-    fifo_sync #(.WIDTH(AW + 24 + 3), .DEPTH(FIFO_DEPTH)) u_fifo (
+    fifo_sync #(.WIDTH(AW + 24 + 8 + 3), .DEPTH(FIFO_DEPTH)) u_fifo (
         .clk      (clk),
         .rst      (rst),
-        .in_data  ({fifo_in_addr, fifo_in_color, fifo_in_dither}),
+        .in_data  ({fifo_in_addr, fifo_in_color, fifo_in_alpha, fifo_in_dither}),
         .in_valid (fifo_in_valid),
         .in_ready (fifo_in_ready),
-        .out_data ({req_addr, req_color, req_dither}),
+        .out_data ({req_addr, req_color, req_alpha, req_dither}),
         .out_valid(req_valid),
         .out_ready(req_ready)
     );

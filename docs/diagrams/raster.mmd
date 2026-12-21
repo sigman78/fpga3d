@@ -22,14 +22,14 @@ flowchart TB
     s21 --> queue["stages 22 to 24: rast_queue<br/>64 pixels; the one place where<br/>pixels wait. Keeps each until the<br/>cache has answered it"]
     queue --> where["stages 25, 26<br/>the 4 texels' places in the memory<br/>(Morton order, as far as the<br/>shorter side goes):<br/>block of 64 words, word in it"]
     where -->|"4 blocks, 4 words"| cache["stages 27 to 29: rast_cache<br/>1024 blocks of 64 words;<br/>4 memories by the address's<br/>lowest 2 bits; 68 block RAMs"]
-    cache -->|"4 texels"| mix["stages 30 to 32<br/>put in order; bilinear filter<br/>by the fractions of u and v"]
+    cache -->|"4 texels"| mix["stages 30 to 32<br/>put in order; widened by the<br/>texel format (565, 1555, 4444)<br/>to colour and alpha; bilinear filter<br/>by the fractions of u and v"]
     cache -.->|"not here: these pixels again,<br/>when the block is fetched"| queue
     mix --> both["stage 33<br/>trilinear: a pixel's first<br/>visit leaves its colour and ends;<br/>the second is mixed with it,<br/>by the sixteenths"]
-    both --> lit["stage 34<br/>times the pixel's colour"]
+    both --> lit["stage 34<br/>times the pixel's colour;<br/>alpha: the constant alpha<br/>times the texture's.<br/>Stage 35: the alpha test"]
     lit --> fogged["stages 35, 36<br/>towards the fog's colour,<br/>as far as rast_fog says<br/>for the depth (a table of 64)"]
-    fogged --> cmp{{"stage 38<br/>depth test: does the pixel pass<br/>against the depth buffer's value?"}}
-    cmp -->|"yes: address, colour,<br/>dither number"| fifo["stage 39<br/>FIFO, 64 pixels"]
-    fifo --> blend["rast_blend<br/>with alpha blending: read what is there<br/>(the pixel waits in a FIFO), mix;<br/>dither, cut to 16 bits;<br/>a FIFO of finished pixels.<br/>Reads in runs, then writes in runs"]
+    fogged --> cmp{{"stage 38<br/>depth test: does the pixel pass<br/>against the depth buffer's value?<br/>And did it pass the alpha test?"}}
+    cmp -->|"yes: address, colour,<br/>alpha, dither number"| fifo["stage 39<br/>FIFO, 64 pixels"]
+    fifo --> blend["rast_blend<br/>with alpha blending: read what is there<br/>(the pixel waits in a FIFO), mix<br/>by the pixel's alpha;<br/>dither, cut to 16 bits;<br/>a FIFO of finished pixels.<br/>Reads in runs, then writes in runs"]
     blend ==>|"writes; reads for blending"| pipe["pipe_reg"] ==> mem(["memory:<br/>port 4 of mem_arbiter"])
     cache ==>|"fetch: 64 reads, which<br/>go before the pixels"| pipe
     mem ==>|"what is there"| blend
@@ -45,7 +45,7 @@ flowchart TB
     regs -->|"start values<br/>and gradients"| attr
     regs -->|"the LOD base"| lod
     regs -->|"where the texture is, its size;<br/>'flush'"| cache
-    regs -->|"blend state: on, additive, alpha;<br/>dithering"| blend
+    regs -->|"blend state: on, additive;<br/>dithering"| blend
 
     classDef sysd fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
     classDef ext fill:#ffffff,stroke:#334155,color:#0f172a

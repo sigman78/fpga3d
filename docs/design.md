@@ -397,10 +397,35 @@ units away to 20, has five entries to itself. That is enough for a smooth ramp, 
 
 **Alpha blending.** A translucent pixel does not replace what the framebuffer has at its place
 but is mixed with it (`rtl/rast/rast_blend.sv`, `RAST_BLEND`): alpha of the pixel and the rest of
-what is there, or, additive, alpha of the pixel added to what is there. Alpha is one value, 0 to
-255, for all the pixels of a triangle; per vertex and in textures it is not built. The order is
-the program's: opaque things first, then the translucent ones from far to near with the depth
-write off.
+what is there, or, additive, alpha of the pixel added to what is there. The order is the
+program's: opaque things first, then the translucent ones from far to near with the depth write
+off.
+
+**A pixel's alpha, and the alpha test.** Every pixel has an alpha, 0 to 255, and two things look
+at it: blending weights the pixel by it, and the alpha test draws the pixel or not by it. It has
+two sources, multiplied (255 stands for 1): the constant alpha in `RAST_BLEND`, one value for
+whatever is drawn while it stands, and the texture's alpha at the pixel. A texture has alpha if
+its texel format says so (`RAST_TEX_SIZE` bits 10:9):
+
+| Format | A texel's 16 bits | For |
+| --- | --- | --- |
+| RGB565 | 5 red, 6 green, 5 blue; alpha counts as 255 | opaque textures |
+| ARGB1555 | 1 alpha, 5 red, 5 green, 5 blue | cut-outs: fences, leaves, sprites |
+| ARGB4444 | 4 alpha, 4 red, 4 green, 4 blue | soft edges and translucent parts: smoke, glows, decals |
+
+The alpha goes through the texture filter as a fourth colour part, so with bilinear filtering a
+one-bit alpha still gives a smooth border: between an opaque texel and a transparent one it goes
+from 255 to 0 by sixteenths. Alpha per vertex is not built: it would be an eighth interpolant and
+one more word per vertex, and belongs with the triangle setup work.
+
+The alpha test (`RAST_ALPHA_TEST`: a reference value and an alpha compare function, the same eight
+as the depth's; "always" after reset) comes with the depth test, before anything is written. A
+pixel that fails it writes no colour and no depth and is not read for blending, so a cut-out is
+drawn like an opaque thing: in any order, with the depth buffer, at an opaque pixel's cost. In the
+engine the texel's parts are widened by format at stage 30, the alpha is filtered alongside the
+colour, multiplied by the constant at stage 34 and compared at stage 35; the result waits three
+stages for the depth test's. The alpha itself goes on with the pixel, through the FIFO, to
+`rast_blend.sv`, which makes the weight from it per pixel.
 
 Until blending a pixel was one memory write. A blended pixel is a read and a write, and the SDRAM
 does reads next to each other, or writes next to each other, at one a clock, and loses clocks

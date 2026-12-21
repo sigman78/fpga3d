@@ -1,7 +1,7 @@
 // The last part of a pixel's way: from the engine's FIFO to the memory.
 //
-// A pixel arrives with its memory address, its colour (8 bits a part) and
-// the dithering pattern's number for its place. Here the colour is dithered
+// A pixel arrives with its memory address, its colour (8 bits a part), its
+// alpha and the dithering pattern's number for its place. Here the colour is dithered
 // (put on the memory's scale and the pattern's number added, see
 // rtl/rast/rast_engine.sv's stages and the model's to565), cut to the
 // memory's 16 bits, and the pixel is written.
@@ -33,7 +33,7 @@
 //
 // The mixing (sim/models/raster_model.py, "Blending"), for each part:
 //
-//   weight = alpha + alpha[7]                          0 .. 256
+//   weight = alpha + alpha[7]                          0 .. 256; the pixel's own alpha
 //   over:    there + ((part - there) * weight >> 8)
 //   add:     there + (part * weight >> 8), stopping at 255
 //
@@ -48,7 +48,7 @@
 // meets its pixel, and the waiting FIFO shows a pixel two clocks after it
 // went in. (That clock is also there so that the memory's answer, which
 // comes late in its clock, has only a register to reach.)
-// `blend`, `add`, `alpha` and `dither` must not change while `busy`.
+// `blend`, `add` and `dither` must not change while `busy`.
 module rast_blend #(
     parameter int unsigned AW    = 24,
     parameter int unsigned DEPTH = 64       // of each FIFO: a power of two, at least 16
@@ -58,13 +58,13 @@ module rast_blend #(
 
     input  logic          blend,      // mix with what is there
     input  logic          add,        //   by adding to it
-    input  logic [7:0]    alpha,      // how much of the pixel's own colour: 255 all of it
     input  logic          dither,     // dithering is on
 
     input  logic          in_valid,   // a pixel from the engine
     output logic          in_ready,
     input  logic [AW-1:0] in_addr,
     input  logic [23:0]   in_color,   // red, green, blue
+    input  logic [7:0]    in_alpha,   // with blending: how much of that colour, 255 all of it
     input  logic [2:0]    in_dither,  // the pattern's number, 0 if dithering is off
 
     output logic          req_valid,  // to the memory
@@ -143,19 +143,20 @@ module rast_blend #(
     // ---- pixels whose read is on the way ---------------------------------------------
     logic [AW-1:0] w_addr;
     logic [23:0]   w_color;
+    logic [7:0]    w_alpha;
     logic [2:0]    w_dither;
     /* verilator lint_off UNUSEDSIGNAL */
     logic          w_valid;       // (for the proof below)
     /* verilator lint_on UNUSEDSIGNAL */
 
     /* verilator lint_off PINCONNECTEMPTY */
-    fifo_sync #(.WIDTH(AW + 24 + 3), .DEPTH(DEPTH)) u_waiting (
+    fifo_sync #(.WIDTH(AW + 24 + 8 + 3), .DEPTH(DEPTH)) u_waiting (
         .clk      (clk),
         .rst      (rst),
-        .in_data  ({in_addr, in_color, in_dither}),
+        .in_data  ({in_addr, in_color, in_alpha, in_dither}),
         .in_valid (take && blend),
         .in_ready (),               // always: see `room`
-        .out_data ({w_addr, w_color, w_dither}),
+        .out_data ({w_addr, w_color, w_alpha, w_dither}),
         .out_valid(w_valid),        // high when its answer is here: see the top
         .out_ready(r_valid)
     );
@@ -164,6 +165,7 @@ module rast_blend #(
     // ---- the mix ---------------------------------------------------------------------
     logic [AW-1:0]      a [0:5];            // the address
     logic [23:0]        c_0;                // the pixel's colour
+    logic [7:0]         alpha_0;            //   and alpha
     logic [15:0]        there_0;            // the memory's word
     logic [2:0]         t [0:3];            // the dithering number
     logic [7:0]         there_1 [3];        // the memory's colour, part by part,
@@ -177,12 +179,11 @@ module rast_blend #(
     logic [23:0]        c_4;                // dithered
     /* verilator lint_on UNUSEDSIGNAL */
     logic [15:0]        c_5;                // as the memory takes it
-    logic [8:0]         weight;             // the alpha as 0 .. 256
+    logic [8:0]         weight_1;           // the alpha as 0 .. 256
 
     wire [23:0] there_w0 = wide(there_0);
 
     always_ff @(posedge clk) begin
-        weight  <= {1'b0, alpha} + {8'd0, alpha[7]};      // (alpha stands still while pixels are here)
         r_valid <= rsp_valid && !rst;
         r_data  <= rsp_rdata;
 
@@ -190,10 +191,12 @@ module rast_blend #(
         v[0]    <= !rst && (blend ? r_valid : take);
         a[0]    <= blend ? w_addr : in_addr;
         c_0     <= blend ? w_color : in_color;
+        alpha_0 <= w_alpha;
         t[0]    <= blend ? w_dither : in_dither;
         there_0 <= r_data;
 
         // 1: what is mixed. Without blending: the colour, and nothing added.
+        weight_1 <= {1'b0, alpha_0} + {8'd0, alpha_0[7]};
         for (int part = 0; part < 3; part++) begin
             there_1[part] <= blend ? there_w0[8*part +: 8] : c_0[8*part +: 8];
             if (!blend)   term_1[part] <= 9'sd0;
@@ -205,7 +208,7 @@ module rast_blend #(
         // down; not below 0 by what went in, and stopped at 255.
         for (int part = 0; part < 3; part++) begin
             there_2[part]    <= there_1[part];
-            share_2[part]    <= term_1[part] * $signed({1'b0, weight});
+            share_2[part]    <= term_1[part] * $signed({1'b0, weight_1});
             c_3[8*part +: 8] <= added(there_2[part], share_2[part]);
         end
 

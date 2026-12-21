@@ -78,6 +78,9 @@ module rasteriser #(
     logic [2:0]           depth_func;
     logic                 blend, add;
     logic [7:0]           alpha;
+    logic [2:0]           alpha_func;
+    logic [7:0]           alpha_ref;
+    logic [1:0]           tex_format;
     logic                 depth_only;
     logic [15:0]          depth_clear;
     logic [15:0]          fog_color;
@@ -106,10 +109,12 @@ module rasteriser #(
     logic                 eng_valid, eng_ready;     // pixels from the engine,
     logic [AW-1:0]        eng_addr;
     logic [23:0]          eng_color;
+    logic [7:0]           eng_alpha;
     logic [2:0]           eng_dither;
     logic                 px_valid, px_ready;       //   and a register later, for rast_blend
     logic [AW-1:0]        px_addr;
     logic [23:0]          px_color;
+    logic [7:0]           px_alpha;
     logic [2:0]           px_dither;
 
     logic                 out_valid, out_ready, out_write;   // rast_blend's reads and writes
@@ -139,6 +144,7 @@ module rasteriser #(
         .req_ready(eng_ready),
         .req_addr  (eng_addr),
         .req_color (eng_color),
+        .req_alpha (eng_alpha),
         .req_dither(eng_dither),
         .*
     );
@@ -151,13 +157,13 @@ module rasteriser #(
     // `ready` to the FIFO's read address. Each was a path across the whole
     // rasteriser. (A pixel in here is counted by neither side: `px_valid`
     // is part of `working`.)
-    pipe_reg #(.WIDTH(AW + 24 + 3), .REGISTER_READY(1'b1)) u_pixels (
+    pipe_reg #(.WIDTH(AW + 24 + 8 + 3), .REGISTER_READY(1'b1)) u_pixels (
         .clk      (clk),
         .rst      (rst),
-        .in_data  ({eng_addr, eng_color, eng_dither}),
+        .in_data  ({eng_addr, eng_color, eng_alpha, eng_dither}),
         .in_valid (eng_valid),
         .in_ready (eng_ready),
-        .out_data ({px_addr, px_color, px_dither}),
+        .out_data ({px_addr, px_color, px_alpha, px_dither}),
         .out_valid(px_valid),
         .out_ready(px_ready)
     );
@@ -167,12 +173,12 @@ module rasteriser #(
         .rst      (rst),
         .blend    (blend),
         .add      (add),
-        .alpha    (alpha),
         .dither   (dither),
         .in_valid (px_valid),
         .in_ready (px_ready),
         .in_addr  (px_addr),
         .in_color (px_color),
+        .in_alpha (px_alpha),
         .in_dither(px_dither),
         .req_valid(out_valid),
         .req_ready(out_ready),

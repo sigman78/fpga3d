@@ -54,13 +54,12 @@ class Bench:
         self.clock = 0
         self.errors = []
 
-    async def start(self, mode, alpha, dithering=True):
+    async def start(self, mode, dithering=True):
         dut = self.dut
         cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
         dut.rst.value = 1
         dut.blend.value = int(mode != "off")
         dut.add.value = int(mode == "add")
-        dut.alpha.value = alpha
         dut.dither.value = int(dithering)
         dut.in_valid.value = 0
         dut.req_ready.value = 0
@@ -96,10 +95,11 @@ class Bench:
             if todo and (offering or rng.random() < self.offer):      # what was offered and not taken stays
                 offering = True
                 dut.in_valid.value = 1
-                dut.in_addr.value, dut.in_color.value, dut.in_dither.value = todo[0]
+                dut.in_addr.value, dut.in_color.value, dut.in_dither.value, dut.in_alpha.value = todo[0]
             else:
                 dut.in_valid.value = 0
                 dut.in_addr.value = rng.getrandbits(24)
+                dut.in_alpha.value = rng.getrandbits(8)
 
             await Timer(1, unit="ns")
             if answer:
@@ -145,14 +145,15 @@ async def check(dut, mode, alpha, seed, count=600, offer=1.0, ready=1.0):
     rng = random.Random(seed)
     bench = Bench(dut, seed, offer, ready)
     dithering = seed % 3 != 0            # most with dithering, some without
-    pixels = some_pixels(rng, count, dithering=dithering)
-    before = {addr: rng.choice([0, 0xFFFF, rng.getrandbits(16)]) for addr, _c, _t in pixels}
+    # Each pixel has an alpha of its own: the one given, mostly, and any other.
+    pixels = [(*pixel, rng.choice([alpha, alpha, alpha, rng.randrange(256)])) for pixel in some_pixels(rng, count, dithering=dithering)]
+    before = {addr: rng.choice([0, 0xFFFF, rng.getrandbits(16)]) for addr, _c, _t, _a in pixels}
     bench.mem = dict(before)
-    await bench.start(mode, alpha, dithering)
+    await bench.start(mode, dithering)
     await bench.run(pixels, mode)
-    want = [(addr, expected(mode, alpha, color, dither, before[addr], dithering)) for addr, color, dither in pixels]
+    want = [(addr, expected(mode, own, color, dither, before[addr], dithering)) for addr, color, dither, own in pixels]
     assert bench.writes == want, next((n, got, exp) for n, (got, exp) in enumerate(zip(bench.writes, want)) if got != exp)
-    assert bench.reads == ([] if mode == "off" else [addr for addr, _c, _t in pixels])
+    assert bench.reads == ([] if mode == "off" else [addr for addr, _c, _t, _a in pixels])
     return bench
 
 

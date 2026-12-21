@@ -45,7 +45,13 @@ sentences around the terms.
 | depth-only pass | Drawing that writes depths and leaves the surface's colours (`RAST_DEPTH` bit 19): a colour write mask of one bit | (new) |
 | alpha blending | Mixing a pixel with what the framebuffer has at its place: alpha of the pixel, the rest of what is there (`RAST_BLEND` bit 8) | mixing with what is there |
 | additive blending | Alpha of the pixel added to what is there, saturating (`RAST_BLEND` bit 9) | adding |
-| alpha | The blend weight, 0 to 255; here one constant for a triangle's pixels (`RAST_BLEND` bits 7:0) | (unchanged) |
+| alpha | A pixel's opacity, 0 to 255: the blend weight, and what the alpha test compares. Here the constant alpha times the texture's alpha | (unchanged) |
+| constant alpha | The alpha that is one value for everything drawn while it stands (`RAST_BLEND` bits 7:0) | (new) |
+| texture alpha | The alpha a texel carries, in a texture whose texel format has one | (new) |
+| texel format | What a texel's 16 bits are: RGB565, ARGB1555, ARGB4444 (`RAST_TEX_SIZE` bits 10:9) | (new) |
+| alpha test | Drawing a pixel only if its alpha passes a compare function against a reference value (`RAST_ALPHA_TEST`); a failed pixel writes nothing | (new) |
+| alpha reference value, alpha compare function | The two halves of the alpha test: bits 7:0 and 10:8 of `RAST_ALPHA_TEST` | (new) |
+| cut-out | A shape made by a texture's transparent texels and the alpha test, not by triangles | (new) |
 | translucent, opaque | Drawn with blending, and without | see-through, solid |
 | submission format | How the PC sends a triangle: one of the four below | way |
 | surface | A rectangle of 16-bit pixels in the SDRAM that is drawn into: a render target | (unchanged) |

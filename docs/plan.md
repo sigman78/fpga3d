@@ -362,8 +362,11 @@ Next (see "Changes from the original outline", 8):
    runs, and shares the memory port's reads with the texture cache. It was parked with three
    of eight seeds meeting 83.3 MHz; the paths that failed were old ones, and the timing cuts
    since then (the review's, and the display fetch's answer register) made room. Its state is
-   in `RAST_BLEND`, not in mode bits. Alpha is one value per triangle; not built: alpha per
-   vertex, alpha in textures, an alpha test.
+   in `RAST_BLEND`, not in mode bits. Alpha was one value per triangle then. Since 2026-12-21
+   (`docs/hist/2026-12-21-pixel-alpha.md`) every pixel has an alpha, the constant times the
+   texture's (texel formats ARGB1555 and ARGB4444), which blending weights by and the alpha test
+   (`RAST_ALPHA_TEST`) compares. Not built: alpha per vertex, postponed by the user until the
+   triangle setup work.
 2. Asked about by the user on 2026-12-19, not yet asked for: **the model as a stand-in for the
    board**, for trying out demos and for debugging without it. The model already draws what
    the FPGA draws, and the library already runs on it in the tests; missing are a `--sim`

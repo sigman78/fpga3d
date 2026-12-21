@@ -255,6 +255,7 @@ async def compare(bench, draw, base=0, width=40, height=30, seed=0, textures=Non
     assert (difference := first_difference(bench.reads, model.reads())) is None, "reads: " + difference
     assert (difference := first_difference(bench.dst_reads, model.dst_reads)) is None, "reads for blending: " + difference
     bench.blended = len(model.dst_reads)
+    bench.model = model
     assert await bench.read(rm.TEX_FETCHES) == model.since_flush
     # The counters. Four are the model's. The busy clocks are those that
     # the bench saw `busy` in, less the one clock by which `busy` is ahead
@@ -324,21 +325,23 @@ async def registers(dut):
     bench = Bench(dut)
     await bench.start()
     model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS)
-    for addr in [*range(0, 0x34, 4), rm.FOG_COLOR, rm.DEPTH, rm.BLEND]:
+    for addr in [*range(0, 0x34, 4), rm.FOG_COLOR, rm.DEPTH, rm.BLEND, rm.ALPHA_TEST]:
         assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after reset"
     assert await bench.read(rm.DEPTH) == 0x1FFFF      # less; a clear writes the farthest depth
     assert await bench.read(rm.BLEND) == 0xFF         # blending off; alpha 255
+    assert await bench.read(rm.ALPHA_TEST) == 0x700   # always
 
     rng = random.Random(5)
     values = ([0, 0xFFFFFFFF, 0x04000400, 0x04010401, 0x03FF03FF, 2, 1, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048]
               + [rng.getrandbits(32) for _ in range(6)])
     for value in values:
         for addr in (rm.DST_BASE, rm.DST_SIZE, rm.MODE, rm.COLOR, rm.TEX_BASE, rm.TEX_SIZE, rm.FOG_COLOR, rm.FOG_TABLE, rm.DEPTH,
-                     rm.BLEND):
-            word = value ^ 0x5A5A if addr == rm.FOG_COLOR else value ^ 0x33 if addr == rm.BLEND else value   # each its own
+                     rm.BLEND, rm.ALPHA_TEST):
+            word = {rm.FOG_COLOR: value ^ 0x5A5A, rm.BLEND: value ^ 0x33, rm.ALPHA_TEST: value ^ 0x2C6}.get(addr, value)   # each its own
             await bench.write(addr, word)
             model.write(addr, word)
-        for addr in [*range(0, 0x34, 4), rm.FOG_COLOR, rm.FOG_TABLE, rm.FOG_TABLE + 4, rm.DEPTH, rm.BLEND, rm.BLEND + 4]:
+        for addr in [*range(0, 0x34, 4), rm.FOG_COLOR, rm.FOG_TABLE, rm.FOG_TABLE + 4, rm.DEPTH, rm.BLEND, rm.ALPHA_TEST,
+                     rm.ALPHA_TEST + 4]:
             assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after writing {value:#x}"
 
     # The parameter list: the place of the next word counts up, leaves out
@@ -472,11 +475,15 @@ async def any_parameters(dut, stall):
                 r.dither(rng.random() < 0.5)
             if rng.random() < 0.1:
                 at = rng.choice(textures)
-                r.texture(at, rng.choice(TEXTURE_SIZES[at]), levels=rng.random() < 0.6)
+                r.texture(at, rng.choice(TEXTURE_SIZES[at]), levels=rng.random() < 0.6, format=rng.choice(raster.TEX_FORMATS))
+            if rng.random() < 0.05:     # any word: any texel format, also the one that there is not
+                r._set(raster.RAST_TEX_SIZE, rng.getrandbits(32))
             if rng.random() < 0.03:
                 r.textures_changed()
             if rng.random() < 0.1:
                 r._set(raster.RAST_FOG_COLOR, word())
+            if rng.random() < 0.15:    # the alpha test: off, a cut-out's, any word
+                r._set(raster.RAST_ALPHA_TEST, rng.choice([0x700, 0x680, 0x700, rng.getrandbits(32)]))
             if rng.random() < 0.1:     # any word: an entry and its amount
                 r.link.write(raster.RAST_FOG_TABLE, rng.getrandbits(32))
             if rng.random() < 0.2:     # blending: off, over, additive, any alpha; any word
@@ -1664,7 +1671,8 @@ async def blended(dut, stall):
                 r.fog(rng.random() < 0.5)
             if rng.random() < 0.15:
                 at = rng.choice(textures)
-                r.texture(at, rng.choice(TEXTURE_SIZES[at]), filter=rng.random() < 0.5, levels=rng.random() < 0.7)
+                r.texture(at, rng.choice(TEXTURE_SIZES[at]), filter=rng.random() < 0.5, levels=rng.random() < 0.7,
+                          format=rng.choice(raster.TEX_FORMATS))
             if rng.random() < 0.05:
                 r.textures_changed()
             tri = random_triangle(rng, r.width, r.height)
@@ -1689,6 +1697,122 @@ async def blended(dut, stall):
         assert writes > 2000
         blended_pixels += bench.blended
     assert blended_pixels > 4000
+
+
+@cocotb.test()
+async def alpha_compare_functions(dut):
+    """Each alpha compare function against the reference value 100:
+    triangles whose pixels have alpha 99, 100 and 101 (the constant alpha:
+    no texture). Which of the three are drawn is said here, not asked of
+    the model."""
+    passes = {"never": "", "less": "l", "equal": "e", "lequal": "le",
+              "greater": "g", "notequal": "lg", "gequal": "eg", "always": "leg"}
+    assert tuple(passes) == raster.DEPTH_FUNCS
+
+    def draw(r, rng):
+        r.depth(test=False, write=False)
+        for n, func in enumerate(raster.DEPTH_FUNCS):
+            r.alpha_test(func, 100)
+            for k, alpha in enumerate((99, 100, 101)):
+                r.blend(False, alpha)
+                r.triangle((0, 0, 0), (12, 0, 0), (0, 12, 0), color=4 * n + k)
+
+    bench = Bench(dut, stall=0.2, seed=6)
+    await bench.start()
+    expected = {4 * n + "leg".index(name) for n, drawn in enumerate(passes.values()) for name in drawn}
+    assert await compare(bench, draw, 0x700, 16, 16) == 66 * len(expected)      # 66 pixels each
+    assert collections.Counter(data for _addr, data in bench.log) == dict.fromkeys(expected, 66) and len(expected) == 12
+
+
+@cocotb.test()
+async def cut_out(dut):
+    """A texture with alpha and the alpha test: an 8 x 8 texture whose left
+    half is opaque red and whose right half is transparent green, in each
+    of the two formats that have alpha. Where it is transparent nothing is
+    written, no depth either: the blue triangle drawn behind it afterwards
+    shows there and nowhere else. Said here, not asked of the model. Then
+    blended by the texture's alpha, without the test: the opaque half
+    replaces what is there and the transparent half is read, and written
+    back as it was."""
+    red, blue = 0xF800, 0x001F
+    pictures = {name: [[getattr(raster, name)(255, 0, 0) if x < 4 else getattr(raster, name)(0, 255, 0, 0) for x in range(8)]
+                       for _ in range(8)] for name in ("argb1555", "argb4444")}
+    textures = {TEX_A: [pictures["argb1555"]], TEX_B: [pictures["argb4444"]]}
+    row = lambda left, right: [left] * 4 + [right] * 4  # noqa: E731
+
+    for name, at in (("argb1555", TEX_A), ("argb4444", TEX_B)):
+        def draw(r, rng):
+            r.clear_depth()
+            r.texture(at, 8, filter=False, format=name)
+            r.alpha_test()                                 # at least 128
+            quad(r, 0, 0, 8, 8, 0, 0, 8, 8)                # (at depth 0)
+            r.triangle((0, 0, 9), (8, 0, 9), (0, 8, 9), color=blue)         # behind it, the same square
+            r.triangle((8, 0, 9), (8, 8, 9), (0, 8, 9), color=blue)
+            r.depth(test=False, write=False)
+            r.alpha_test(False)
+            r.blend(True)
+            quad(r, 0, 8, 8, 16, 0, 0, 8, 8)               # below it, blended: over white
+
+        bench = Bench(dut, stall=0.25, seed=7)
+        await bench.start()
+        base = 0x700
+        await compare(bench, draw, base, 8, 16, textures=textures, words={base + 64 + n: 0xFFFF for n in range(64)})
+        assert [bench.mem[base + n] for n in range(64)] == row(red, blue) * 8, name
+        assert [bench.mem[base + 64 + n] for n in range(64)] == row(red, 0xFFFF) * 8, name
+        assert bench.model.counters[rm.PIXELS] == 3 * 64 and bench.model.counters[rm.WRITTEN] == 32 + 32 + 64
+        assert sorted(bench.dst_reads) == list(range(base + 64, base + 128))
+
+
+@cocotb.test()
+@cocotb.parametrize(stall=[0.0, 0.4])
+async def pixel_alpha(dut, stall):
+    """Textures of the three texel formats, with any words in them, drawn
+    with any alpha test and any constant alpha, with the depth buffer (a
+    pixel that fails the alpha test leaves no depth: what comes later
+    shows), filtered and not, from one mip level or two, blended by the
+    pixel's alpha or not. The hardware does what the model does, and reads
+    for blending what the model reads."""
+    def draw(r, rng):
+        r.clear_depth()
+        r.fog(False, rng.getrandbits(16), [4 * n for n in range(64)])
+        textures = textures_for(r)
+        for n in range(45):
+            if n % 3 == 0:
+                at = rng.choice(textures)
+                r.texture(at, rng.choice(TEXTURE_SIZES[at]), filter=rng.random() < 0.6, levels=rng.random() < 0.7,
+                          format=rng.choice(raster.TEX_FORMATS[1:] * 3 + raster.TEX_FORMATS[:1]))
+                r.trilinear(rng.random() < 0.3)
+            if n % 4 == 0:
+                r.alpha_test(rng.choice(raster.DEPTH_FUNCS + ("gequal", "gequal", "greater", "less")),
+                             rng.choice([128, 128, 0, 255, 1, 254, rng.randrange(256)]))
+            if n % 5 == 0:
+                r.blend(rng.random() < 0.4, rng.choice([255, 255, 255, 128, 0, rng.randrange(256)]), add=rng.random() < 0.3)
+            if rng.random() < 0.15:
+                r.depth(test=rng.random() < 0.8, write=rng.random() < 0.8)
+            if rng.random() < 0.1:
+                r.dither(rng.random() < 0.5)
+            if rng.random() < 0.1:
+                r.fog(rng.random() < 0.5)
+            tri = random_triangle(rng, r.width, r.height)
+            if rng.random() < 0.15:
+                r.triangle(*tri, color=rng.getrandbits(16))        # no texture: the constant alpha alone
+            else:
+                spread = rng.choice([8, 60, 400])
+                r.triangle(*tri, uvs=[(rng.uniform(-spread, spread), rng.uniform(-spread, spread)) for _ in range(3)],
+                           colors=random_colours(rng) if rng.random() < 0.5 else None,
+                           ws=[rng.uniform(1, 6) for _ in range(3)] if rng.random() < 0.6 else None)
+
+    bench = Bench(dut, stall=stall, seed=13)
+    await bench.start()
+    pixels = written = blended_pixels = 0
+    for seed, (base, width, height) in enumerate(SURFACES):
+        rng = random.Random(200 + seed)
+        there = {base + n: rng.choice([0, 0xFFFF, rng.getrandbits(16)]) for n in range(width * height)}
+        await compare(bench, draw, base, width, height, seed=60 + seed, textures=some_textures(random.Random(seed)), words=there)
+        pixels += bench.model.counters[rm.PIXELS]
+        written += bench.model.counters[rm.WRITTEN]
+        blended_pixels += bench.blended
+    assert written > 3000 and pixels - written > 3000 and blended_pixels > 1000, (pixels, written, blended_pixels)
 
 
 @cocotb.test()
@@ -2029,7 +2153,7 @@ def test_rasteriser_indexed():
 def test_rasteriser_smallest_cache():
     """Also with the smallest FIFOs in rast_blend: blended pixels are then
     read and written in batches of 8, and the unit is full most of the time."""
-    run(5, 2, blend_fifo=16, only="textured_triangles|texture_sizes|texture_levels|any_parameters|what_is_cached|flushing|drawn_textures|fog|two_levels|not_square|blended")
+    run(5, 2, blend_fifo=16, only="textured_triangles|texture_sizes|texture_levels|any_parameters|what_is_cached|flushing|drawn_textures|fog|two_levels|not_square|blended|pixel_alpha|cut_out")
 
 
 def test_rasteriser_as_on_the_board():

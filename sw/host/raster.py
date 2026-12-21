@@ -258,6 +258,8 @@ DEPTH_FAR = 0xFFFF            # the farthest depth: what a depth clear writes un
 RAST_BLEND = RAST + 0x58      # blend state: [7:0] alpha, [8] alpha blending on, [9] additive
 BLEND_ON = 1 << 8
 BLEND_ADD = 1 << 9
+RAST_ALPHA_TEST = RAST + 0x5C  # alpha test: [7:0] the alpha reference value, [10:8] the alpha compare function
+ALPHA_FUNC_SHIFT = 8          #   (the DEPTH_FUNCS, numbered the same)
 
 CTRL_CLEAR_DEPTH = 1
 CTRL_FLUSH_TEX = 2
@@ -278,6 +280,8 @@ MODE_FILTER = 32
 MODE_PERSP = 64
 MODE_MIP = 128
 TEX_LEVELS = 256     # RAST_TEX_SIZE: the texture's mip levels follow it in the memory
+TEX_FORMATS = ("rgb565", "argb1555", "argb4444")   # RAST_TEX_SIZE [10:9]: what a texel's 16 bits are
+TEX_FORMAT_SHIFT = 9
 FLAG_DIR = 1         # first parameter word: the long edge is the right one
 
 SUB = 16             # vertex positions are in 1/SUB of a pixel
@@ -582,7 +586,28 @@ def level_sizes(size, levels=True):
     return out
 
 
-def texture_words(rows, size=None, levels=True):
+def argb1555(r, g, b, a=255):
+    """A texel of an "argb1555" texture: red, green and blue 0..255 (their
+    upper five bits are kept), and one bit of alpha: opaque if `a` is 128
+    or more, transparent otherwise. For cut-outs. (A transparent texel's
+    colour still counts: with bilinear filtering it is mixed into the
+    texels next to it, so give it the colour of its opaque neighbours, not
+    black.)"""
+    return (1 << 15 if a >= 128 else 0) | (r >> 3) << 10 | (g >> 3) << 5 | b >> 3
+
+
+def argb4444(r, g, b, a=255):
+    """A texel of an "argb4444" texture: red, green, blue and alpha 0..255,
+    of which the upper four bits each are kept. For what has soft edges or
+    is translucent in places: smoke, a glow, a decal."""
+    return (a >> 4) << 12 | (r >> 4) << 8 | (g >> 4) << 4 | b >> 4
+
+
+# For each texel format: how many bits alpha, red, green and blue have, from the top of the word down.
+TEXEL_BITS = {"rgb565": (0, 5, 6, 5), "argb1555": (1, 5, 5, 5), "argb4444": (4, 4, 4, 4)}
+
+
+def texture_words(rows, size=None, levels=True, format="rgb565"):
     """A texture's words as the FPGA wants them in the memory, to be written
     at an address that is a multiple of 64: the picture in the FPGA's order
     (see place_in), followed, with `levels`, by its mip levels, each in
@@ -592,7 +617,14 @@ def texture_words(rows, size=None, levels=True):
     texel of a mip level is the mean of those it covers (four, or two
     where the picture is down to one row or column), worked out with
     fractions and rounded for each level alone, so the rounding does not
-    add up from level to level."""
+    add up from level to level.
+
+    `format`, one of TEX_FORMATS, says what the words are: RGB565, or with
+    alpha ARGB1555 or ARGB4444 (see argb1555, argb4444). In a texture with
+    alpha a mip level's texel has the mean alpha of those it covers
+    (with one bit: opaque if at least half of them are), and its colour is
+    their mean weighted by their alpha (plain if all are transparent), so
+    that the colour behind a cut-out's holes does not show at its edges."""
     words = [word for row in rows for word in row] if size is None else list(rows)
     width, height = sides((len(rows[0]), len(rows)) if size is None else size)
     if len(words) != width * height:
@@ -605,14 +637,31 @@ def texture_words(rows, size=None, levels=True):
                 out[place_in(width, height, u, v)] = picture[v * width + u]
         return out
 
-    level = [((word >> 11) / 31, ((word >> 5) & 63) / 63, (word & 31) / 31) for word in words]
+    def mean(texels):
+        cover = sum(texel[3] for texel in texels)
+        weights = [texel[3] if cover else 1 for texel in texels]
+        return (*(sum(texel[part] * weight for texel, weight in zip(texels, weights)) / sum(weights) for part in range(3)),
+                cover / len(texels))
+
+    bits = TEXEL_BITS[format]
+    shifts = [sum(bits[part + 1:]) for part in range(4)]
+
+    def unpack(word):
+        a, r, g, b = (((word >> shift) & ((1 << n) - 1)) / ((1 << n) - 1) if n else 1 for shift, n in zip(shifts, bits))
+        return r, g, b, a
+
+    def pack(r, g, b, a):
+        a = a >= 0.5 if bits[0] == 1 else a                     # (one bit: at least half)
+        return sum(round(part * ((1 << n) - 1)) << shift for part, shift, n in zip((a, r, g, b), shifts, bits))
+
+    # Red, green, blue and alpha as fractions.
+    level = [unpack(word) for word in words]
     out = in_order(words, width, height)
     for half_w, half_h in level_sizes((width, height), levels)[1:]:
         across, down = width // half_w, height // half_h      # texels of the level before under each: 2 or 1
-        level = [tuple(sum(level[(down * y + dy) * width + across * x + dx][part]
-                           for dy in range(down) for dx in range(across)) / (across * down) for part in range(3))
+        level = [mean([level[(down * y + dy) * width + across * x + dx] for dy in range(down) for dx in range(across)])
                  for y in range(half_h) for x in range(half_w)]
-        out += in_order([round(r * 31) << 11 | round(g * 63) << 5 | round(b * 31) for r, g, b in level], half_w, half_h)
+        out += in_order([pack(*texel) for texel in level], half_w, half_h)
         width, height = half_w, half_h
     return out
 
@@ -710,10 +759,10 @@ def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=No
     return words
 
 
-Texture = collections.namedtuple("Texture", "base size levels")
+Texture = collections.namedtuple("Texture", "base size levels format", defaults=("rgb565",))
 Texture.__doc__ = """A texture in the memory: its address, its size (texels
-a side, or (width, height) if it is not square), and whether its mip
-levels follow it."""
+a side, or (width, height) if it is not square), whether its mip levels
+follow it, and its texel format (one of TEX_FORMATS)."""
 
 
 def texture_room(size, levels=True):
@@ -734,23 +783,28 @@ class Textures:
         self.start = self.next = -(-start // TEX_BLOCK) * TEX_BLOCK
         self.all = []
 
-    def room(self, size, levels=True):
+    def room(self, size, levels=True, format="rgb565"):
         """Room for a texture of `size` texels a side, or of (width,
         height), and with `levels` its mip levels. Nothing is written:
         for a texture that is drawn (Raster.target, Raster.make_levels)."""
         width, height = sides(size)
-        texture = Texture(self.next, width if width == height else (width, height), bool(levels))
+        texture = Texture(self.next, width if width == height else (width, height), bool(levels), format)
         self.next += texture_room(size, levels)
         self.all.append(texture)
         return texture
 
-    def add(self, rows, size=None, levels=True):
+    def add(self, rows, size=None, levels=True, format="rgb565"):
         """Put a picture into the memory as a texture (rows of 16-bit
-        colours, or all the words in one list with `size`), with `levels`
+        words, or all the words in one list with `size`), with `levels`
         its mip levels after it, and tell the FPGA that texture words
-        have changed. Returns the Texture, for Raster.texture."""
-        words = texture_words(rows, size, levels)
-        texture = self.room((len(rows[0]), len(rows)) if size is None else size, levels)
+        have changed. `format`: what the words are, RGB565 or, for a
+        texture with alpha, "argb1555" or "argb4444" (see argb1555,
+        argb4444, and Raster.alpha_test, Raster.blend). Returns the
+        Texture, for Raster.texture."""
+        if format not in TEX_FORMATS:
+            raise ValueError(f"a texel format is one of {', '.join(TEX_FORMATS)}")
+        words = texture_words(rows, size, levels, format)
+        texture = self.room((len(rows[0]), len(rows)) if size is None else size, levels, format)
         self.raster.link.mem_write(texture.base, words)
         self.raster.textures_changed()
         return texture
@@ -819,6 +873,17 @@ def has_blend(link):
     return keeps
 
 
+def has_alpha_test(link):
+    """Whether the design on the board has the register RAST_ALPHA_TEST: the
+    alpha test, and with it textures with alpha and an alpha for each pixel
+    in blending. The register is left as it was."""
+    before = link.read(RAST_ALPHA_TEST)
+    link.write(RAST_ALPHA_TEST, before ^ 1)
+    keeps = link.read(RAST_ALPHA_TEST) == before ^ 1
+    link.write(RAST_ALPHA_TEST, before)
+    return keeps
+
+
 def has_edge_setup(link):
     """Whether the design on the board has edge setup: whether it takes a
     triangle as its three vertex positions."""
@@ -835,8 +900,10 @@ class Raster:
         self._mode = MODE_DEPTH_TEST | MODE_DEPTH_WRITE
         self._depth_func, self._depth_only, self._depth_clear = "less", False, DEPTH_FAR
         self._blend = 255    # RAST_BLEND as it is: blending off, alpha 255
+        self._alpha = DEPTH_FUNCS.index("always") << ALPHA_FUNC_SHIFT     # RAST_ALPHA_TEST as it is: every pixel passes
         self._tex_size = None
         self._tex_levels = False
+        self._tex_format = "rgb565"
         self._mip = 0        # what is added to the LOD, or None for no mip levels
         self._level = None   # the mip level to draw from whatever the size, see mip()
         self._drawn = False  # triangles have gone to a surface in Morton order: a texture has changed
@@ -857,6 +924,7 @@ class Raster:
         self._set(RAST_MODE, self._mode)
         self._set_depth()    # (a design without the register takes no notice)
         self._set(RAST_BLEND, self._blend)
+        self._set(RAST_ALPHA_TEST, self._alpha)
 
     def _set_depth(self):
         self._set(RAST_DEPTH, (DEPTH_ONLY if self._depth_only else 0)
@@ -1082,24 +1150,60 @@ class Raster:
         still = len({(vert.u, vert.v) for vert in three}) == 1
         return mip_base(a, b, c, attrs, mip, still)
 
-    def texture(self, base, size=None, filter=None, levels=False):
+    def texture(self, base, size=None, filter=None, levels=False, format="rgb565"):
         """Draw textured triangles with a Texture (from Textures), or with
         the picture of `size` x `size` words (or of `size`'s width x height)
         at memory address `base`, a multiple of 64, where it is as
         texture_words makes it.
         `filter`: see filter(). `levels`: its mip levels follow it
-        there, and triangles are drawn with them: see mip(). Going from one
+        there, and triangles are drawn with them: see mip(). `format`: what
+        its words are, one of TEX_FORMATS; "argb1555" and "argb4444" are
+        textures with alpha, see alpha_test() and blend(). Going from one
         texture to another costs nothing."""
         if isinstance(base, Texture):
-            base, size, levels = base
+            base, size, levels, format = base
         width, height = sides(size)
         if base % TEX_BLOCK:
             raise ValueError(f"a texture's address is a multiple of {TEX_BLOCK}")
         self._set(RAST_TEX_BASE, base)
-        self._tex_size, self._tex_levels = (width, height), bool(levels)
-        self._set(RAST_TEX_SIZE, width.bit_length() - 1 | (height.bit_length() - 1) << 4 | (TEX_LEVELS if levels else 0))
+        self._tex_size, self._tex_levels, self._tex_format = (width, height), bool(levels), format
+        self._set_tex_size()
         if filter is not None:
             self.filter(filter)
+
+    def _set_tex_size(self):
+        width, height = self._tex_size
+        self._set(RAST_TEX_SIZE, width.bit_length() - 1 | (height.bit_length() - 1) << 4
+                  | (TEX_LEVELS if self._tex_levels else 0) | TEX_FORMATS.index(self._tex_format) << TEX_FORMAT_SHIFT)
+
+    def alpha_test(self, func="gequal", ref=128):
+        """The alpha test: a pixel is drawn only if its alpha passes the
+        compare function `func` (one of DEPTH_FUNCS) against the reference
+        value `ref`, 0 to 255: with the defaults, if its alpha is at least
+        128. alpha_test(False) turns the test off (the function "always").
+
+        A pixel's alpha is the constant alpha of blend() (255 unless set)
+        times its texture's alpha there, for a texture with alpha
+        (Textures.add(..., format="argb1555") or "argb4444"). In an
+        "argb1555" texture that is 255 where it is opaque and 0 where it is
+        transparent, and with bilinear filtering the values between along
+        the border of the two, so that the border is drawn smoothly and not
+        in texel-sized steps.
+
+        For cut-outs: a fence, leaves, a grating, a sprite's outline. A pixel
+        that fails writes nothing, no depth either, so cut-outs are drawn
+        like opaque things: in any order, with the depth buffer, and at an
+        opaque pixel's cost. With blending on as well, the test keeps the
+        (nearly) transparent pixels from being read and written at all. For
+        a design that has the register (has_alpha_test(link) says whether):
+        an older one takes such a texture's words for RGB565 and draws every
+        pixel."""
+        if func is None or func is False:
+            func = "always"
+        if not 0 <= ref <= 255:
+            raise ValueError("the alpha reference value is 0 to 255")
+        self._alpha = DEPTH_FUNCS.index(func) << ALPHA_FUNC_SHIFT | int(ref)
+        self._set(RAST_ALPHA_TEST, self._alpha)
 
     def textures_changed(self):
         """Say that texture words in the memory have been written since the
@@ -1115,14 +1219,19 @@ class Raster:
         four texels of that one meet: with bilinear filtering that is their
         mean. (Where the levels are down to one row or column, two texels:
         the other two are the same ones again.) Target, texture and modes
-        are afterwards as they were; the depth buffer is not used."""
-        base, size, levels = texture
+        are afterwards as they were; the depth buffer is not used.
+        (Not for a texture with alpha: what is drawn is RGB565 words.)"""
+        base, size, levels, format = texture
         if not levels:
             raise ValueError("this texture has no room for mip levels")
+        if format != "rgb565":
+            raise ValueError("a texture with alpha cannot be drawn, nor its mip levels: pixels are written as RGB565")
         was = (self.base, self.width, self.height, self.morton, self._mode, self._mip, self._level,
-               self._sent.get(RAST_TEX_BASE), self._tex_size, self._tex_levels, self._depth_only, self._blend)
+               self._sent.get(RAST_TEX_BASE), self._tex_size, self._tex_levels, self._depth_only, self._blend,
+               self._alpha, self._tex_format)
         self.depth(test=False, write=False, only=False)
         self.blend(False)
+        self.alpha_test(False)
         self.dither(False)
         self.fog(False)
         self.trilinear(False)
@@ -1141,15 +1250,16 @@ class Raster:
         self._mip, self._level = was[5:7]
         if was[7] is not None:
             self._set(RAST_TEX_BASE, was[7])
-            self._tex_size, self._tex_levels = was[8:10]
-            self._set(RAST_TEX_SIZE, was[8][0].bit_length() - 1 | (was[8][1].bit_length() - 1) << 4
-                      | (TEX_LEVELS if was[9] else 0))
+            self._tex_size, self._tex_levels, self._tex_format = *was[8:10], was[13]
+            self._set_tex_size()
         self._mode = was[4]
         self._set(RAST_MODE, self._mode)
         self._depth_only = was[10]
         self._set_depth()
         self._blend = was[11]
         self._set(RAST_BLEND, self._blend)
+        self._alpha = was[12]
+        self._set(RAST_ALPHA_TEST, self._alpha)
 
     def fetches(self):
         """How many blocks of 64 texture words the FPGA has fetched from the
@@ -1238,11 +1348,19 @@ class Raster:
 
     def blend(self, on=True, alpha=None, add=False):
         """Alpha blending: whether pixels are mixed with what is already in
-        the picture: `alpha`, 0 to 255, of the pixel's own colour and the
+        the picture: the pixel's alpha, 0 to 255, of its own colour and the
         rest of what is there (255: the pixel alone; 128: half and half).
         With `add` the blending is additive: that share of the pixel is
         added to what is there, which only ever makes it brighter: for
-        light. The alpha stays as it is when not given.
+        light.
+
+        A pixel's alpha is the constant `alpha` given here (it stays as it
+        is when not given, and is 255 to begin with) times the alpha of its
+        texture there, if that is a texture with alpha ("argb1555",
+        "argb4444": see Textures.add): so a texture can say where a thing
+        is solid, where it fades and where it is not there at all, and
+        `alpha` fades the whole of it. The constant alpha counts for
+        alpha_test() too, also with blending off.
 
         The FPGA reads each such pixel's place before it writes it: a
         blended pixel takes 2.3 times as long as an opaque one (2.59 clocks
@@ -1478,6 +1596,54 @@ def texture_stripes(size=64):
             for y in range(size)]
 
 
+def texture_lattice(size=64):
+    """A wooden lattice in a frame, with holes between the slats: an
+    "argb1555" texture, for the alpha test. The holes have the slats' colour
+    (and no alpha): with bilinear filtering a hole's colour is mixed into
+    the slats' edges."""
+    rows = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            step = size // 4
+            frame = min(x, y, size - 1 - x, size - 1 - y) < size // 16
+            slat = (x + y) % step < step // 4 or (x - y) % step < step // 4
+            grain = ((x * 5 + y * 3) % 7) * 4
+            level = 150 + grain if frame else 205 + grain
+            row.append(argb1555(min(255, level), int(level * 0.74), int(level * 0.45), 255 if frame or slat else 0))
+        rows.append(row)
+    return rows
+
+
+def texture_glow(size=32):
+    """A round glow, bright in the middle and fading to nothing at the rim:
+    an "argb4444" texture, for blending by the texture's alpha."""
+    rows = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            far = math.hypot(x + 0.5 - size / 2, y + 0.5 - size / 2) / (size / 2)
+            alpha = max(0.0, 1.0 - far) ** 1.5
+            row.append(argb4444(255, min(255, int(150 + 105 * alpha)), int(70 + 150 * alpha), int(255 * alpha + 0.5)))
+        rows.append(row)
+    return rows
+
+
+def draw_quad(r, verts, uvs, perspective=True):
+    """A flat four-sided thing in space: its four vertices in order round
+    it, and their texture coordinates. Two triangles."""
+    points = [project(vert, r.width, r.height) for vert in verts]
+    ws = [vert[2] for vert in verts]
+    if r.indexed:
+        first = r.alloc_vertices(4)
+        r.load_vertices(first, points, uvs=uvs, ws=ws if perspective else None)
+        return r.draw_indexed(range(first, first + 4), "fan")
+    for i, j, k in ((0, 1, 2), (0, 2, 3)):
+        more = {"ws": [ws[m] for m in (i, j, k)]} if perspective else {}
+        r.triangle(*(points[m] for m in (i, j, k)), uvs=[uvs[m] for m in (i, j, k)], **more)
+    return 2
+
+
 def texture_frieze(width=128, height=16):
     """A band of arrowheads that point to the right, eight to the texture's
     width and each of another colour, between two dark lines: a texture
@@ -1699,7 +1865,7 @@ def draw_live(r, texture, tick):
 
 def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, perspective=True, floor=True, mip=True,
          floor_bias=-1.0, slow=None, live=False, fog=True, trilinear=True, frieze=True, fmt=None, ball_cuts=0,
-         glass=True):
+         glass=True, alpha=True):
     """Solids turning through each other over a tiled floor that slides
     past below. The PC turns the vertices, works out the light at each and
     sends triangles; the FPGA fills them, and which pixel of which triangle
@@ -1759,7 +1925,17 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     that can be seen through it is there, the faces on its far side first
     and then those on the near side; it is tested against the depth buffer
     (so the others hide it where they are in front) and not written to
-    it."""
+    it.
+
+    With `alpha`, on a design that has the alpha test and textures with
+    alpha, two more things. A wooden lattice stands at the right and turns:
+    one rectangle with a texture that has holes, drawn with the alpha test
+    like any opaque thing, in no special order, with the depth buffer; what
+    is behind shows through the holes, and what passes through it is cut by
+    it. And a glow goes round: one rectangle that faces the eye, with a
+    texture whose alpha fades from the middle to the rim, added to what is
+    there by that alpha (and not at all where the alpha is 0: the alpha
+    test keeps those pixels from being read and written)."""
     from gfx import FRAMES, Gfx, rgb
 
     W, H = 320, 240
@@ -1768,6 +1944,7 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     fmt = fmt or format_of(link)                    # None: the last that the design has
     r.send_as(fmt)
     glass = glass and has_blend(link)
+    alpha = alpha and textured and has_alpha_test(link)
     glass_ball = ball(1)                            # 80 faces: round enough at its size
     r.dither(smooth or textured)
     r.filter(filtered)
@@ -1793,6 +1970,9 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
         floor_texture = textures.add(texture_tiles(TEX))
         frieze_texture = textures.add(texture_frieze()) if frieze else None     # 128 x 16: not square
         live_texture = textures.room(TEX) if live else None
+    if alpha:
+        lattice_texture = textures.add(texture_lattice(TEX), format="argb1555")
+        glow_texture = textures.add(texture_glow(32), format="argb4444")
 
     if slow:
         g.show(pages[0])
@@ -1845,6 +2025,16 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
             if textured and frieze:
                 r.texture(frieze_texture._replace(levels=mip))
                 triangles += draw_frieze(r, frieze_texture.size, perspective, slide=tick * 0.4)
+            if alpha:
+                # The lattice: a rectangle that stands at the right and turns about its upright middle.
+                turn = tick * 0.012
+                across, up, middle = (1.5 * math.cos(turn), 0.0, 1.5 * math.sin(turn)), (0.0, 1.5, 0.0), (2.7, -0.6, 7.2)
+                verts = [tuple(m + a * sa + b * sb for m, a, b in zip(middle, across, up))
+                         for sa, sb in ((-1, 1), (1, 1), (1, -1), (-1, -1))]
+                r.texture(lattice_texture._replace(levels=mip))
+                r.alpha_test()                                         # at least 128
+                triangles += draw_quad(r, verts, [(0, 0), (2 * TEX, 0), (2 * TEX, 2 * TEX), (0, 2 * TEX)], perspective)
+                r.alpha_test(False)
             if glass:
                 centre = (2.3 * math.cos(2.0 - tick * 0.017), 0.2 + 0.7 * math.sin(tick * 0.023),
                           6.5 + 2.3 * math.sin(2.0 - tick * 0.017))
@@ -1853,6 +2043,21 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
                 for far_side in (True, False):
                     triangles += draw_solid(r, glass_ball, (150, 225, 255), 0.7, centre,
                                             (tick * 0.011, tick * 0.007, 0.0), smooth, True, back=far_side)
+                r.blend(False)
+                r.depth()
+            if alpha:
+                # The glow: a rectangle that faces the eye, added to what is there by its texture's alpha.
+                x, y, z = (2.0 * math.cos(1.0 + tick * 0.025), 0.9 + 0.5 * math.sin(tick * 0.041),
+                           6.5 + 2.0 * math.sin(1.0 + tick * 0.025))
+                r.texture(glow_texture._replace(levels=mip))
+                r.depth(write=False)
+                r.blend(True, 255, add=True)
+                r.alpha_test("greater", 0)
+                r.fog(False)
+                triangles += draw_quad(r, [(x - 0.8, y + 0.8, z), (x + 0.8, y + 0.8, z), (x + 0.8, y - 0.8, z),
+                                           (x - 0.8, y - 0.8, z)], [(0, 0), (32, 0), (32, 32), (0, 32)], perspective)
+                r.fog(fog)
+                r.alpha_test(False)
                 r.blend(False)
                 r.depth()
             drawn += 1
@@ -1911,7 +2116,8 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
     import raster_model
 
     fmt = fmt or format_of(link)
-    blending, depth_state = has_blend(link), has_depth_state(link)     # an older design has neither
+    blending, depth_state = has_blend(link), has_depth_state(link)     # an older design has neither,
+    pixel_alpha = has_alpha_test(link)                                 #   nor an alpha for each pixel
 
     class Both:
         """Register writes go to the board and to the models, and memory
@@ -1984,7 +2190,8 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
             if pick < 0.06:
                 across = rng.choice([1, 2, 4, 8, 16, 32, 64, 128, 256])
                 down = across if rng.random() < 0.4 else rng.choice([1, 2, 4, 8, 16, 32, 64, 128, 256])
-                r.texture(texture_at, (across, down), filter=rng.random() < 0.5, levels=rng.random() < 0.7)
+                r.texture(texture_at, (across, down), filter=rng.random() < 0.5, levels=rng.random() < 0.7,
+                          format=rng.choice(TEX_FORMATS) if pixel_alpha else "rgb565")
                 r.mip(rng.random() < 0.9, bias=rng.choice([0, 0, 0, -1, 1.5]))
                 r.trilinear(rng.random() < 0.5)
             elif pick < 0.08:
@@ -2004,6 +2211,9 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
             elif pick < 0.35 and depth_state:
                 r.depth(test=rng.random() < 0.8, write=rng.random() < 0.7, func=rng.choice(DEPTH_FUNCS),
                         only=rng.random() < 0.1)
+            elif pick < 0.39 and pixel_alpha:
+                r.alpha_test(rng.choice(DEPTH_FUNCS + ("gequal", "gequal", "greater", "always", "always")),
+                             rng.choice([128, 128, 0, 255, rng.randrange(256)]))
             elif fmt == "indexed" and rng.random() < 0.25:
                 # Vertices that triangles share: loaded once, with any of
                 # colours, texture coordinates and distances, and drawn
@@ -2130,6 +2340,8 @@ def main():
     p.add_argument("--no-floor", action="store_true", help="the solids only")
     p.add_argument("--no-fog", action="store_true", help="no fog: the floor ends at a hard edge")
     p.add_argument("--no-glass", action="store_true", help="without the ball of glass (alpha blending)")
+    p.add_argument("--no-alpha", action="store_true",
+                   help="without the lattice (a texture with holes: the alpha test) and the glow (blended by its texture's alpha)")
     p.add_argument("--no-trilinear", action="store_true",
                    help="each pixel from one mip level of its texture: lines across the floor where the level changes")
     p.add_argument("--live", action="store_true",
@@ -2160,7 +2372,7 @@ def main():
             return demo(link, args.frames, args.solids, not args.flat, not args.plain, not args.blocky,
                         not args.affine, not args.no_floor, not args.no_mip, args.floor_bias, args.slow, args.live,
                         not args.no_fog, not args.no_trilinear, not args.no_frieze, args.format, args.ball,
-                        not args.no_glass)
+                        not args.no_glass, not args.no_alpha)
         return check(link, args.rounds, args.seed, args.screen, args.slow, args.format)
 
 

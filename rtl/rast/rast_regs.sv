@@ -65,6 +65,11 @@
 //                            memory: each half as wide and half as high as
 //                            the one before, but not less than 1, down to
 //                            one word
+//                        [10:9] the texel format: 0 RGB565; 1 ARGB1555 (bit
+//                            15 alpha, then 5 bits each); 2 ARGB4444 (4 bits
+//                            each, alpha on top; 3 is taken for 2). A
+//                            texture with alpha gives each pixel an alpha:
+//                            see RAST_BLEND
 //   +0x20 RAST_TEX_FETCHES read  how many blocks of 64 texture words have been
 //                               fetched from the memory since the last
 //                               flush of the texture cache (or reset)
@@ -137,15 +142,25 @@
 //                                colour: the surface is left as it is
 //
 // Blend state:
-//   +0x58 RAST_BLEND     [7:0]   alpha: how much of a blended pixel's own
-//                                colour goes in, 0 none, 255 all. 255 after
-//                                reset
+//   +0x58 RAST_BLEND     [7:0]   the constant alpha. A pixel's alpha is this
+//                                (255 after reset), with texture times the
+//                                texture's alpha there, where 255 stands
+//                                for 1. It is how much of a blended pixel's
+//                                own colour goes in, 0 none, 255 all, and
+//                                what the alpha test looks at
 //                        [8]     alpha blending: the pixel is mixed with what
-//                                the memory has at its place, alpha of it and
-//                                the rest of what is there
+//                                the memory has at its place, its alpha of it
+//                                and the rest of what is there
 //                                (rtl/rast/rast_blend.sv)
-//                        [9]     with [8], additive blending: alpha of the
-//                                pixel is added to what is there
+//                        [9]     with [8], additive blending: its alpha of
+//                                the pixel is added to what is there
+//   +0x5C RAST_ALPHA_TEST [7:0]  the alpha reference value
+//                        [10:8]  the alpha compare function: a pixel is drawn
+//                                only if its alpha is [8] less than, [9] equal
+//                                to, [10] greater than the reference value
+//                                (the same eight functions as the depth's;
+//                                7, always, after reset). A pixel that fails
+//                                writes nothing: no colour, no depth
 //
 // The parameter words, in order (sim/models/raster_model.py says what the
 // rasteriser does with them, and has the same list as P_ names):
@@ -279,7 +294,9 @@ module rast_regs #(
     output logic                   trilin,     // with mip levels: trilinear filtering
     output logic                   blend,       // RAST_BLEND [8]: mix pixels with what is in the memory,
     output logic                   add,         //   [9] by adding
-    output logic [7:0]             alpha,       //   [7:0]
+    output logic [7:0]             alpha,       //   [7:0]: the constant alpha
+    output logic [2:0]             alpha_func,  // RAST_ALPHA_TEST [10:8]
+    output logic [7:0]             alpha_ref,   //   [7:0]
     output logic [15:0]            fog_color,
     output logic                   fog_we,     // one clock: write an entry of the fog table
     output logic [5:0]             fog_at,
@@ -288,7 +305,8 @@ module rast_regs #(
     output logic [AW-1:0]          tex_base,
     output logic [3:0]             tex_nu,     // the texture is 2**tex_nu texels wide
     output logic [3:0]             tex_nv,     //   and 2**tex_nv high,
-    output logic                   tex_levels  //   and its mip levels follow it
+    output logic                   tex_levels, //   and its mip levels follow it
+    output logic [1:0]             tex_format  // its texels: 0 RGB565, 1 ARGB1555, 2 or 3 ARGB4444
 );
     localparam logic [7:0] A_CTRL     = 8'h00;
     localparam logic [7:0] A_DST_BASE = 8'h04;
@@ -308,6 +326,7 @@ module rast_regs #(
     localparam logic [7:0] A_INDEX      = 8'h50;
     localparam logic [7:0] A_DEPTH      = 8'h54;
     localparam logic [7:0] A_BLEND      = 8'h58;
+    localparam logic [7:0] A_ALPHA_TEST = 8'h5C;
     localparam int unsigned COUNTERS  = 6;
 
     // The last word of the depth, of the colours, of the texture
@@ -697,11 +716,14 @@ module rast_regs #(
             blend       <= 1'b0;
             add         <= 1'b0;
             alpha       <= 8'hFF;
+            alpha_func  <= 3'd7;        // always: every pixel passes
+            alpha_ref   <= '0;
             color       <= '0;
             tex_base    <= '0;
             tex_nu      <= '0;
             tex_nv      <= '0;
             tex_levels  <= 1'b0;
+            tex_format  <= '0;
         end else if (bus_valid && bus_write && !busy) begin
             unique case (bus_addr)
                 A_CTRL: begin
@@ -719,6 +741,7 @@ module rast_regs #(
                              <= bus_wdata[12:0];
                 A_DEPTH: {depth_only, depth_func, depth_clear} <= bus_wdata[19:0];
                 A_BLEND: {add, blend, alpha} <= bus_wdata[9:0];
+                A_ALPHA_TEST: {alpha_func, alpha_ref} <= bus_wdata[10:0];
                 A_FOG_COLOR: fog_color <= bus_wdata[15:0];
                 A_FOG_TABLE: begin
                     fog_we    <= 1'b1;
@@ -731,6 +754,7 @@ module rast_regs #(
                     tex_nu     <= side(bus_wdata[3:0]);
                     tex_nv     <= side(bus_wdata[7:4]);
                     tex_levels <= bus_wdata[8];
+                    tex_format <= bus_wdata[10:9];
                 end
                 A_PARAM: begin
                     param_we   <= 1'b1;
@@ -792,13 +816,14 @@ module rast_regs #(
                                      depth_write, depth_test};
             A_DEPTH:    bus_rdata = {12'd0, depth_only, depth_func, depth_clear};
             A_BLEND:    bus_rdata = {22'd0, add, blend, alpha};
+            A_ALPHA_TEST: bus_rdata = {21'd0, alpha_func, alpha_ref};
             A_FOG_COLOR: bus_rdata = {16'd0, fog_color};
             A_PARAM:    bus_rdata = {26'd0, count};
             A_VTX_ADDR: bus_rdata = {20'd0, vtx_word, 8'(vtx_index)};
             A_PRIM:     bus_rdata = {28'd0, cull, topology};
             A_COLOR:    bus_rdata = {16'd0, color};
             A_TEX_BASE: bus_rdata = 32'(tex_base);
-            A_TEX_SIZE: bus_rdata = {23'd0, tex_levels, tex_nv, tex_nu};
+            A_TEX_SIZE: bus_rdata = {21'd0, tex_format, tex_levels, tex_nv, tex_nu};
             A_FETCHES:  bus_rdata = fetches;
             default:    bus_rdata = '0;
         endcase

@@ -1636,7 +1636,7 @@ def test_texture_in_the_memory():
     # This model's largest texture is 32 x 32.
     r.texture(TEX_AT, 64)
     assert link.read(raster.RAST_TEX_SIZE) == 0x55
-    link.write(raster.RAST_TEX_SIZE, 0xFFFFFEFF)
+    link.write(raster.RAST_TEX_SIZE, 0xFFFFF8FF)        # (all but "has mip levels" and the texel format)
     assert link.read(raster.RAST_TEX_SIZE) == 0x55
     link.write(raster.RAST_TEX_SIZE, 0x1F3)
     assert link.read(raster.RAST_TEX_SIZE) == 0x153
@@ -2038,7 +2038,8 @@ def test_textures_one_after_the_other():
     pictures = [random_texture(rng, size) for size in (16, 64, 8)]
     crate, tiles = textures.add(pictures[0]), textures.add(pictures[1], levels=False)
     small = textures.add(sum(pictures[2], []), 8)           # all the words in one list
-    assert crate == (0x25840, 16, True) and tiles == (0x25840 + 384, 64, False) and small == (0x25840 + 384 + 4096, 8, True)
+    assert crate[:3] == (0x25840, 16, True) and tiles[:3] == (0x25840 + 384, 64, False) and small[:3] == (0x25840 + 384 + 4096, 8, True)
+    assert {crate.format, tiles.format, small.format} == {"rgb565"}
     for texture, picture in zip((crate, tiles, small), pictures):
         words = raster.texture_words(picture, levels=texture.levels)
         assert [dict.__getitem__(mem, texture.base + n) for n in range(len(words))] == words
@@ -2049,7 +2050,7 @@ def test_textures_one_after_the_other():
     # Room for one that will be drawn: nothing is written, nothing is said.
     written = len(mem)
     drawn = textures.room(32)
-    assert drawn == (small.base + 128, 32, True) and len(mem) == written and len(link.sent) == 3
+    assert drawn == (small.base + 128, 32, True, "rgb565") and len(mem) == written and len(link.sent) == 3
     assert [raster.texture_room(size) for size in (1, 8, 16, 64, 256)] == [64, 128, 384, 5504, 87424]
     assert raster.texture_room(64, levels=False) == 4096
     for wrong in (0, 3, 512):
@@ -2724,9 +2725,9 @@ def test_not_square_drawn_and_placed():
     mem, model, link, r = setup(64, 48, 0)
     textures = raster.Textures(r, 0x8000)
     strip = textures.add(random_texture(rng, (64, 2)), levels=False)
-    assert strip == (0x8000, (64, 2), False) and textures.next == 0x8000 + 128
+    assert strip[:3] == (0x8000, (64, 2), False) and textures.next == 0x8000 + 128
     banner = textures.add(random_texture(rng, (32, 8)))
-    assert banner == (0x8080, (32, 8), True) and textures.next == 0x8080 + 384        # 256 + 64 + 16 + 4 + 2 + 1: 343
+    assert banner[:3] == (0x8080, (32, 8), True) and textures.next == 0x8080 + 384        # 256 + 64 + 16 + 4 + 2 + 1: 343
     assert dict.__getitem__(mem, banner.base + 256 + 64 + 16 + 4 + 2) is not None
     assert textures.room((16, 16)).size == 16
     for wrong in ((3, 4), (512, 2), 0):
@@ -3464,3 +3465,227 @@ def test_a_translucent_solid_back_faces_first():
         assert all(rm.expand565(mem[addr])[0] > 80 for addr in read)                       # and the ground shows through
         pictures.append(dict(mem))
     assert pictures[0] == pictures[1]
+
+
+# ---- a pixel's alpha: textures with alpha, the alpha test, blending by it ----------
+
+def test_texel_formats():
+    """What a texel's 16 bits are is the texture's format: RGB565, ARGB1555
+    or ARGB4444. Each part is widened to 8 bits by repeating its upper bits:
+    that is less than 1 away from its fraction of the largest, and exact at
+    both ends; a texture without alpha has 255. The register keeps the format, and 3 is taken
+    for ARGB4444."""
+    rng = random.Random(91)
+    mem, model, link, r = setup(8, 8)
+    r.depth(test=False, write=False)
+    textures = raster.Textures(r, 0x4000)
+    assert raster.TEX_FORMATS == ("rgb565", "argb1555", "argb4444")
+    for number, (name, bits) in enumerate(raster.TEXEL_BITS.items()):
+        assert raster.TEX_FORMATS[number] == name and sum(bits) == 16
+        rows = [[rng.getrandbits(16) for _ in range(8)] for _ in range(8)]
+        rows[0][:4] = [0xFFFF, 0x0000, 0x8000, 0x7FFF]
+        texture = textures.add(rows, levels=False, format=name)
+        r.texture(texture, filter=False)
+        assert texture.format == name and model.tex_format == number
+        assert link.read(raster.RAST_TEX_SIZE) == 0x33 | number << 9
+        for y in range(8):
+            for x in range(8):
+                word, at, exact = rows[y][x], sum(bits), []
+                for n in bits:                                   # alpha, red, green, blue: from the top down
+                    at -= n
+                    part = (word >> at) & ((1 << n) - 1)
+                    wide = 255 if n == 0 else 255 * part if n == 1 else part << (8 - n) | part >> (2 * n - 8)
+                    assert n == 0 or abs(wide - Fraction(part, (1 << n) - 1) * 255) < 1 and (wide == 255) == (part + 1 == 1 << n)
+                    exact.append(wide)
+                assert model.texel(x * 16, y * 16) == exact[1:] + exact[:1], (name, hex(word))
+                assert list(rm.texel_parts(word, number)) == exact[1:] + exact[:1]
+        # Drawn: the texture's colour, whatever its alpha (no test, no blending).
+        quad(r, 0, 0, 8, 8, 0, 0, 8, 8)
+        assert [mem[y * 8 + x] for y in range(8) for x in range(8)] == \
+               [rm.to565(*rm.texel_parts(rows[y][x], number)[:3], 0, 0, False) for y in range(8) for x in range(8)]
+    assert raster.argb1555(255, 0, 255, 128) == 0xFC1F and raster.argb1555(255, 255, 255, 127) == 0x7FFF
+    assert raster.argb4444(0x12, 0x34, 0x56, 0x78) == 0x7135
+    link.write(raster.RAST_TEX_SIZE, 0x33 | 3 << 9)
+    assert model.texel(0, 0) == list(rm.expand4444(mem[texture.base])) and link.read(raster.RAST_TEX_SIZE) == 0x33 | 3 << 9
+    with pytest.raises(ValueError):
+        textures.add(rows, levels=False, format="rgba")
+
+
+def test_alpha_is_filtered_like_a_colour():
+    """With bilinear filtering the alpha between an opaque texel and a
+    transparent one goes from 255 to 0 by sixteenths, also with one bit of
+    alpha; and with trilinear filtering between two levels."""
+    mem, model, link, r = setup(64, 8)
+    textures = raster.Textures(r, 0x4000)
+    white = raster.argb1555(255, 255, 255)
+    half = textures.add([[white, white & 0x7FFF]] * 2, levels=False, format="argb1555")    # opaque | transparent
+    r.texture(half, filter=True)
+    alphas = [model.texel(8 + f, 16)[3] for f in range(17)]          # from the left texel's centre to the right one's
+    assert alphas == [(255 * 16 * 16 - 255 * 16 * f + 128) >> 8 for f in range(17)]
+    assert alphas[0] == 255 and alphas[16] == 0 and alphas[8] == 128 and alphas == sorted(alphas, reverse=True)
+    assert all(model.texel(8 + f, 16)[:3] == [255, 255, 255] for f in range(17))
+    # Two levels: level 0 opaque, level 1 (one texel) transparent.
+    for at, word in enumerate([white] * 4 + [white & 0x7FFF]):
+        dict.__setitem__(mem, 0x5000 + at, word)
+    r.texture(0x5000, 2, filter=True, levels=True, format="argb1555")
+    assert model.texel(16, 16, 0)[3] == 255 and model.texel(16, 16, 1)[3] == 0
+
+
+def cutout(r, textures, format="argb1555", size=8):
+    """A texture whose left half is opaque red and whose right half is
+    transparent green, bound without filtering."""
+    make = getattr(raster, format)
+    rows = [[make(255, 0, 0, 255) if x < size // 2 else make(0, 255, 0, 0) for x in range(size)] for _ in range(size)]
+    texture = textures.add(rows, levels=False, format=format)
+    r.texture(texture, filter=False)
+    return texture
+
+
+def test_alpha_test():
+    """A pixel is drawn only if its alpha passes the alpha compare function
+    against the reference value. One that fails writes no colour and no
+    depth, is not read for blending, and still counts as a pixel. After
+    reset every pixel passes."""
+    mem, model, link, r = setup(8, 8)
+    textures = raster.Textures(r, 0x4000)
+    assert model.read(rm.ALPHA_TEST) == rm.ALPHA_RESET == 0x700 and link.read(raster.RAST_ALPHA_TEST) == 0x700
+    cutout(r, textures)
+    red, green, blue = raster_color(255, 0, 0), raster_color(0, 255, 0), raster_color(0, 0, 255)
+
+    def picture():
+        return [mem[y * 8 + x] for y in range(8) for x in range(8)]
+
+    def wipe():
+        for at in range(64):
+            dict.__setitem__(mem, at, 0)
+
+    r.depth(test=False, write=False)
+    quad(r, 0, 0, 8, 8, 0, 0, 8, 8)
+    assert picture() == ([red] * 4 + [green] * 4) * 8          # no test: all of it, whatever the alpha
+    r.depth()
+    # The cut-out: the transparent half is not there, and what is drawn behind it later shows.
+    wipe()
+    r.clear_depth()
+    r.clear_stats()
+    r.alpha_test()                                   # at least 128
+    assert link.read(raster.RAST_ALPHA_TEST) == 6 << 8 | 128
+    r.triangle((0, 0, 100), (8, 0, 100), (0, 8, 100), uvs=[(0, 0), (8, 0), (0, 8)])
+    r.triangle((8, 0, 100), (8, 8, 100), (0, 8, 100), uvs=[(8, 0), (8, 8), (0, 8)])
+    assert picture() == ([red] * 4 + [0] * 4) * 8
+    assert model.counters[rm.PIXELS] == 64 and model.counters[rm.WRITTEN] == 32
+    assert [model.depth[y * 8 + x] for y in range(8) for x in range(8)] == ([100] * 4 + [rm.FAR] * 4) * 8
+    r.triangle((0, 0, 200), (8, 0, 200), (0, 8, 200), color=blue)        # behind it
+    r.triangle((8, 0, 200), (8, 8, 200), (0, 8, 200), color=blue)
+    assert picture() == ([red] * 4 + [blue] * 4) * 8
+    # With blending on as well: only the pixels that pass are read.
+    r.depth(test=False, write=False)
+    r.blend(True)
+    del model.dst_reads[:]
+    quad(r, 0, 0, 8, 8, 0, 0, 8, 8)
+    assert sorted(model.dst_reads) == [y * 8 + x for y in range(8) for x in range(4)]
+    r.blend(False)
+
+    # Each compare function, against each kind of reference value. Without a
+    # texture with alpha the pixel's alpha is the constant alpha.
+    ways = {"never": lambda a, ref: False, "less": lambda a, ref: a < ref, "equal": lambda a, ref: a == ref,
+            "lequal": lambda a, ref: a <= ref, "greater": lambda a, ref: a > ref, "notequal": lambda a, ref: a != ref,
+            "gequal": lambda a, ref: a >= ref, "always": lambda a, ref: True}
+    assert list(ways) == list(raster.DEPTH_FUNCS)
+    for func, passes in ways.items():
+        for alpha in (0, 1, 127, 128, 254, 255):
+            for ref in (0, 1, 127, 128, 129, 255):
+                wipe()
+                r.blend(False, alpha)
+                r.alpha_test(func, ref)
+                r.triangle((0, 0, 0), (8, 0, 0), (0, 8, 0), color=blue)
+                assert (mem[0] == blue) == passes(alpha, ref), (func, alpha, ref)
+                # With the texture: the constant times the texel's alpha, 255 on the left and 0 on the right.
+                wipe()
+                quad(r, 0, 0, 8, 8, 0, 0, 8, 8)
+                assert (mem[0] != 0) == passes(alpha, ref) and (mem[7] != 0) == passes(0, ref), (func, alpha, ref)
+    r.alpha_test(False)
+    assert link.read(raster.RAST_ALPHA_TEST) >> 8 == 7
+    with pytest.raises(ValueError):
+        r.alpha_test("gequal", 256)
+    link.write(raster.RAST_ALPHA_TEST, 0xFFFFFFFF)
+    assert link.read(raster.RAST_ALPHA_TEST) == rm.ALPHA_MASK == 0x7FF
+
+
+def test_blending_by_the_pixels_alpha():
+    """Blending weights each pixel by its own alpha: the constant alpha
+    times the texture's, where 255 stands for 1. With either at 255 it is
+    the other exactly; the product is never more than either, and never
+    less than the exact product less 1."""
+    rng = random.Random(92)
+    mem, model, link, r = setup(16, 2)
+    r.depth(test=False, write=False)
+    textures = raster.Textures(r, 0x4000)
+    row = [raster.argb4444(rng.randrange(256), rng.randrange(256), rng.randrange(256), 17 * a) for a in range(16)]
+    r.texture(textures.add([row, row], levels=False, format="argb4444"), filter=False)
+    for constant in (255, 128, 127, 1, 0, 200):
+        for add in (False, True):
+            there = [rng.getrandbits(16) for _ in range(32)]
+            for at, word in enumerate(there):
+                dict.__setitem__(mem, at, word)
+            r.blend(True, constant, add=add)
+            quad(r, 0, 0, 16, 2, 0, 0, 16, 2)
+            for x in range(16):
+                texel = rm.expand4444(row[x])
+                alpha = (constant * (texel[3] + 1)) >> 8
+                assert alpha == (texel[3] if constant == 255 else constant if texel[3] == 255 else alpha)
+                assert Fraction(constant * texel[3], 255) - 1 < alpha <= min(constant, texel[3])
+                weight = Fraction(alpha + (alpha >> 7), 256)
+                was = rm.expand565(there[x])
+                if add:
+                    mixed = [min(255, d + math.floor(c * weight)) for c, d in zip(texel, was)]
+                else:
+                    mixed = [d + math.floor((c - d) * weight) for c, d in zip(texel, was)]
+                assert mem[x] == rm.to565(*mixed, 0, 0, False), (constant, add, x)
+    # A transparent texel leaves what is there, an opaque one replaces it (constant 255, over).
+    r.blend(True, 255)
+    dict.__setitem__(mem, 0, 0x1234)
+    dict.__setitem__(mem, 15, 0x1234)
+    quad(r, 0, 0, 16, 1, 0, 0, 16, 1)
+    assert mem[0] == 0x1234 and mem[15] == rm.to565(*rm.expand4444(row[15])[:3], 0, 0, False)
+
+
+def test_mip_levels_of_a_texture_with_alpha():
+    """texture_words makes the mip levels of a texture with alpha: a
+    texel's alpha is the mean of those it covers (with one bit: opaque if
+    at least half are), and its colour is theirs weighted by their alpha,
+    so a transparent texel's colour does not get into an opaque one's. A
+    texture with alpha cannot be drawn, nor its mip levels."""
+    red, green = (255, 0, 0), (0, 255, 0)
+    # 4 x 4: the left half opaque red, the right half transparent green.
+    rows = [[raster.argb1555(*red) if x < 2 else raster.argb1555(*green, 0) for x in range(4)] for _ in range(4)]
+    words = raster.texture_words(rows, format="argb1555")
+    assert len(words) == 16 + 4 + 1
+    assert [words[16 + raster.place_in(2, 2, x, y)] for y in range(2) for x in range(2)] == \
+           [raster.argb1555(*red), raster.argb1555(*green, 0)] * 2
+    assert words[20] == raster.argb1555(*red)            # half of it opaque: opaque, and red alone
+    # One opaque texel in four: transparent at the next level, but its colour is kept.
+    rows = [[raster.argb1555(*red) if (x, y) == (0, 0) else raster.argb1555(*green, 0) for x in range(2)] for y in range(2)]
+    assert raster.texture_words(rows, format="argb1555")[4] == raster.argb1555(*red, 0)
+    # Four bits: the mean alpha, the colour weighted by it.
+    rows = [[raster.argb4444(255, 0, 0, 255), raster.argb4444(0, 255, 0, 0)], [raster.argb4444(255, 0, 0, 255)] * 2]
+    assert raster.texture_words(rows, format="argb4444")[4] == raster.argb4444(255, 0, 0, 0xB0)      # 3/4 of 15: 11.25
+    # Without alpha nothing has changed: a plain mean.
+    assert raster.texture_words([[0xF800, 0x001F], [0xF800, 0x001F]])[4] == (16 << 11 | 16)
+
+    mem, model, link, r = setup(8, 8)
+    textures = raster.Textures(r, 0x4000)
+    with pytest.raises(ValueError):
+        r.make_levels(textures.room(8, format="argb1555"))
+    # make_levels of a plain texture, with an alpha test and a texture with alpha set: both are put back.
+    plain = textures.room(8)
+    r.depth(test=False, write=False)
+    r.target(plain.base, 8, 8, morton=True)
+    r.triangle((0, 0, 0), (16, 0, 0), (0, 16, 0), color=0xFFFF)
+    r.target(0, 8, 8)
+    other = cutout(r, textures, "argb4444")
+    r.alpha_test("less", 10)
+    r.make_levels(plain)
+    assert mem[plain.base + 64 + 16 + 4] == 0xFFFF                      # the last level was drawn
+    assert link.read(raster.RAST_ALPHA_TEST) == 1 << 8 | 10 and model.tex_format == rm.TEX_ARGB4444
+    assert model.tex_base == other.base
+
