@@ -5,9 +5,9 @@ Top level is sim/cocotb/tb_attr_setup.sv: edge setup (rast_edge_setup) and
 attribute setup one after the other on one list of 62 words, as the register
 block will have them. What must be in the list at the end is what the
 reference model makes of the same list (sim/models/raster_model.py:
-`edge_setup_words`, then `attr_setup_words_recip` for every attribute the
+`edge_setup_words`, then `attr_setup_words` for every attribute the
 mode has), word for word; and a place that belongs to no attribute of the
-mode must be as it was sent. `attr_setup_words_recip` is checked against
+mode must be as it was sent. `attr_setup_words` is checked against
 exact arithmetic in test_raster_model.py. So this test is "the hardware is
 the model", for
 
@@ -117,7 +117,7 @@ def wanted(words, height, mode):
     params, written, far = list(words), (1 << rm.P_Z) - 1, 0
     params[:rm.P_Z] = head
     for place, values, half in rm.vertex_attrs(words, mode):
-        params[place:place + 6] = rm.attr_setup_words_recip(words[:6], head, values, half)
+        params[place:place + 6] = rm.attr_setup_words(words[:6], head, values, half)
         written |= 0b111111 << place
         far += quotient_outside_32_bits(words[:6], values)
     return params, written, far

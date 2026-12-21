@@ -3,7 +3,7 @@
 // its gradient per row, its gradient per pixel; 32 bits each, low half
 // first).
 //
-// What comes out is defined by `attr_setup_words_recip` in
+// What comes out is defined by `attr_setup_words` in
 // sim/models/raster_model.py, word for word; docs/attribute-reciprocal.md
 // says why it is these sums. In short, with a, b, c the vertices from top to
 // bottom (sixteenths of a pixel), and va, vb, vc an attribute's values at

@@ -343,7 +343,8 @@ is the DST_SIZE register's at that moment.
 
 The list of per-vertex attributes
 ---------------------------------
-(docs/attribute-setup.md; in the hardware it is rtl/rast/rast_attr_setup.sv.)
+(docs/attribute-setup.md, and docs/attribute-reciprocal.md for the
+arithmetic; in the hardware it is rtl/rast/rast_attr_setup.sv.)
 
 With mode bits 11 and 12 (edge setup and attribute setup) the list has,
 after the vertex positions, each interpolated attribute as it is at the
@@ -370,10 +371,14 @@ with the last word that the mode has: 21, 30, 54, 60 or 61. Then words 0 to
 place (19 to 24 for depth, and so on), which takes the place of what the PC
 sent there: all per-vertex values are read before any of those is written.
 
-An attribute's six words are the exact ones (the rule of sw/host/raster.py,
-"How precise") for the plane through the three per-vertex values as they
-were sent. Where a word does not fit its 32 bits (a steep gradient on a
-narrow triangle), it is the low 32 bits of the right number.
+An attribute's six words are within the rule of sw/host/raster.py ("How
+precise") for the plane through the three per-vertex values as they were
+sent: they are made of three quotients by the triangle's area, and each
+quotient is the exact one, rounded to the nearest, or the whole number next
+to that towards 0 (the division is a multiplication by the area's
+reciprocal of 34 bits: `attr_setup_words`). Where a word does not fit its
+32 bits (a steep gradient on a narrow triangle), it is the low 32 bits of
+what that arithmetic gives.
 
 The vertex buffer, and indexed triangles
 ----------------------------------------
@@ -672,6 +677,27 @@ def vertex_attrs(params, mode):
     return out
 
 
+def attr_reciprocal(area):
+    """The reciprocal of a triangle's area (the direction's sum without its
+    sign: 1 to below 2**32) as attribute setup has it
+    (docs/attribute-reciprocal.md): (inverse, n). The area moved left n
+    places has its bit 31 set, and the inverse is 2**65 - 1 divided by that,
+    rounded down: 34 bits, the top one set."""
+    n = 32 - area.bit_length()
+    return ((1 << 65) - 1) // (area << n), n
+
+
+def attr_quotient(dividend, inverse, n):
+    """A dividend (with a sign, of any size) divided by the area whose
+    reciprocal this is, to the nearest: the product, moved right one place
+    less than all the way (rounded down, as `>>` does), one added, the last
+    place dropped. It is the exact quotient rounded to the nearest of
+    dividend / area * (1 - e) with e from 0 to below 2**-33: so it is the
+    exact quotient rounded to the nearest (halves up), or the whole number
+    next to that towards 0, for every quotient below 2**32 either way."""
+    return ((dividend * inverse >> (64 - n)) + 1) >> 1
+
+
 def attr_setup_words(verts, head, values, half):
     """Attribute setup: the six words of an interpolant (start, gradient per
     row, gradient per pixel; low half first) from what the attribute is at
@@ -691,11 +717,13 @@ def attr_setup_words(verts, head, values, half):
     across / area is the gradient per sixteenth of a pixel to the right,
     down / area the same downwards. (All three with the other
     sign where area is below 0: the divisions are by a number above 0.)
-    Three divisions, each rounded to the nearest (halves up):
+    Three divisions, each to the nearest, and each done as a multiplication
+    by the area's reciprocal (q is `attr_quotient`, with `attr_reciprocal`
+    of the area; docs/attribute-reciprocal.md):
 
-        per pixel = round(16 * across / area)
-        per row   = round(16 * down / area) + step * per pixel
-        start     = va + round((across * dx + down * dy) / area)
+        per pixel = q(16 * across)
+        per row   = q(16 * down) + step * per pixel
+        start     = va + q(across * dx + down * dy)
 
     with `step` the whole pixels that the long edge moves per row (the
     drawing adds "per row" when the long edge moves by just that: see the
@@ -713,54 +741,6 @@ def attr_setup_words(verts, head, values, half):
     dx = 16 * (signed16(head[P_MAJOR]) - left) + 8 - ax
     dy = 16 * head[P_Y] + 8 - ay
     step = (cx - ax) // (cy - ay)            # (head[P_MAJOR + 1] is its low 16 bits: it has 17 for an edge 1/16 of a pixel high)
-    per_px = (32 * across + area) // (2 * area)
-    per_row = (32 * down + area) // (2 * area) + step * per_px
-    start = va + (2 * (across * dx + down * dy) + area) // (2 * area) + (0x8000 if half else 0)
-    return [word for value in (start, per_row, per_px) for word in (value & M16, (value >> 16) & M16)]
-
-
-def attr_reciprocal(area):
-    """The reciprocal of a triangle's area (the direction's sum without its
-    sign: 1 to below 2**32) as attribute setup with a reciprocal has it
-    (docs/attribute-reciprocal.md): (inverse, n). The area moved left n
-    places has its bit 31 set, and the inverse is 2**65 - 1 divided by that,
-    rounded down: 34 bits, the top one set."""
-    n = 32 - area.bit_length()
-    return ((1 << 65) - 1) // (area << n), n
-
-
-def attr_quotient(dividend, inverse, n):
-    """A dividend (with a sign, of any size) divided by the area whose
-    reciprocal this is, to the nearest: the product, moved right one place
-    less than all the way (rounded down, as `>>` does), one added, the last
-    place dropped. It is the exact quotient rounded to the nearest of
-    dividend / area * (1 - e) with e from 0 to below 2**-33: so it is the
-    exact quotient rounded to the nearest (halves up), or the whole number
-    next to that towards 0, for every quotient below 2**32 either way."""
-    return ((dividend * inverse >> (64 - n)) + 1) >> 1
-
-
-def attr_setup_words_recip(verts, head, values, half):
-    """Attribute setup with a reciprocal (docs/attribute-reciprocal.md): as
-    `attr_setup_words`, with the three divisions by the area done as
-    multiplications by its reciprocal. Not the hardware's arithmetic yet.
-
-        per pixel = q(16 * across)
-        per row   = q(16 * down) + step * per pixel
-        start     = va + q(across * dx + down * dy)
-
-    with q `attr_quotient`. Each of the three is kept as its low 32 bits."""
-    (ax, ay), (bx, by), (cx, cy) = ((signed16(verts[i]), signed16(verts[i + 1])) for i in (0, 2, 4))
-    va, vb, vc = values
-    area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay)
-    across = (vb - va) * (cy - ay) - (vc - va) * (by - ay)
-    down = (vc - va) * (bx - ax) - (vb - va) * (cx - ax)
-    left = area < 0
-    if left:
-        area, across, down = -area, -across, -down
-    dx = 16 * (signed16(head[P_MAJOR]) - left) + 8 - ax
-    dy = 16 * head[P_Y] + 8 - ay
-    step = (cx - ax) // (cy - ay)
     inverse, n = attr_reciprocal(area)
     per_px = attr_quotient(16 * across, inverse, n)
     per_row = attr_quotient(16 * down, inverse, n) + step * per_px

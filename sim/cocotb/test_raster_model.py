@@ -898,14 +898,29 @@ def exact_six(verts, height, values, half):
     return setup_study.Whole().plane(a, b, c, (list(values), 65536), x_first, top, major.dx // major.dy, 1 if half else 0)
 
 
+def words_apart(ours, theirs):
+    """Two interpolants' six words: how far apart the start, the gradient
+    per row and the gradient per pixel are, as numbers of 32 bits that wrap
+    around."""
+    import setup_study
+    return [(setup_study.signed(ours[i], ours[i + 1]) - setup_study.signed(theirs[i], theirs[i + 1]) + (1 << 31)) % (1 << 32) - (1 << 31)
+            for i in (0, 2, 4)]
+
+
 @once
-def test_vertex_attributes_give_the_exact_words():
+def test_vertex_attributes_give_words_within_the_rule():
     """An interpolant's six words worked out from what the attribute is at
-    the three vertices, as the FPGA is to do it (the model's
-    attr_setup_words), against the exact arithmetic on the same per-vertex
-    values: the same words, every one, for the thinnest triangle too. And
-    what the library puts into the list is each attribute as it was given:
-    depth and colour as they are, the texture coordinates rounded to 2**-16."""
+    the three vertices, as the FPGA does it (the model's attr_setup_words:
+    with a reciprocal of the area), against the exact arithmetic on the same
+    per-vertex values: the start and the gradient per pixel within 1, the
+    gradient per row within 1 and what the long edge's step makes of the 1
+    of the gradient per pixel (it is a quotient plus the step times that
+    gradient). For every attribute whose gradients fit their 32 bits: for a
+    triangle thinner than a pixel nothing is promised. (The quotients
+    themselves, and attributes of any size, are in the test after this
+    one.) And what the library puts into the list is each attribute as it
+    was given: depth and colour as they are, the texture coordinates
+    rounded to 2**-16."""
     import setup_study
 
     seen = {"triangles": 0, "vertices": 0, "nothing": 0, "wrap": 0, "differ": 0}
@@ -936,20 +951,22 @@ def test_vertex_attributes_give_the_exact_words():
                       for part, place in zip(stepped, (rm.P_U, rm.P_V, rm.P_Q))]
         assert rm.vertex_attrs(params, mode) == given, args
 
-        made = list(params)
+        step = abs((verts[2][0] - verts[0][0]) // (verts[2][1] - verts[0][1]))
         for place, values, half in given:
             got = rm.attr_setup_words(params[:6], head, values, half)
-            assert got == exact_six(verts, height, values, half), f"the value at {place}: {args}"
-            made[place:place + 6] = got
             seen["vertices"] += 1
-            seen["wrap"] += not steps_fit(verts, values)
-        # Depth and colour: the words of the list of today, within the rule
-        # (they are the same ones: counted, and looked at below). The LOD
-        # base: the same.
-        for i in range(19, 43 if colors else 25, 2):
-            apart = (setup_study.signed(made[i], made[i + 1]) - setup_study.signed(plain[i], plain[i + 1]) + (1 << 31)) % (1 << 32) - (1 << 31)
-            assert abs(apart) <= 1, args
-            seen["differ"] += apart != 0
+            if not steps_fit(verts, values):
+                seen["wrap"] += 1
+                continue
+            start, per_row, per_px = words_apart(got, exact_six(verts, height, values, half))
+            assert abs(start) <= 1 and abs(per_px) <= 1 and abs(per_row) <= 1 + step * abs(per_px), f"the value at {place}: {args}"
+            seen["differ"] += (start, per_row, per_px) != (0, 0, 0)
+            # Depth and colour: the words of the list that has the gradients
+            # (the library's own, which are the exact ones here) are as near.
+            if place < rm.P_U:
+                start, per_row, per_px = words_apart(got, plain[place:place + 6])
+                assert abs(start) <= 1 and abs(per_px) <= 1 and abs(per_row) <= 1 + step * abs(per_px), f"the value at {place}: {args}"
+        # The LOD base: the same.
         if uvs and mip is not None:
             assert sent[-1] == plain[-1]
         seen["triangles"] += 1
@@ -977,30 +994,13 @@ def test_vertex_attributes_give_the_exact_words():
         for more in ({}, {"colors": random_colours(rng)}, {"uvs": uvs}, {"uvs": uvs, "mip": 0}, {"uvs": uvs, "ws": [rng.uniform(1, 30) for _ in range(3)]}):
             check(*tri, height=240, **more)
     assert seen["triangles"] > 9000 and seen["vertices"] > 40000 and seen["nothing"] > 10 and seen["wrap"] > 100, seen
-    assert seen["differ"] == 0, seen            # the library's floating point gives the exact words for these too
-
-    # Any vertex positions and any words for the attributes: the hardware is
-    # sent what it is sent. Signed (S and T), not signed (Q), and 16 bits
-    # with the half.
-    drawn = 0
-    for tri, height in corner_cases(rng, 6000):
-        verts = sorted(tri, key=lambda v: (v[1], v[0]))
-        words = [part & 0xFFFF for v in verts for part in v]
-        head = rm.edge_setup_words(words, height)
-        if head is None:
-            continue
-        drawn += 1
-        ends = [0, 1, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF]
-        whole = [rng.choice(ends + [rng.getrandbits(32)] * 5) for _ in range(3)]
-        for values, half in ((whole, False), ([rm.signed32(value) for value in whole], False), ([(value & 0xFFFF) << 16 for value in whole], True)):
-            assert rm.attr_setup_words(words, head, values, half) == exact_six(verts, height, values, half), (tri, height, values)
-    assert drawn > 3000
+    assert 0 < seen["differ"] < seen["vertices"] // 50, seen           # a word in a few hundred is another one
 
 
 @once
 def test_the_reciprocal_s_words_are_within_the_rule():
     """Attribute setup with a reciprocal (docs/attribute-reciprocal.md; the
-    model's attr_setup_words_recip, not the hardware's arithmetic yet). The
+    model's attr_setup_words, which is the hardware's arithmetic). The
     rule: each of an attribute's three quotients (per pixel; per row before
     the step's product is added; the start before the value at the vertex
     is) is within 1 of the exact quotient, rounded to the nearest. Here for
@@ -1047,7 +1047,7 @@ def test_the_reciprocal_s_words_are_within_the_rule():
         head = rm.edge_setup_words(words, height)
         if head is None:
             return
-        got = rm.attr_setup_words_recip(words, head, values, half)
+        got = rm.attr_setup_words(words, head, values, half)
         pairs, step = quotients(verts, head, values)
         fits = all(abs(exact) < 1 << 32 for exact, _ in pairs)
         for exact, ours in pairs:
@@ -1080,7 +1080,7 @@ def test_the_reciprocal_s_words_are_within_the_rule():
             x_first = major.at_row(top)[0] - (1 if area2(*verts) < 0 else 0)
             for _place, values, half in rm.vertex_attrs(params, mode):
                 check(verts, height, values, half)
-                assert rm.attr_setup_words_recip(params[:6], head, values, half) == design.plane(
+                assert rm.attr_setup_words(params[:6], head, values, half) == design.plane(
                     *verts, (list(values), 65536), x_first, top, major.dx // major.dy, 1 if half else 0), (verts, values)
 
     # Any vertex positions and any words for the attributes.
@@ -1186,6 +1186,13 @@ def test_the_list_of_vertices():
     # as given. (In perspective S, T and Q are rounded at the vertices, and
     # a pixel may get another texel than it gets today: the other tests of
     # this file say what a pixel must show, and run with this list too.)
+    #
+    # The same for these 600 triangles, that is. The two formats in which the
+    # FPGA works the gradients out do it with a reciprocal of the area
+    # (docs/attribute-reciprocal.md), and a word of theirs can be 1 away
+    # from the PC's: about one pixel in a million gets a depth one step
+    # away then. No pixel here is such a one. (Between those two formats,
+    # and between the other two, the picture is the same always.)
     rng = random.Random(31)
     all_formats = [made(way) for way in FORMATS]
     picture = raster.texture_crate(32)

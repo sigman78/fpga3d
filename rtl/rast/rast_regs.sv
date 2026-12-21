@@ -208,8 +208,8 @@
 // After word 21 comes 25, or 43 without shading, or the end; after 30 comes
 // 43 or the end. When the list is complete and rast_edge_setup has made words
 // 0 to 18, rtl/rast/rast_attr_setup.sv makes each attribute's six words from
-// its three (about 150 clocks an attribute), and then the drawing starts. Bit 12
-// without bit 11 changes nothing.
+// its three (28 clocks for the first attribute and 6 for each one more), and
+// then the drawing starts. Bit 12 without bit 11 changes nothing.
 //
 // A vertex is 16 words in a vertex buffer of 256 vertices (four block RAMs):
 //    0, 1    x and y, sixteenths of a pixel, signed
@@ -410,7 +410,10 @@ module rast_regs #(
     // With the vertex attributes too, attribute setup comes between: edge
     // setup's `done` starts it, and its own `done` starts the drawing. It
     // reads its per-vertex words from the list and writes its six words an
-    // attribute by the same way.
+    // attribute by the same way. (It divides by the triangle's area, by
+    // multiplying with the area's reciprocal: edge setup says when it knows
+    // the area, about 140 clocks before its `done`, and the reciprocal is
+    // made in that time.)
     logic        edge_go;      // the last word of a list for edge setup has been taken
     logic        setting_up;   // from that clock to the last setup's `done`: one flip-flop for `busy`,
                                //   which is in the way of every write (the setup's own `busy`
@@ -420,9 +423,7 @@ module rast_regs #(
     logic        edge_busy;
     /* verilator lint_on UNUSEDSIGNAL */
     logic        edge_wr, edge_done, edge_reject;
-    /* verilator lint_off UNUSEDSIGNAL */
-    logic        edge_area_known;   // (for attribute setup with a reciprocal, which is not in here yet)
-    /* verilator lint_on UNUSEDSIGNAL */
+    logic        edge_area_known;   // the area is there: attribute setup begins its reciprocal, long before its `go`
     logic [4:0]  edge_at;
     logic [15:0] edge_word;
 
@@ -466,9 +467,10 @@ module rast_regs #(
     // (The list has 62 places and a place's number 6 bits.)
     wire [1023:0] params_and_more = {{(1024 - 16*PARAMS){1'b0}}, params};
 
-    rast_attr_setup_div u_attr_setup (
+    rast_attr_setup u_attr_setup (
         .clk,
         .rst,
+        .area_known(edge_area_known),
         .go       (attr_go),
         .shade,
         .texture,

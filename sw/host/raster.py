@@ -72,8 +72,13 @@ C++ player, later the FPGA itself):
 
   - The edge parameters are exact, always: which pixels a triangle has does
     not depend on how anything was rounded.
-  - An interpolant's words (start, gradient per row, gradient per pixel) are
-    within 1 in the last bit, 2**-16, of the exact ones.
+  - Each of an interpolant's three quotients by the triangle's area (the
+    gradient per pixel; the gradient straight down; the way from the top
+    vertex's value to the first pixel's) is within 1 in the last bit,
+    2**-16, of the exact quotient. So the start word and the gradient per
+    pixel are within 1 of the exact ones; the gradient per row, which is
+    the gradient straight down plus the long edge's whole step times the
+    gradient per pixel, is as far off as those two make it.
   - For a triangle thinner than a pixel (its height over its longest side is
     under one pixel) nothing is promised about the interpolants. Its
     gradients are a difference divided by next to nothing; they may not even
@@ -86,9 +91,14 @@ sim/models/setup_study.py; a test holds the library to the rule.
 (Raster.attr_setup(True) sends each attribute as it is at the three
 vertices, for the FPGA to do the attribute setup: docs/attribute-setup.md,
 for a design that has it, which format_of(link) finds out. The words are
-then exact for the per-vertex values as they are sent: depth and colour are
-whole numbers there anyway, and the texture coordinates are rounded to
-2**-16 at each vertex, as the start word is at the first pixel now.)
+then within the rule for the per-vertex values as they are sent: depth and
+colour are whole numbers there anyway, and the texture coordinates are
+rounded to 2**-16 at each vertex, as the start word is at the first pixel
+now. The FPGA divides by multiplying with a reciprocal of the area
+(docs/attribute-reciprocal.md), so its words are not always this library's:
+a word in a few hundred is 1 away, and about one pixel in a million gets a
+depth one step away from what the same triangle gets in the "gradients"
+format.)
 
 The vertex buffer and indexed drawing
 -------------------------------------
