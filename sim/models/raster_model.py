@@ -70,6 +70,10 @@ where a colour's 255 stands for 1: white leaves the texture as it is.
 With fog on (mode bit 9), the colour is then moved towards the FOG_COLOR
 register's, the further the deeper the pixel is: see "Fog" below.
 
+With blending on (the BLEND register's bit 8), the pixel does not replace
+what is in the memory at its place but is mixed with it: see "Blending"
+below.
+
 That has 8 bits per part where the memory has 5, 6 and 5. Without dithering
 the lowest bits are cut off. With dithering an area of a colour between two
 of the memory's colours comes out as a mix of both. For that the part is
@@ -151,6 +155,25 @@ next, by the depth's bits 9..2; after the last entry it stays that entry's.
 colour as it is and 255 makes it the fog's exactly. The fog's colour is a
 16-bit colour, widened to 8 bits a part like COLOR. The table is in a memory
 of the hardware that a reset does not clear.
+
+Blending
+--------
+A blended pixel reads the memory word at its place first (if it passes the
+depth test, and is not drawn "depth only": otherwise nothing is read),
+widens it to 8 bits a part like any 16-bit colour, and mixes. The BLEND
+register has the alpha in bits 7..0: 0 to 255, how much of the pixel's own
+colour goes in, the same for all pixels of a triangle; bit 8 turns blending
+on, and bit 9 makes it additive.
+
+    weight = alpha + (alpha >> 7)                          0 .. 256
+    part   = there + (((part - there) * weight) >> 8)      bit 9 clear: over what is there
+    part   = min(255, there + ((part * weight) >> 8))      bit 9 set: added to what is there
+
+With alpha 255 the first is the pixel's colour exactly and with 0 what was
+there exactly. The dithering comes after the mixing. Bit 9 without bit 8
+does nothing. The reads are part of what the model defines: one for each
+blended pixel that is drawn, in the pixels' order (`dst_reads`). After
+reset the register is 0xFF: blending off, alpha 255.
 
 A pixel's texture coordinates
 -----------------------------
@@ -412,6 +435,11 @@ DEPTH_FUNC_SHIFT = 16
 DEPTH_ONLY = 1 << 19     # a pixel that passes writes its depth (with depth write on), and not its colour
 DEPTH_MASK = 0xFFFFF     # the bits that the hardware keeps
 DEPTH_RESET = DEPTH_LESS << DEPTH_FUNC_SHIFT | FAR
+BLEND = 0x58             # blend state: [7:0] alpha, [8] alpha blending on, [9] additive
+BLEND_ON = 1 << 8        # mix the pixel with what is in the memory there
+BLEND_ADD = 1 << 9       # with BLEND_ON: add to it
+BLEND_MASK = 0x3FF       # the bits that the hardware keeps
+BLEND_RESET = 0xFF       # off; alpha 255
 
 CTRL_CLEAR_DEPTH = 1
 CTRL_FLUSH_TEX = 2       # the hardware flushes its texture cache: nothing to do here
@@ -827,6 +855,8 @@ class RasterModel:
         self.dst_w, self.dst_h = 320, 240
         self.mode = MODE_DEPTH_TEST | MODE_DEPTH_WRITE
         self.depth_state = DEPTH_RESET
+        self.blend_state = BLEND_RESET
+        self.dst_reads = []              # addresses read for blending, in order
         self.color = 0
         self.params = [0] * PARAMS
         self.count = 0                   # parameter words received
@@ -888,6 +918,8 @@ class RasterModel:
             self.mode = value & MODE_MASK
         elif addr == DEPTH:
             self.depth_state = value & DEPTH_MASK
+        elif addr == BLEND:
+            self.blend_state = value & BLEND_MASK
         elif addr == COLOR:
             self.color = value & M16
         elif addr == FOG_COLOR:
@@ -962,6 +994,7 @@ class RasterModel:
             VTX_ADDR: self.vtx_word << 8 | self.vtx_addr,
             PRIM: self.prim,
             DEPTH: self.depth_state,
+            BLEND: self.blend_state,
             COLOR: self.color,
             FOG_COLOR: self.fog_color,
             TEX_BASE: self.tex_base,
@@ -1041,7 +1074,17 @@ class RasterModel:
         if self.mode & MODE_FOG:
             weight = fog_weight(self.fog_table, depth)
             parts = [c + (((f - c) * weight) >> 8) for c, f in zip(parts, expand565(self.fog_color))]
-        self.mem[(self.dst_base + at) & MASK] = to565(*parts, x, row, bool(self.mode & MODE_DITHER))
+        addr = (self.dst_base + at) & MASK
+        if self.blend_state & BLEND_ON:
+            self.dst_reads.append(addr)
+            there = expand565(self._mem_read(addr))
+            alpha = self.blend_state & 0xFF
+            weight = alpha + (alpha >> 7)
+            if self.blend_state & BLEND_ADD:
+                parts = [min(255, d + ((c * weight) >> 8)) for c, d in zip(parts, there)]
+            else:
+                parts = [d + (((c - d) * weight) >> 8) for c, d in zip(parts, there)]
+        self.mem[addr] = to565(*parts, x, row, bool(self.mode & MODE_DITHER))
         self.counters[WRITTEN] += 1
 
     def texture_point(self, here):

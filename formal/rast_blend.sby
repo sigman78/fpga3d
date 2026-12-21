@@ -1,0 +1,43 @@
+# SymbiYosys job for rtl/rast/rast_blend.sv, at FIFOs of 16 pixels (room for 8)
+# and 4-bit addresses.
+#   prove - every pixel let in is in exactly one place until it is written;
+#           neither FIFO is ever full when a pixel goes in; if the memory
+#           answers a read two clocks after it or later, the pixel that the
+#           answer is for is there; nothing is read while the writing goes
+#           on; a request not taken stays as it is. For all time
+#   bmc   - the same for the first 16 clocks, with a real trace on failure
+#   cover - without blending, a pixel written every clock; with it, as many
+#           pixels read as there is room for, all written, and the next read
+#
+# The FIFOs' own properties (rtl/common/fifo_sync.sv) are part of the proof.
+# Their covers are not wanted here (these FIFOs never fill, by design), so
+# the cover task reads that file with FORMAL switched off.
+
+[tasks]
+prove
+bmc
+cover
+
+[options]
+prove: mode prove
+bmc:   mode bmc
+cover: mode cover
+prove: depth 4
+bmc:   depth 16
+cover: depth 60
+
+[engines]
+smtbmc yices
+
+[script]
+~cover:    read_slang --top rast_blend -D FORMAL -G AW=4 -G DEPTH=16 rast_blend.sv fifo_sync.sv
+cover:     read_slang --top rast_blend -D FORMAL -G AW=4 -G DEPTH=16 rast_blend.sv fifo_plain.sv
+prep -top rast_blend
+
+[files]
+rtl/rast/rast_blend.sv
+rtl/common/fifo_sync.sv
+
+[file fifo_plain.sv]
+`undef FORMAL
+`include "fifo_sync.sv"

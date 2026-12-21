@@ -136,6 +136,17 @@
 //                                depth (if depth write is on) and not its
 //                                colour: the surface is left as it is
 //
+// Blend state:
+//   +0x58 RAST_BLEND     [7:0]   alpha: how much of a blended pixel's own
+//                                colour goes in, 0 none, 255 all. 255 after
+//                                reset
+//                        [8]     alpha blending: the pixel is mixed with what
+//                                the memory has at its place, alpha of it and
+//                                the rest of what is there
+//                                (rtl/rast/rast_blend.sv)
+//                        [9]     with [8], additive blending: alpha of the
+//                                pixel is added to what is there
+//
 // The parameter words, in order (sim/models/raster_model.py says what the
 // rasteriser does with them, and has the same list as P_ names):
 //    0       [0] direction: 0 the long edge is the left one, 1 the right one
@@ -266,6 +277,9 @@ module rast_regs #(
     output logic                   morton,     // the surface is in Morton order
     output logic                   fog,
     output logic                   trilin,     // with mip levels: trilinear filtering
+    output logic                   blend,       // RAST_BLEND [8]: mix pixels with what is in the memory,
+    output logic                   add,         //   [9] by adding
+    output logic [7:0]             alpha,       //   [7:0]
     output logic [15:0]            fog_color,
     output logic                   fog_we,     // one clock: write an entry of the fog table
     output logic [5:0]             fog_at,
@@ -293,6 +307,7 @@ module rast_regs #(
     localparam logic [7:0] A_PRIM      = 8'h4C;
     localparam logic [7:0] A_INDEX      = 8'h50;
     localparam logic [7:0] A_DEPTH      = 8'h54;
+    localparam logic [7:0] A_BLEND      = 8'h58;
     localparam int unsigned COUNTERS  = 6;
 
     // The last word of the depth, of the colours, of the texture
@@ -679,6 +694,9 @@ module rast_regs #(
             fog         <= 1'b0;
             trilin      <= 1'b0;
             fog_color   <= '0;
+            blend       <= 1'b0;
+            add         <= 1'b0;
+            alpha       <= 8'hFF;
             color       <= '0;
             tex_base    <= '0;
             tex_nu      <= '0;
@@ -700,6 +718,7 @@ module rast_regs #(
                 A_MODE:  {attr_on, edge_on, trilin, fog, morton, mip, persp, filter, texture, dither, shade, depth_write, depth_test}
                              <= bus_wdata[12:0];
                 A_DEPTH: {depth_only, depth_func, depth_clear} <= bus_wdata[19:0];
+                A_BLEND: {add, blend, alpha} <= bus_wdata[9:0];
                 A_FOG_COLOR: fog_color <= bus_wdata[15:0];
                 A_FOG_TABLE: begin
                     fog_we    <= 1'b1;
@@ -772,6 +791,7 @@ module rast_regs #(
             A_MODE:     bus_rdata = {19'd0, attr_on, edge_on, trilin, fog, morton, mip, persp, filter, texture, dither, shade,
                                      depth_write, depth_test};
             A_DEPTH:    bus_rdata = {12'd0, depth_only, depth_func, depth_clear};
+            A_BLEND:    bus_rdata = {22'd0, add, blend, alpha};
             A_FOG_COLOR: bus_rdata = {16'd0, fog_color};
             A_PARAM:    bus_rdata = {26'd0, count};
             A_VTX_ADDR: bus_rdata = {20'd0, vtx_word, 8'(vtx_index)};

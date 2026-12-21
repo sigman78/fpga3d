@@ -71,10 +71,11 @@
 //           depth in stage 31). The depth buffer is asked for its value
 //           (rtl/rast/rast_depth.sv, three clocks)
 //   36      the colour moved that much towards the fog's
-//   37      the dithering pattern's number added
-//   38      cut to the memory's 16 bits. The depth is there: nearer?
-//   39      if so, the new depth is written to the depth buffer, and memory
-//           address and colour go into a FIFO.
+//   37      (waits for the depth)
+//   38      the depth is there: does the pixel pass the depth test?
+//   39      if so, the new depth is written to the depth buffer, and the
+//           pixel goes into a FIFO: memory address, colour (still 8 bits a
+//           part), and the dithering pattern's number for its place.
 //
 // A pixel without texture goes the same way: it asks the cache for nothing,
 // and stage 34 passes its colour on as it is. Without fog the amount of fog
@@ -107,7 +108,9 @@
 // cost about as many clocks as they take to read, not a restart of the
 // division.
 //
-// From the FIFO the pixels go out as memory writes, as fast as the memory
+// From the FIFO the pixels go on to rtl/rast/rast_blend.sv, which blends
+// them with what is in the memory if that is wanted, dithers, cuts the
+// colour to the memory's 16 bits and writes them, as fast as the memory
 // takes them. Since the stages cannot wait, the FIFO must always have room
 // for what is on its way: the engine counts the pixels from the walk to
 // leaving the FIFO (or failing the depth test, or ending at stage 33), and the walk goes on only
@@ -188,10 +191,11 @@ module rast_engine #(
     output logic [DAW-1:0]       depth_waddr,
     output logic [15:0]          depth_wdata,
 
-    output logic                 req_valid,     // a memory write
+    output logic                 req_valid,     // a pixel for the memory (rtl/rast/rast_blend.sv)
     input  logic                 req_ready,
     output logic [AW-1:0]        req_addr,
-    output logic [15:0]          req_wdata
+    output logic [23:0]          req_color,     // red, green, blue
+    output logic [2:0]           req_dither     // the dithering pattern's number there, or 0
 );
     // ---- the parameter words (see rtl/rast/rast_regs.sv) ------------------------
     // (Plain slices of `params`, not a function that picks word k: such a
@@ -431,18 +435,6 @@ module rast_engine #(
         endcase
     endfunction
 
-    // An 8-bit part made ready for dithering: on the scale of the memory's
-    // colours, which are 8 apart (`less` is the part's upper 3 bits, a 32nd
-    // of it) or, for green, 4 apart (its upper 2 bits, a 64th), plus the
-    // little that the pattern has for this pixel. A colour that the memory
-    // has is 8 (or 4) times its number plus its upper bits again (see
-    // `wide`): taking those off leaves it with nothing below to be carried
-    // up by the pattern, so it stays one colour. At most 255 - 7 + 7: no
-    // carry out.
-    function automatic logic [7:0] plus(input logic [7:0] part, input logic [2:0] less, input logic [2:0] little);
-        return part - {5'd0, less} + {5'd0, little};
-    endfunction
-
     // A 16-bit colour with 8 bits per part: the upper bits repeated below.
     function automatic logic [23:0] wide(input logic [15:0] c);
         return {c[15:11], c[15:13], c[10:5], c[10:9], c[4:0], c[4:2]};
@@ -600,7 +592,7 @@ module rast_engine #(
     logic [23:0]    sc [QO+1:TEX];     // its own colour
     logic           sh [QO+1:MIX];     // with trilinear filtering: it is here for the first time
     logic [3:0]     fl [QO+1:MIX];     // sixteenths of the way to the next level
-    logic [2:0]     st [QO+1:CMP-2];   // the dithering pattern's
+    logic [2:0]     st [QO+1:CMP];     // the dithering pattern's
     logic [3:0]     fu [QO+1:HIT+1];   // the fraction of u,
     logic [3:0]     fv [QO+1:HIT+2];   //   and of v
     logic [AW-1:0]  sm [ASK+1:CMP];    // its memory address,
@@ -626,10 +618,7 @@ module rast_engine #(
     logic signed [8:0] step_35 [3];    // from it to the fog's colour, for each part
     logic [8:0]        fog_35;         // how much of that way it goes: 0..256
     logic [23:0]       c_36;           // in the fog
-    /* verilator lint_off UNUSEDSIGNAL */
-    logic [23:0]       c_37;           // with the pattern added
-    /* verilator lint_on UNUSEDSIGNAL */
-    logic [15:0]       c_38;           // as the memory takes it
+    logic [23:0]       c_37, c_38;     //   (while the depth is on its way)
 
     wire [23:0]        fog_wide = wide(fog_color);
 
@@ -761,7 +750,8 @@ module rast_engine #(
     // Stage 39.
     logic          fifo_in_valid;
     logic [AW-1:0] fifo_in_addr;
-    logic [15:0]   fifo_in_color;
+    logic [23:0]   fifo_in_color;
+    logic [2:0]    fifo_in_dither;
     logic          rejected;      // a pixel has just failed the depth test, or passed it with `depth_only`
 
     always_ff @(posedge clk) begin
@@ -815,7 +805,7 @@ module rast_engine #(
             sh[i] <= sh[i-1];
             fl[i] <= fl[i-1];
         end
-        for (int i = QO + 2; i <= CMP - 2; i++) st[i] <= st[i-1];
+        for (int i = QO + 2; i <= CMP; i++) st[i] <= st[i-1];
         for (int i = QO + 2; i <= HIT + 1; i++) fu[i] <= fu[i-1];
         for (int i = QO + 2; i <= HIT + 2; i++) fv[i] <= fv[i-1];
         sm[ASK+1] <= dst_base + AW'(sa[ASK]);
@@ -885,11 +875,8 @@ module rast_engine #(
         end
 
         // 37, 38
-        // (Without dithering the pattern's number is 0, and nothing is taken off either.)
-        c_37 <= {plus(c_36[23:16], dither ? c_36[23:21] : 3'd0,          st[CMP-2]),
-                 plus(c_36[15:8],  dither ? {1'b0, c_36[15:14]} : 3'd0,  {1'b0, st[CMP-2][2:1]}),
-                 plus(c_36[7:0],   dither ? c_36[7:5] : 3'd0,            st[CMP-2])};
-        c_38 <= {c_37[23:19], c_37[15:10], c_37[7:3]};
+        c_37 <= c_36;
+        c_38 <= c_37;
 
         // 39
         depth_wr      <= sv[CMP] && pass && depth_write && pk[CMP] && !rst;
@@ -897,7 +884,8 @@ module rast_engine #(
         depth_wdata   <= sz[CMP];
         fifo_in_valid <= sv[CMP] && pass && !depth_only && !rst;
         fifo_in_addr  <= sm[CMP];
-        fifo_in_color <= c_38;
+        fifo_in_color  <= c_38;
+        fifo_in_dither <= st[CMP];
         rejected      <= sv[CMP] && (!pass || depth_only) && !rst;
     end
 
@@ -906,13 +894,13 @@ module rast_engine #(
     logic fifo_in_ready;            // always high (see on_the_way): looked at by the check below only
     /* verilator lint_on UNUSEDSIGNAL */
 
-    fifo_sync #(.WIDTH(AW + 16), .DEPTH(FIFO_DEPTH)) u_fifo (
+    fifo_sync #(.WIDTH(AW + 24 + 3), .DEPTH(FIFO_DEPTH)) u_fifo (
         .clk      (clk),
         .rst      (rst),
-        .in_data  ({fifo_in_addr, fifo_in_color}),
+        .in_data  ({fifo_in_addr, fifo_in_color, fifo_in_dither}),
         .in_valid (fifo_in_valid),
         .in_ready (fifo_in_ready),
-        .out_data ({req_addr, req_wdata}),
+        .out_data ({req_addr, req_color, req_dither}),
         .out_valid(req_valid),
         .out_ready(req_ready)
     );

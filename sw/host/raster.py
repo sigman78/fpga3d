@@ -255,6 +255,9 @@ DEPTH_FUNCS = ("never", "less", "equal", "lequal", "greater", "notequal", "gequa
 DEPTH_FUNC_SHIFT = 16
 DEPTH_ONLY = 1 << 19          # a pixel that passes writes its depth, and not its colour
 DEPTH_FAR = 0xFFFF            # the farthest depth: what a depth clear writes unless told otherwise
+RAST_BLEND = RAST + 0x58      # blend state: [7:0] alpha, [8] alpha blending on, [9] additive
+BLEND_ON = 1 << 8
+BLEND_ADD = 1 << 9
 
 CTRL_CLEAR_DEPTH = 1
 CTRL_FLUSH_TEX = 2
@@ -806,6 +809,16 @@ def has_depth_state(link):
     return keeps
 
 
+def has_blend(link):
+    """Whether the design on the board has the register RAST_BLEND: alpha
+    blending. The register is left as it was."""
+    before = link.read(RAST_BLEND)
+    link.write(RAST_BLEND, before ^ 1)
+    keeps = link.read(RAST_BLEND) == before ^ 1
+    link.write(RAST_BLEND, before)
+    return keeps
+
+
 def has_edge_setup(link):
     """Whether the design on the board has edge setup: whether it takes a
     triangle as its three vertex positions."""
@@ -821,6 +834,7 @@ class Raster:
         self._sent = {}
         self._mode = MODE_DEPTH_TEST | MODE_DEPTH_WRITE
         self._depth_func, self._depth_only, self._depth_clear = "less", False, DEPTH_FAR
+        self._blend = 255    # RAST_BLEND as it is: blending off, alpha 255
         self._tex_size = None
         self._tex_levels = False
         self._mip = 0        # what is added to the LOD, or None for no mip levels
@@ -842,6 +856,7 @@ class Raster:
         self.target(base, width, height)
         self._set(RAST_MODE, self._mode)
         self._set_depth()    # (a design without the register takes no notice)
+        self._set(RAST_BLEND, self._blend)
 
     def _set_depth(self):
         self._set(RAST_DEPTH, (DEPTH_ONLY if self._depth_only else 0)
@@ -1105,8 +1120,9 @@ class Raster:
         if not levels:
             raise ValueError("this texture has no room for mip levels")
         was = (self.base, self.width, self.height, self.morton, self._mode, self._mip, self._level,
-               self._sent.get(RAST_TEX_BASE), self._tex_size, self._tex_levels, self._depth_only)
+               self._sent.get(RAST_TEX_BASE), self._tex_size, self._tex_levels, self._depth_only, self._blend)
         self.depth(test=False, write=False, only=False)
+        self.blend(False)
         self.dither(False)
         self.fog(False)
         self.trilinear(False)
@@ -1132,6 +1148,8 @@ class Raster:
         self._set(RAST_MODE, self._mode)
         self._depth_only = was[10]
         self._set_depth()
+        self._blend = was[11]
+        self._set(RAST_BLEND, self._blend)
 
     def fetches(self):
         """How many blocks of 64 texture words the FPGA has fetched from the
@@ -1217,6 +1235,28 @@ class Raster:
         if color is not None:
             self._set(RAST_FOG_COLOR, color)
         self._set_mode((MODE_FOG,), (on,))
+
+    def blend(self, on=True, alpha=None, add=False):
+        """Alpha blending: whether pixels are mixed with what is already in
+        the picture: `alpha`, 0 to 255, of the pixel's own colour and the
+        rest of what is there (255: the pixel alone; 128: half and half).
+        With `add` the blending is additive: that share of the pixel is
+        added to what is there, which only ever makes it brighter: for
+        light. The alpha stays as it is when not given.
+
+        The FPGA reads each such pixel's place before it writes it, which
+        about doubles the time the pixel takes. What is seen through
+        something must be drawn before it: draw what is opaque first, then
+        the translucent things from far to near, with depth(write=False)
+        so that they do not hide each other. For a design that has the
+        register (has_blend(link) says whether): an older one draws such
+        pixels opaque."""
+        if alpha is not None:
+            if not 0 <= alpha <= 255:
+                raise ValueError("alpha is 0 to 255")
+            self._blend = self._blend & ~0xFF | int(alpha)
+        self._blend = self._blend & 0xFF | (BLEND_ON if on else 0) | (BLEND_ADD if on and add else 0)
+        self._set(RAST_BLEND, self._blend)
 
     def clear_depth(self, value=DEPTH_FAR):
         """Set the whole depth buffer to `value`: "far" unless given (0 is
@@ -1528,7 +1568,8 @@ def draw_floor(r, texture, perspective=True, level=-2.6, near=5.2, far=20.0, rep
     return 2
 
 
-def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False, texture=None, perspective=True):
+def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False, texture=None, perspective=True,
+               back=False):
     """Draw a solid lit by a lamp. Returns the number of triangles drawn.
 
     The light is worked out at each vertex: how much the surface there is
@@ -1553,7 +1594,10 @@ def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False
     faces' own directions. The number returned is its count of the near
     side all the same, which can differ from the FPGA's by a face seen
     edge on.) For the other solids the PC culls the far side itself, and
-    loads the near side's vertices only: fewer bytes."""
+    loads the near side's vertices only: fewer bytes.
+
+    Only the faces turned towards the eye are drawn; with `back`, only the
+    others: for a translucent solid, these first."""
     from gfx import rgb
 
     vertices, faces, face_uvs = shape
@@ -1576,7 +1620,9 @@ def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False
         u = [b[m] - a[m] for m in range(3)]
         v = [c[m] - a[m] for m in range(3)]
         n = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
-        away = sum(n[m] * a[m] for m in range(3)) >= 0     # faces away from the camera: never seen on a closed solid
+        # Faces away from the camera: never seen on a closed solid. (With
+        # `back` they are the ones wanted, and the others are "away".)
+        away = (sum(n[m] * a[m] for m in range(3)) >= 0) != back
         if away and not mesh:
             continue
         verts = [project(q, r.width, r.height) for q in (a, b, c)]
@@ -1638,6 +1684,7 @@ def draw_live(r, texture, tick):
     r.target(texture)
     r.depth(test=False, write=False)
     r.fog(False)
+    r.blend(False)
     r.triangle((0, 0, 0), (size, 0, 0), (0, size, 0), colors=[(10, 20, 70), (60, 20, 90), (20, 40, 110)])
     r.triangle((size, 0, 0), (size, size, 0), (0, size, 0), colors=[(60, 20, 90), (110, 40, 120), (20, 40, 110)])
     turn = tick * 0.05
@@ -1650,7 +1697,8 @@ def draw_live(r, texture, tick):
 
 
 def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, perspective=True, floor=True, mip=True,
-         floor_bias=-1.0, slow=None, live=False, fog=True, trilinear=True, frieze=True, fmt=None, ball_cuts=0):
+         floor_bias=-1.0, slow=None, live=False, fog=True, trilinear=True, frieze=True, fmt=None, ball_cuts=0,
+         glass=True):
     """Solids turning through each other over a tiled floor that slides
     past below. The PC turns the vertices, works out the light at each and
     sends triangles; the FPGA fills them, and which pixel of which triangle
@@ -1702,7 +1750,15 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     Sent indexed, as vertices in the FPGA's vertex buffer and their indices,
     a vertex goes once (docs/vertex-buffer.md); the other formats send it
     with every face, and are then too many bytes for a frame every
-    sixtieth."""
+    sixtieth.
+
+    With `glass`, on a design that has alpha blending, a ball of blue glass
+    goes round the others: its pixels are blended with what is behind
+    them, a little under half glass. It is drawn last, when everything
+    that can be seen through it is there, the faces on its far side first
+    and then those on the near side; it is tested against the depth buffer
+    (so the others hide it where they are in front) and not written to
+    it."""
     from gfx import FRAMES, Gfx, rgb
 
     W, H = 320, 240
@@ -1710,6 +1766,8 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     g, r = Gfx(link, pages[0], W, H), Raster(link, pages[0], W, H)
     fmt = fmt or format_of(link)                    # None: the last that the design has
     r.send_as(fmt)
+    glass = glass and has_blend(link)
+    glass_ball = icosahedron()
     r.dither(smooth or textured)
     r.filter(filtered)
     sky = rgb(16, 24, 56)
@@ -1786,6 +1844,16 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
             if textured and frieze:
                 r.texture(frieze_texture._replace(levels=mip))
                 triangles += draw_frieze(r, frieze_texture.size, perspective, slide=tick * 0.4)
+            if glass:
+                centre = (2.3 * math.cos(2.0 - tick * 0.017), 0.2 + 0.7 * math.sin(tick * 0.023),
+                          6.5 + 2.3 * math.sin(2.0 - tick * 0.017))
+                r.depth(write=False)
+                r.blend(True, 115)
+                for back in (True, False):
+                    triangles += draw_solid(r, glass_ball, (150, 225, 255), 1.0, centre,
+                                            (tick * 0.011, tick * 0.007, 0.0), smooth, True, back=back)
+                r.blend(False)
+                r.depth()
             drawn += 1
             if drawn % 1024 == 0:
                 count()
@@ -1842,6 +1910,7 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
     import raster_model
 
     fmt = fmt or format_of(link)
+    blending, depth_state = has_blend(link), has_depth_state(link)     # an older design has neither
 
     class Both:
         """Register writes go to the board and to the models, and memory
@@ -1929,6 +1998,11 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
             elif pick < 0.28:
                 r.fog(rng.random() < 0.7, rng.getrandbits(16),
                       [rng.getrandbits(8) for _ in range(64)] if rng.random() < 0.3 else None)
+            elif pick < 0.32 and blending:
+                r.blend(rng.random() < 0.7, rng.choice([255, 0, 128, rng.randrange(256)]), add=rng.random() < 0.3)
+            elif pick < 0.35 and depth_state:
+                r.depth(test=rng.random() < 0.8, write=rng.random() < 0.7, func=rng.choice(DEPTH_FUNCS),
+                        only=rng.random() < 0.1)
             elif fmt == "indexed" and rng.random() < 0.25:
                 # Vertices that triangles share: loaded once, with any of
                 # colours, texture coordinates and distances, and drawn
@@ -2054,6 +2128,7 @@ def main():
                    help="added to the floor's mip level: 0 is the rule, smoother; default -1, sharper")
     p.add_argument("--no-floor", action="store_true", help="the solids only")
     p.add_argument("--no-fog", action="store_true", help="no fog: the floor ends at a hard edge")
+    p.add_argument("--no-glass", action="store_true", help="without the ball of glass (alpha blending)")
     p.add_argument("--no-trilinear", action="store_true",
                    help="each pixel from one mip level of its texture: lines across the floor where the level changes")
     p.add_argument("--live", action="store_true",
@@ -2083,7 +2158,8 @@ def main():
         if args.command == "demo":
             return demo(link, args.frames, args.solids, not args.flat, not args.plain, not args.blocky,
                         not args.affine, not args.no_floor, not args.no_mip, args.floor_bias, args.slow, args.live,
-                        not args.no_fog, not args.no_trilinear, not args.no_frieze, args.format, args.ball)
+                        not args.no_fog, not args.no_trilinear, not args.no_frieze, args.format, args.ball,
+                        not args.no_glass)
         return check(link, args.rounds, args.seed, args.screen, args.slow, args.format)
 
 

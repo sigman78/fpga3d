@@ -3294,3 +3294,173 @@ def test_the_demo_s_solids_share_their_vertices():
                 assert differ == 0
             assert bytes_values >= least * bytes_kept, (bytes_values, bytes_kept)
 
+
+def test_blend():
+    """A blended pixel is mixed with what the memory has at its place: the
+    BLEND register's alpha: that share of the pixel and the rest of what is there, or
+    that share added to what is there. Compared with exact fractions,
+    rounded down. Each blended pixel that is drawn is read once, before it
+    is written; one that fails the depth test is not read."""
+    rng = random.Random(90)
+    mem, model, link, r = setup(64, 48)
+    r.depth(test=False, write=False)
+
+    def drawn(there, color, **more):
+        dict.__setitem__(mem, 0, there)
+        r.triangle((0, 0, 0), (1, 0, 0), (0, 2, 0), color=color, **more)     # the pixel at 0, 0 alone
+        return mem[0]
+
+    white, black = 0xFFFF, 0
+    some = [white, black, raster_color(100, 150, 200), raster_color(8, 252, 16)] + [rng.getrandbits(16) for _ in range(12)]
+    # Off: the pixel alone, whatever the alpha, and nothing is read.
+    assert model.read(rm.BLEND) == rm.BLEND_RESET == 255
+    r.blend(False, 0)
+    assert drawn(0x1234, 0xABCD) == 0xABCD and model.dst_reads == [] and model.read(rm.BLEND) == 0
+    # On. All of the pixel: the pixel exactly. None of it: what was there exactly.
+    r.blend(True, 255)
+    assert model.read(rm.BLEND) == rm.BLEND_ON | 255
+    assert all(drawn(there, color) == color for there in some for color in some)
+    assert len(model.dst_reads) == len(some) ** 2 and set(model.dst_reads) == {0}
+    r.blend(alpha=0)
+    assert all(drawn(there, color) == there for there in some for color in some)
+    # In between: each part that share of the way from what is there to the pixel's.
+    for alpha in (128, 127, 1, 254, 64, 200):
+        r.blend(alpha=alpha)
+        weight = Fraction(alpha + (alpha >> 7), 256)
+        assert abs(weight - Fraction(alpha, 255)) < Fraction(1, 128)
+        for there in some:
+            for color in some:
+                parts = [was + math.floor((mine - was) * weight)
+                         for mine, was in zip(rm.expand565(color), rm.expand565(there))]
+                assert drawn(there, color) == rm.to565(*parts, 0, 0, False), (alpha, there, color)
+                assert all(min(mine, was) <= part <= max(mine, was)
+                           for part, mine, was in zip(parts, rm.expand565(color), rm.expand565(there)))
+    r.blend(alpha=128)
+    assert rm.expand565(drawn(black, white)) == (132, 130, 132)          # 255 * 129 / 256 = 128.5: 128, cut to 5, 6, 5 bits
+    assert rm.expand565(drawn(white, black)) == (123, 125, 123)          # 255 - 128.5 = 126.5: 126 (rounded down), cut likewise
+
+    # Added: what is there plus that share of the pixel, and no further than white.
+    r.blend(alpha=255, add=True)
+    assert model.read(rm.BLEND) == rm.BLEND_ON | rm.BLEND_ADD | 255
+    assert drawn(raster_color(64, 64, 64), raster_color(32, 128, 8)) == rm.to565(66 + 33, 65 + 130, 66 + 8, 0, 0, False)
+    assert drawn(raster_color(200, 200, 200), raster_color(200, 16, 200)) == rm.to565(255, 203 + 16, 255, 0, 0, False)
+    assert all(drawn(there, black) == there and drawn(there, white) == white for there in some)
+    r.blend(alpha=128, add=True)
+    for there in some:
+        for color in some:
+            parts = [min(255, was + math.floor(mine * Fraction(129, 256)))
+                     for mine, was in zip(rm.expand565(color), rm.expand565(there))]
+            assert drawn(there, color) == rm.to565(*parts, 0, 0, False)
+    r.blend(alpha=0, add=True)
+    assert all(drawn(there, color) == there for there in some for color in some)
+    # Adding is switched off with the blending, and does nothing without it.
+    r.blend(False, 128)
+    assert model.read(rm.BLEND) == 128
+    model.write(rm.BLEND, rm.BLEND_ADD | 128)
+    before = len(model.dst_reads)
+    assert drawn(0x1234, 0xABCD) == 0xABCD and len(model.dst_reads) == before
+    model.write(rm.BLEND, 128)
+
+    # The mixing comes after shading, texture and fog, and before the dithering.
+    put_texture(mem, [[raster_color(255, 255, 255)] * 16 for _ in range(16)])
+    r.texture(TEX_AT, 16)
+    r.fog(True, black, [128] * 64)
+    r.blend(True, 128)
+    dict.__setitem__(mem, 0, white)
+    r.triangle((0, 0, 9), (1, 0, 9), (0, 2, 9), colors=[(200, 200, 200)] * 3, uvs=[(0, 0), (4, 0), (0, 4)])
+    shaded = 200                              # white texture times 200
+    fogged = shaded + math.floor((0 - shaded) * Fraction(129, 256))
+    assert rm.expand565(mem[0]) == rm.expand565(rm.to565(*[255 + math.floor((fogged - 255) * Fraction(129, 256))] * 3, 0, 0, False))
+    r.fog(False)
+    r.dither()
+    r.blend(True, 255)
+    for x, y in ((0, 0), (1, 0), (0, 1), (1, 1), (2, 3), (3, 2)):
+        r.blend(False)
+        r.triangle((x, y, 0), (x + 1, y, 0), (x, y + 2, 0), colors=[(100, 100, 100)] * 3)
+        alone = mem[x + 64 * y]
+        r.blend(True, 255)
+        r.triangle((x, y, 0), (x + 1, y, 0), (x, y + 2, 0), colors=[(100, 100, 100)] * 3)
+        assert mem[x + 64 * y] == alone      # 8 bits a part are mixed, then the dithering number added: not twice, not before
+    r.dither(False)
+
+    # What fails the depth test is neither read nor written; what is drawn is read once, in order.
+    r.depth()
+    r.clear_depth()
+    r.blend(False)
+    r.triangle((0, 0, 100), (8, 0, 100), (0, 8, 100), color=raster_color(80, 80, 80))
+    model.dst_reads.clear()
+    r.blend(True, 128)
+    r.triangle((0, 0, 200), (8, 0, 200), (0, 8, 200), color=white)        # behind
+    assert model.dst_reads == [] and mem[0] == raster_color(80, 80, 80)
+    r.triangle((0, 0, 50), (4, 0, 50), (0, 4, 50), color=white)           # in front: 3 + 2 + 1 pixels
+    assert model.dst_reads == [0, 1, 2, 64, 65, 128]
+    # One see-through thing on another: each over what the one before left.
+    r.depth(write=False)
+    once = mem[0]
+    r.triangle((0, 0, 40), (4, 0, 40), (0, 4, 40), color=black)           # (nearer: at the same depth nothing is drawn)
+    assert rm.expand565(mem[0]) == rm.expand565(rm.to565(*[part - math.floor(part * Fraction(129, 256) + Fraction(255, 256))
+                                                         for part in rm.expand565(once)], 0, 0, False))
+
+    for wrong in (-1, 256):
+        with pytest.raises(ValueError):
+            r.blend(alpha=wrong)
+    # The alpha stays when not given; mip levels are drawn without blending.
+    r.blend(True, 77)
+    r.blend(False)
+    r.blend()
+    assert model.read(rm.BLEND) == rm.BLEND_ON | 77
+    textures = raster.Textures(r, 0x8000)
+    drawn_texture = textures.room(4)
+    for n in range(21):
+        dict.__setitem__(mem, drawn_texture.base + n, white)
+    r.target(drawn_texture)
+    r.blend(False)
+    r.depth(test=False, write=False)
+    r.triangle((0, 0, 0), (8, 0, 0), (0, 8, 0), color=raster_color(8, 8, 8))
+    r.blend(True, 100, add=True)
+    r.make_levels(drawn_texture)
+    assert model.read(rm.BLEND) == rm.BLEND_ON | rm.BLEND_ADD | 100
+    assert set(mem[drawn_texture.base + n] for n in range(21)) == {raster_color(8, 8, 8)}
+
+    # "Depth only" pixels are not read either.
+    r.target(0, 64, 48)
+    r.depth(test=False, write=False, only=True)
+    before = len(model.dst_reads)
+    r.triangle((0, 0, 0), (8, 0, 0), (0, 8, 0), color=white)
+    assert len(model.dst_reads) == before
+    r.depth(only=False)
+    assert raster.has_blend(link) and model.read(rm.BLEND) == rm.BLEND_ON | rm.BLEND_ADD | 100
+
+
+def test_a_translucent_solid_back_faces_first():
+    """The demo's ball of glass: a closed solid drawn blended, the faces of
+    its far side first (draw_solid's `back`) and then those of the near
+    side, depth write off. Each of an icosahedron's 20 faces is on one side
+    or the other, and each side covers the ball's outline exactly once: every pixel
+    of it is read for blending twice, and is neither the ground's colour nor
+    the glass's own. As vertices and as indices (where the FPGA culls by
+    winding) it is the same picture."""
+    import collections
+    W, H = 96, 72
+    pictures = []
+    for way in ("vertices", "indexed"):
+        mem = CountingMemory()
+        model = rm.RasterModel(mem, W * H)
+        r = raster.Raster(ModelLink(model), 0, W, H)
+        r.send_as(way)
+        r.clear_depth()
+        ground = raster_color(200, 40, 40)
+        r.triangle((0, 0, 65000), (2 * W, 0, 65000), (0, 2 * H, 65000), color=ground)      # the whole surface, far away
+        assert len(mem) == W * H
+        r.depth(write=False)
+        r.blend(True, 115)
+        sides = [raster.draw_solid(r, raster.icosahedron(), (150, 225, 255), 1.0, (0.3, 0.2, 4.5), (0.4, 0.2, 0.0),
+                                   True, True, back=back) for back in (True, False)]
+        assert sum(sides) == 20 and min(sides) >= 5          # every face is on one side or the other
+        read = collections.Counter(model.dst_reads)
+        assert len(read) > 300 and set(read.values()) == {2}
+        assert all(mem[addr] != ground for addr in read) and all(mem[addr] == ground for addr in mem if addr not in read)
+        assert all(part > 40 for addr in read for part in rm.expand565(mem[addr])[1:])     # some glass in every pixel
+        assert all(rm.expand565(mem[addr])[0] > 80 for addr in read)                       # and the ground shows through
+        pictures.append(dict(mem))
+    assert pictures[0] == pictures[1]

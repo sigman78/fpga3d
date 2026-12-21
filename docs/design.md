@@ -395,16 +395,39 @@ what the PC makes them, and the demo takes them from 1/distance (so that they ch
 across the screen): most of the table then covers what is near, and the demo's fog, from 7.5
 units away to 20, has five entries to itself. That is enough for a smooth ramp, and no more.
 
+**Alpha blending.** A translucent pixel does not replace what the framebuffer has at its place
+but is mixed with it (`rtl/rast/rast_blend.sv`, `RAST_BLEND`): alpha of the pixel and the rest of
+what is there, or, additive, alpha of the pixel added to what is there. Alpha is one value, 0 to
+255, for all the pixels of a triangle; per vertex and in textures it is not built. The order is
+the program's: opaque things first, then the translucent ones from far to near with the depth
+write off.
+
+Until blending a pixel was one memory write. A blended pixel is a read and a write, and the SDRAM
+does reads next to each other, or writes next to each other, at one a clock, and loses clocks
+whenever it changes from the one to the other. So the unit works in runs: it asks for the read of
+every pixel that arrives, up to 56 of them, while each waits in a FIFO for its answer; mixes them
+as the answers come (six stages: widen the 16-bit word, multiply by alpha, add, dither, cut to 16
+bits); collects the results in a second FIFO; and when no more pixels are at the door writes them
+all. Then it reads again. The memory's answers carry no name and there are now two who read, this
+unit and the texture cache, so `rasteriser.sv` never lets both have reads on the way. Two
+triangles' pixels at one place are never read in one run: a triangle does not start before the
+one before it is written. Without blending a pixel goes through the same six stages and nothing
+is read. Between the engine's FIFO and the unit there is a pipeline register in both directions:
+the FIFO's word comes late in the clock and would otherwise go on to the memory as a read's
+address in the same clock. Dithering and the cut to 16 bits moved here from the engine, since they come after the
+mixing.
+
 **Inside** (`rtl/rast/rast_engine.sv`). Per row, four clocks of preparation, in which the edges
 step on. Then one pixel per clock goes into a pipeline of 40 stages: divide for u and v and
 choose the mip level (20 clocks), split them into texel numbers and fractions, work out where the
 four texels are in the memory, ask the cache (three clocks), mix the four texels (bilinear
 filtering), with trilinear filtering mix that with the other level's, multiply by the pixel's
-colour, move it towards the fog's (two clocks), add the dithering pattern, cut to 16 bits;
+colour, move it towards the fog's (two clocks);
 meanwhile ask the depth buffer (three clocks), compare, and if the pixel passes the depth test
 (nearer, unless `RAST_DEPTH` says otherwise), write the new
-depth and put the pixel's memory address and colour into a small FIFO, from which the memory writes
-go out as fast as the SDRAM takes them. The stages cannot wait, so the engine counts the pixels
+depth and put the pixel's memory address, colour and dithering number into a small FIFO, from which
+they go on to `rast_blend.sv` (see "Alpha blending"), which blends if that is wanted, dithers,
+cuts to 16 bits and writes as fast as the SDRAM takes the pixels. The stages cannot wait, so the engine counts the pixels
 between the start of the pipeline and the exit of the FIFO, and stops walking while that count
 equals the FIFO's size (64: more than the pipeline is long, or the walk would stop with the FIFO
 empty). A pixel that fails the depth test costs one clock and no memory access. A pixel without a

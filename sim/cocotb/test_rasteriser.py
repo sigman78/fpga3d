@@ -66,15 +66,19 @@ def setup(width, height, base):
 
 
 class Bench:
+    memory = None      # the task that plays the memory: one at a time, the newest bench's
+
     def __init__(self, dut, stall=0.0, seed=0):
         """`stall`: how often the memory is not ready for a request."""
         self.dut = dut
         self.stall = stall
         self.rng = random.Random(seed)
         self.log = []          # memory writes in the order taken: (address, data)
-        self.reads = []        # addresses of the memory reads in the order taken
+        self.reads = []        # addresses of the texture cache's memory reads in the order taken
+        self.dst_reads = []    # those of the reads for blending
+        self.asked = []        # who asked for each request on its way to the memory: "fetch", "blend" or "write"
         self.mem = {}          # what the memory holds (words never written read as 0)
-        self.answers = []      # reads on their way: (clock from which the answer may come, data)
+        self.answers = []      # reads on their way: (clock from which the answer may come, data, who asked)
         self.clock = 0
         self.busy_clocks = 0
         self.errors = []
@@ -90,7 +94,12 @@ class Bench:
         dut.req_ready.value = 0
         dut.rsp_valid.value = 0
         dut.rsp_rdata.value = 0
-        cocotb.start_soon(self._memory())
+        # A test that makes a second bench must not leave the first one's
+        # memory running beside it: the two would not agree on which
+        # requests were taken.
+        if Bench.memory is not None and not Bench.memory.done():
+            Bench.memory.cancel()
+        Bench.memory = cocotb.start_soon(self._memory())
         await self.reset()
 
     async def reset(self):
@@ -110,6 +119,8 @@ class Bench:
             assert clocks < 100_000, "busy does not end after a reset"
         self.log = []
         self.reads = []
+        self.dst_reads = []
+        self.asked = []
         self.busy_clocks = 0
 
     async def _memory(self):
@@ -136,23 +147,41 @@ class Bench:
             cache = dut.u_cache
             if int(cache.lk_valid.value) and int(cache.busy.value) and not int(cache.lk_miss.value):
                 self.errors.append(f"clock {self.clock}: a lookup while the cache is busy")
+            # Two read from the memory, the cache and the blending, and the
+            # answers carry no name: never both with reads on the way. Who a
+            # request is from is noted where it goes into the pipeline
+            # register, in the order in which they come out here.
+            if int(dut.u_pipe.in_valid.value) and int(dut.u_pipe.in_ready.value):
+                self.asked.append("fetch" if int(dut.to_fetch.value) else "write" if int(dut.out_write.value) else "blend")
 
             ready = self.rng.random() >= self.stall
             dut.req_ready.value = int(ready)
             waiting = None
             if valid and ready and write:
+                if self.asked.pop(0) != "write":
+                    self.errors.append(f"clock {self.clock}: a write where a read went in")
                 self.log.append(request)
                 self.mem[request[0]] = request[1]
             elif valid and ready:
-                self.reads.append(request[0])
+                who = self.asked.pop(0)
+                if who == "write":
+                    self.errors.append(f"clock {self.clock}: a read where a write went in")
+                (self.dst_reads if who == "blend" else self.reads).append(request[0])
                 after = max(self.clock + self.rng.randint(2, 6), self.answers[-1][0] + 1 if self.answers else 0)
-                self.answers.append((after, self.mem.get(request[0], 0)))
+                self.answers.append((after, self.mem.get(request[0], 0), who))
             elif valid:
                 waiting = request
 
             if self.answers and self.answers[0][0] <= self.clock:
+                _after, word, who = self.answers.pop(0)
                 dut.rsp_valid.value = 1
-                dut.rsp_rdata.value = self.answers.pop(0)[1]
+                dut.rsp_rdata.value = word
+                # The answer goes to whoever `blend_reading` says, so that
+                # has to be who asked; and the pixel it is for is waiting.
+                if int(dut.blend_reading.value) != (who == "blend"):
+                    self.errors.append(f"clock {self.clock}: an answer to the {who}'s read goes to the other")
+                if who == "blend" and not int(dut.u_blend.u_waiting.out_valid.value):
+                    self.errors.append(f"clock {self.clock}: an answer for the blending, and its pixel is not waiting yet")
             else:
                 dut.rsp_valid.value = 0
                 dut.rsp_rdata.value = self.rng.getrandbits(16)
@@ -199,16 +228,19 @@ def first_difference(got, expected):
     return None
 
 
-async def compare(bench, draw, base=0, width=40, height=30, seed=0, textures=None):
+async def compare(bench, draw, base=0, width=40, height=30, seed=0, textures=None, words=None):
     """Run the same drawing on the model and, after a reset, on the hardware.
     The depth buffer survives a reset, in the hardware: `draw` starts by
     clearing it. The texture cache does not: it starts empty.
     `textures`: what is in the memory beforehand, {address: pictures that
-    follow each other there, each a list of rows of words}.
+    follow each other there, each a list of rows of words}; `words`: more of
+    it, {address: word}.
     Returns the number of memory writes."""
     mem, model, link, r = setup(width, height, base)
     for at, pictures in (textures or {}).items():
         put_levels(mem, pictures, at)
+    for at, word in (words or {}).items():
+        dict.__setitem__(mem, at & 0xFFFFFF, word)
     before = dict(mem)
     draw(r, random.Random(seed))
     assert not getattr(link, "uploaded", False), "the test's memory is not the hardware's: put textures there beforehand"
@@ -221,6 +253,8 @@ async def compare(bench, draw, base=0, width=40, height=30, seed=0, textures=Non
     assert not bench.errors, bench.errors[:3]
     assert (difference := first_difference(bench.log, mem.log)) is None, difference
     assert (difference := first_difference(bench.reads, model.reads())) is None, "reads: " + difference
+    assert (difference := first_difference(bench.dst_reads, model.dst_reads)) is None, "reads for blending: " + difference
+    bench.blended = len(model.dst_reads)
     assert await bench.read(rm.TEX_FETCHES) == model.since_flush
     # The counters. Four are the model's. The busy clocks are those that
     # the bench saw `busy` in, less the one clock by which `busy` is ahead
@@ -290,19 +324,21 @@ async def registers(dut):
     bench = Bench(dut)
     await bench.start()
     model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS)
-    for addr in [*range(0, 0x34, 4), rm.FOG_COLOR, rm.DEPTH]:
+    for addr in [*range(0, 0x34, 4), rm.FOG_COLOR, rm.DEPTH, rm.BLEND]:
         assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after reset"
     assert await bench.read(rm.DEPTH) == 0x1FFFF      # less; a clear writes the farthest depth
+    assert await bench.read(rm.BLEND) == 0xFF         # blending off; alpha 255
 
     rng = random.Random(5)
     values = ([0, 0xFFFFFFFF, 0x04000400, 0x04010401, 0x03FF03FF, 2, 1, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048]
               + [rng.getrandbits(32) for _ in range(6)])
     for value in values:
-        for addr in (rm.DST_BASE, rm.DST_SIZE, rm.MODE, rm.COLOR, rm.TEX_BASE, rm.TEX_SIZE, rm.FOG_COLOR, rm.FOG_TABLE, rm.DEPTH):
-            word = value ^ 0x5A5A if addr == rm.FOG_COLOR else value      # not the same as COLOR's
+        for addr in (rm.DST_BASE, rm.DST_SIZE, rm.MODE, rm.COLOR, rm.TEX_BASE, rm.TEX_SIZE, rm.FOG_COLOR, rm.FOG_TABLE, rm.DEPTH,
+                     rm.BLEND):
+            word = value ^ 0x5A5A if addr == rm.FOG_COLOR else value ^ 0x33 if addr == rm.BLEND else value   # each its own
             await bench.write(addr, word)
             model.write(addr, word)
-        for addr in [*range(0, 0x34, 4), rm.FOG_COLOR, rm.FOG_TABLE, rm.FOG_TABLE + 4, rm.DEPTH]:
+        for addr in [*range(0, 0x34, 4), rm.FOG_COLOR, rm.FOG_TABLE, rm.FOG_TABLE + 4, rm.DEPTH, rm.BLEND, rm.BLEND + 4]:
             assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after writing {value:#x}"
 
     # The parameter list: the place of the next word counts up, leaves out
@@ -443,6 +479,8 @@ async def any_parameters(dut, stall):
                 r._set(raster.RAST_FOG_COLOR, word())
             if rng.random() < 0.1:     # any word: an entry and its amount
                 r.link.write(raster.RAST_FOG_TABLE, rng.getrandbits(32))
+            if rng.random() < 0.2:     # blending: off, over, additive, any alpha; any word
+                r._set(raster.RAST_BLEND, rng.choice([0xFF, 0x1FF, 0x180, 0x100, 0x300 | rng.getrandbits(8), rng.getrandbits(32)]))
             shade, texture, persp, mip = (rng.random() < 0.5 for _ in range(4))
             r._set_mode((raster.MODE_SHADE, raster.MODE_TEXTURE, raster.MODE_FILTER, raster.MODE_PERSP, raster.MODE_MIP,
                          raster.MODE_MORTON, raster.MODE_FOG, raster.MODE_TRILINEAR),
@@ -1600,6 +1638,60 @@ async def lists_of_positions(dut):
 
 
 @cocotb.test()
+@cocotb.parametrize(stall=[0.0, 0.3, 0.8])
+async def blended(dut, stall):
+    """Triangles blended with what is in the memory: a picture that is there
+    beforehand, and the triangles drawn before. Over it and added to it,
+    all of the pixel, none of it and shares in between; plain, shaded,
+    textured (so that the cache's reads and the blending's meet), in fog,
+    dithered, behind and in front of each other; with triangles that are
+    not blended in between. Every read for the blending is the model's, in
+    the pixels' order: a pixel that fails the depth test reads nothing."""
+    def draw(r, rng):
+        r.clear_depth()
+        r.fog(False, rng.getrandbits(16), [4 * n for n in range(64)])
+        r.texture(TEX_A, 16, filter=True, levels=True)
+        textures = textures_for(r)
+        for n in range(45):
+            if n % 5 == 0:
+                r.blend(rng.random() < 0.85, rng.choice([255, 0, 128, 127, 1, 254, rng.randrange(256)]),
+                        add=rng.random() < 0.35)
+            if rng.random() < 0.2:
+                r.depth(test=rng.random() < 0.6, write=rng.random() < 0.5)
+            if rng.random() < 0.2:
+                r.dither(rng.random() < 0.5)
+            if rng.random() < 0.15:
+                r.fog(rng.random() < 0.5)
+            if rng.random() < 0.15:
+                at = rng.choice(textures)
+                r.texture(at, rng.choice(TEXTURE_SIZES[at]), filter=rng.random() < 0.5, levels=rng.random() < 0.7)
+            if rng.random() < 0.05:
+                r.textures_changed()
+            tri = random_triangle(rng, r.width, r.height)
+            kind = rng.random()
+            if kind < 0.3:
+                r.triangle(*tri, color=rng.getrandbits(16))
+            elif kind < 0.55:
+                r.triangle(*tri, colors=random_colours(rng))
+            else:
+                spread = rng.choice([8, 60, 400])
+                r.triangle(*tri, uvs=[(rng.uniform(-spread, spread), rng.uniform(-spread, spread)) for _ in range(3)],
+                           colors=random_colours(rng), ws=[rng.uniform(1, 6) for _ in range(3)])
+
+    bench = Bench(dut, stall=stall, seed=12)
+    await bench.start()
+    blended_pixels = 0
+    for seed, (base, width, height) in enumerate(SURFACES):
+        rng = random.Random(100 + seed)
+        there = {base + n: rng.choice([0, 0xFFFF, rng.getrandbits(16)]) for n in range(width * height)}
+        writes = await compare(bench, draw, base, width, height, seed=50 + seed,
+                               textures=some_textures(random.Random(seed)), words=there)
+        assert writes > 2000
+        blended_pixels += bench.blended
+    assert blended_pixels > 4000
+
+
+@cocotb.test()
 async def depth_compare_functions(dut):
     """Each depth compare function against a depth buffer that holds 1000
     everywhere: a triangle nearer than that, one at that depth and one
@@ -1884,6 +1976,7 @@ def run(tex_bits, cache_sets, only=None, way="gradients"):
             rtl / "rast" / "rast_attr.sv",
             rtl / "rast" / "rast_persp.sv",
             rtl / "rast" / "rast_fog.sv",
+            rtl / "rast" / "rast_blend.sv",
             rtl / "rast" / "rast_recip.sv",
             rtl / "rast" / "rast_cache.sv",
             rtl / "rast" / "rast_queue.sv",
@@ -1934,7 +2027,7 @@ def test_rasteriser_indexed():
 
 
 def test_rasteriser_smallest_cache():
-    run(5, 2, only="textured_triangles|texture_sizes|texture_levels|any_parameters|what_is_cached|flushing|drawn_textures|fog|two_levels|not_square")
+    run(5, 2, only="textured_triangles|texture_sizes|texture_levels|any_parameters|what_is_cached|flushing|drawn_textures|fog|two_levels|not_square|blended")
 
 
 def test_rasteriser_as_on_the_board():

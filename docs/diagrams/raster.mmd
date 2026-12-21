@@ -27,11 +27,12 @@ flowchart TB
     mix --> both["stage 33<br/>trilinear: a pixel's first<br/>visit leaves its colour and ends;<br/>the second is mixed with it,<br/>by the sixteenths"]
     both --> lit["stage 34<br/>times the pixel's colour"]
     lit --> fogged["stages 35, 36<br/>towards the fog's colour,<br/>as far as rast_fog says<br/>for the depth (a table of 64)"]
-    fogged --> cut["stages 37, 38<br/>add the dither number;<br/>cut to 16 bits"]
-    cut --> cmp{{"stage 38<br/>nearer than the depth<br/>buffer's value?"}}
-    cmp -->|"yes: address and colour"| fifo["stage 39<br/>FIFO, 64 pixels"]
-    fifo ==> pipe["pipe_reg"] ==> mem(["memory:<br/>port 4 of mem_arbiter"])
-    cache ==>|"fetch: 64 reads, which<br/>go before the writes"| pipe
+    fogged --> cmp{{"stage 38<br/>depth test: does the pixel pass<br/>against the depth buffer's value?"}}
+    cmp -->|"yes: address, colour,<br/>dither number"| fifo["stage 39<br/>FIFO, 64 pixels"]
+    fifo --> blend["rast_blend<br/>with alpha blending: read what is there<br/>(the pixel waits in a FIFO), mix;<br/>dither, cut to 16 bits;<br/>a FIFO of finished pixels.<br/>Reads in runs, then writes in runs"]
+    blend ==>|"writes; reads for blending"| pipe["pipe_reg"] ==> mem(["memory:<br/>port 4 of mem_arbiter"])
+    cache ==>|"fetch: 64 reads, which<br/>go before the pixels"| pipe
+    mem ==>|"what is there"| blend
     mem ==>|"the block's words"| cache
 
     s0 -->|"address, depth, colour,<br/>dither number"| wait["stages 1 to 21<br/>the rest of the pixel<br/>waits alongside"]
@@ -44,8 +45,9 @@ flowchart TB
     regs -->|"start values<br/>and gradients"| attr
     regs -->|"the LOD base"| lod
     regs -->|"where the texture is, its size;<br/>'flush'"| cache
+    regs -->|"blend state: on, additive, alpha;<br/>dithering"| blend
 
     classDef sysd fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
     classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
-    class regs,rows,walk,attr,s0,wait,norm,recip,lod,mul,shift,s21,queue,where,cache,mix,both,lit,fogged,cut,cmp,fifo,depth,pipe sysd
+    class regs,rows,walk,attr,s0,wait,norm,recip,lod,mul,shift,s21,queue,where,cache,mix,both,lit,fogged,cmp,fifo,blend,depth,pipe sysd
     class bus,mem ext

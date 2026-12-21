@@ -628,6 +628,7 @@ def test_core():
             rtl / "rast" / "rast_attr.sv",
             rtl / "rast" / "rast_persp.sv",
             rtl / "rast" / "rast_fog.sv",
+            rtl / "rast" / "rast_blend.sv",
             rtl / "rast" / "rast_recip.sv",
             rtl / "rast" / "rast_cache.sv",
             rtl / "rast" / "rast_queue.sv",

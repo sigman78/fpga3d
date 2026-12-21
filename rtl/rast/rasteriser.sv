@@ -4,17 +4,18 @@
 // perspective, and from its mip levels where it is small on the screen. The
 // PC works the parameters out (sw/host/raster.py).
 //
-//   register bus --> rast_regs --> rast_engine --> pipe_reg --> memory
-//                                    |  ^   | ^       ^           |
-//                                    v  |   v |       | reads     | answers
-//                             rast_depth    rast_cache -----------+
-//                             (depth buffer)    ^
-//                                               +---- (keeps what it has read)
+//   register bus --> rast_regs --> rast_engine --> rast_blend --> pipe_reg --> memory
+//                                    |  ^   | ^         ^             ^         |
+//                                    v  |   v |         |             | reads   | answers
+//                             rast_depth    rast_cache -|-------------+---------+
+//                             (depth buffer)            +-------------------------+
 //
 // The depth buffer is block RAM. Textures are in the memory, and the engine
 // asks rast_cache for the words it needs: that keeps 2**CACHE_SETS blocks
 // of 64 words in block RAM and reads a block from the memory when a pixel
-// needs one that it does not have. Inside the engine, rast_edge follows a
+// needs one that it does not have. rast_blend takes the finished pixels to
+// the memory, and blends them with what is there if that is wanted, for
+// which it reads as well. Inside the engine, rast_edge follows a
 // triangle's edges, a rast_attr interpolates each attribute across it,
 // rast_persp (with rast_recip) divides for the texture coordinates and
 // chooses among the mip levels, and rast_queue is where pixels wait when the
@@ -70,6 +71,8 @@ module rasteriser #(
     logic                 depth_test, depth_write, shade, dither, texture, filter, persp, mip, morton, fog;
     logic                 trilin;
     logic [2:0]           depth_func;
+    logic                 blend, add;
+    logic [7:0]           alpha;
     logic                 depth_only;
     logic [15:0]          depth_clear;
     logic [15:0]          fog_color;
@@ -95,12 +98,22 @@ module rasteriser #(
     logic [15:0]          depth_rdata, depth_wdata;
     logic                 depth_wr;
 
-    logic                 eng_valid, eng_ready;
+    logic                 eng_valid, eng_ready;     // pixels from the engine,
     logic [AW-1:0]        eng_addr;
-    logic [15:0]          eng_color;
+    logic [23:0]          eng_color;
+    logic [2:0]           eng_dither;
+    logic                 px_valid, px_ready;       //   and a register later, for rast_blend
+    logic [AW-1:0]        px_addr;
+    logic [23:0]          px_color;
+    logic [2:0]           px_dither;
+
+    logic                 out_valid, out_ready, out_write;   // rast_blend's reads and writes
+    logic [AW-1:0]        out_addr;
+    logic [15:0]          out_wdata;
+    logic                 blend_reading, blend_busy;
 
     rast_regs #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .AW(AW), .TB(TB), .BLOCK(BLOCK), .PARAMS(PARAMS)) u_regs (
-        .working(working || clearing || cache_busy || req_valid),
+        .working(working || clearing || cache_busy || px_valid || blend_busy || req_valid),
         .*
     );
 
@@ -119,9 +132,52 @@ module rasteriser #(
         .persp(persp_e),
         .req_valid(eng_valid),
         .req_ready(eng_ready),
-        .req_addr (eng_addr),
-        .req_wdata(eng_color),
+        .req_addr  (eng_addr),
+        .req_color (eng_color),
+        .req_dither(eng_dither),
         .*
+    );
+
+    // Between the engine's FIFO and rast_blend, a register in both
+    // directions. The FIFO is a block RAM, whose word comes late in the
+    // clock, and for a blended pixel rast_blend sends that word's address
+    // on to the memory as a read in the same clock; and whether a pixel is
+    // taken goes back the other way, from the cache's state and the memory's
+    // `ready` to the FIFO's read address. Each was a path across the whole
+    // rasteriser. (A pixel in here is counted by neither side: `px_valid`
+    // is part of `working`.)
+    pipe_reg #(.WIDTH(AW + 24 + 3), .REGISTER_READY(1'b1)) u_pixels (
+        .clk      (clk),
+        .rst      (rst),
+        .in_data  ({eng_addr, eng_color, eng_dither}),
+        .in_valid (eng_valid),
+        .in_ready (eng_ready),
+        .out_data ({px_addr, px_color, px_dither}),
+        .out_valid(px_valid),
+        .out_ready(px_ready)
+    );
+
+    rast_blend #(.AW(AW)) u_blend (
+        .clk      (clk),
+        .rst      (rst),
+        .blend    (blend),
+        .add      (add),
+        .alpha    (alpha),
+        .dither   (dither),
+        .in_valid (px_valid),
+        .in_ready (px_ready),
+        .in_addr  (px_addr),
+        .in_color (px_color),
+        .in_dither(px_dither),
+        .req_valid(out_valid),
+        .req_ready(out_ready),
+        .req_write(out_write),
+        .req_addr (out_addr),
+        .req_wdata(out_wdata),
+        .rsp_valid(rsp_valid && blend_reading),
+        .rsp_rdata(rsp_rdata),
+        .reading  (blend_reading),
+        .busy     (blend_busy)
     );
 
     rast_depth #(.WORDS(DEPTH_WORDS)) u_depth (
@@ -154,24 +210,35 @@ module rasteriser #(
         .req_valid(fetch_valid),
         .req_ready(fetch_ready),
         .req_addr (fetch_addr),
-        .rsp_valid(rsp_valid),
+        .rsp_valid(rsp_valid && !blend_reading),
         .rsp_rdata(rsp_rdata)
     );
 
-    // The cache's reads and the engine's pixels share the way to the
-    // memory, and while the cache has reads to ask for, they go first: a
-    // block is 64 words next to each other, which the memory reads in one
-    // go if nothing comes in between. The pixels meanwhile collect in the
-    // engine's FIFO and then leave in one go as well.
+    // The cache's reads and the pixels share the way to the memory, and
+    // while the cache has reads to ask for, they go first: a block is 64
+    // words next to each other, which the memory reads in one go if nothing
+    // comes in between. The pixels meanwhile collect in the FIFOs and then
+    // leave in one go as well.
+    //
+    // The memory's answers carry no name, and there are two who read: the
+    // cache and, for blended pixels, rast_blend. So they never have reads on
+    // the way at the same time. The cache's reads wait while rast_blend's
+    // are out (`blend_reading`), and rast_blend's wait from the clock after
+    // the cache has noticed that it must fetch until it has all its answers
+    // (`cache_busy`). If both start in the same clock, rast_blend's read is
+    // out first and the cache waits.
     wire pipe_ready;
-    assign fetch_ready = pipe_ready;
-    assign eng_ready   = !fetch_valid && pipe_ready;
+    wire to_fetch = fetch_valid && !blend_reading;
+    wire to_out   = !fetch_valid && out_valid && (out_write || !cache_busy);
+
+    assign fetch_ready = pipe_ready && !blend_reading;
+    assign out_ready   = pipe_ready && !fetch_valid && (out_write || !cache_busy);
 
     pipe_reg #(.WIDTH(1 + AW + 16), .REGISTER_READY(1'b1)) u_pipe (
         .clk      (clk),
         .rst      (rst),
-        .in_data  (fetch_valid ? {1'b0, fetch_addr, 16'd0} : {1'b1, eng_addr, eng_color}),
-        .in_valid (fetch_valid || eng_valid),
+        .in_data  (to_fetch ? {1'b0, fetch_addr, 16'd0} : {out_write, out_addr, out_wdata}),
+        .in_valid (to_fetch || to_out),
         .in_ready (pipe_ready),
         .out_data ({req_write, req_addr, req_wdata}),
         .out_valid(req_valid),

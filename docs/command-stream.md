@@ -39,7 +39,7 @@ the PlayStation's or the N64's (a stream of self-describing command packets).
 
 | To do | What is sent | Bytes |
 | --- | --- | --- |
-| Set render state | `W` to `RAST_MODE` (depth test and write, shading, dithering, texture, filtering, perspective, mip, Morton, fog, trilinear, setup stages), `RAST_DEPTH` (depth compare function, depth clear value, depth only), `RAST_COLOR`, `RAST_DST_BASE`, `RAST_DST_SIZE`, `RAST_TEX_BASE`, `RAST_TEX_SIZE`, `RAST_FOG_COLOR`, `RAST_FOG_TABLE` | 7 each |
+| Set render state | `W` to `RAST_MODE` (depth test and write, shading, dithering, texture, filtering, perspective, mip, Morton, fog, trilinear, setup stages), `RAST_DEPTH` (depth compare function, depth clear value, depth only), `RAST_BLEND` (alpha blending on, additive, alpha), `RAST_COLOR`, `RAST_DST_BASE`, `RAST_DST_SIZE`, `RAST_TEX_BASE`, `RAST_TEX_SIZE`, `RAST_FOG_COLOR`, `RAST_FOG_TABLE` | 7 each |
 | Clear depth, flush the texture cache, zero the counters | `W` to `RAST_CTRL` | 7 |
 | Draw one triangle, not indexed | `w` to `RAST_PARAM`: the triangle's parameter words, in one of three formats chosen by `RAST_MODE` bits 11 and 12. The last word starts the drawing | see below |
 | Load vertices | `W` to `RAST_VTX_ADDR` (first index; not needed when continuing), then `w` to `RAST_VTX_DATA`: 3 to 11 words a vertex | 5 + 6..22 a vertex |
@@ -64,6 +64,10 @@ perspective 1/w (32 bits).
 **Depth state:** `RAST_MODE` bit 0 depth test on, bit 1 depth write on. `RAST_DEPTH` (+0x54): bits
 15:0 the depth clear value, bits 18:16 the depth compare function (a bit each for less, equal,
 greater: 1 is less, 3 less or equal, 7 always), bit 19 depth only (no colour write).
+
+**Blend state:** `RAST_BLEND` (+0x58): bits 7:0 alpha, one value for all the pixels of a triangle;
+bit 8 alpha blending on (alpha of the pixel over what is in the framebuffer); bit 9 additive (alpha
+of the pixel added to it).
 
 Measured on the board, a 15 x 15 grid of quads, triangles a second (bytes a triangle):
 

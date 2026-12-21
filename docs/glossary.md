@@ -43,6 +43,10 @@ sentences around the terms.
 | depth compare function | Which outcome of comparing a pixel's depth with the depth buffer's lets the pixel pass: never, less, equal, lequal, greater, notequal, gequal, always (`RAST_DEPTH` bits 18:16) | (new 2026-12-20; before only "nearer") |
 | depth clear value | What a depth clear writes into every word (`RAST_DEPTH` bits 15:0) | "far" |
 | depth-only pass | Drawing that writes depths and leaves the surface's colours (`RAST_DEPTH` bit 19): a colour write mask of one bit | (new) |
+| alpha blending | Mixing a pixel with what the framebuffer has at its place: alpha of the pixel, the rest of what is there (`RAST_BLEND` bit 8) | mixing with what is there |
+| additive blending | Alpha of the pixel added to what is there, saturating (`RAST_BLEND` bit 9) | adding |
+| alpha | The blend weight, 0 to 255; here one constant for a triangle's pixels (`RAST_BLEND` bits 7:0) | (unchanged) |
+| translucent, opaque | Drawn with blending, and without | see-through, solid |
 | submission format | How the PC sends a triangle: one of the four below | way |
 | surface | A rectangle of 16-bit pixels in the SDRAM that is drawn into: a render target | (unchanged) |
 

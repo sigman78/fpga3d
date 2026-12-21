@@ -356,15 +356,14 @@ Phase 6:
 
 Next (see "Changes from the original outline", 8):
 
-1. **Alpha blend: built, and parked on 2026-12-19** (`docs/hist/2026-12-19-alpha-blend-parked.md`;
-   local branch `alpha-blend`). A unit after the pixel FIFO that reads what is in the
-   framebuffer, mixes and writes, in runs, and shares the memory port's reads with the texture
-   cache. It matches the model in simulation and its control logic is proved; it never ran on
-   the board. With it, three of eight seeds meet 83.3 MHz (77.4 to 86.8), and the user's word
-   was to postpone it if it does not fit the timing, with trilinear filtering and non-square
-   textures ahead of it. The paths that fail are the old ones of item 7, not the new unit's:
-   **bring it back after the simplification round has dealt with those.** Alpha is one value
-   per triangle; not built: alpha per vertex, alpha in textures, an alpha test.
+1. **Alpha blend: built and parked on 2026-12-19, brought back on 2026-12-20**
+   (`docs/hist/2026-12-19-alpha-blend-parked.md`, `docs/hist/2026-12-20-alpha-blend-back.md`).
+   A unit after the pixel FIFO that reads what is in the framebuffer, mixes and writes, in
+   runs, and shares the memory port's reads with the texture cache. It was parked with three
+   of eight seeds meeting 83.3 MHz; the paths that failed were old ones, and the timing cuts
+   since then (the review's, and the display fetch's answer register) made room. Its state is
+   in `RAST_BLEND`, not in mode bits. Alpha is one value per triangle; not built: alpha per
+   vertex, alpha in textures, an alpha test.
 2. Asked about by the user on 2026-12-19, not yet asked for: **the model as a stand-in for the
    board**, for trying out demos and for debugging without it. The model already draws what
    the FPGA draws, and the library already runs on it in the tests; missing are a `--sim`
