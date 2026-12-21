@@ -51,21 +51,34 @@
 //
 // The product is 32 bits (signed) by 32 (not signed), in four multiplier
 // blocks of 18 by 18: each number's halves, the four products in registers,
-// then their sum. S_UV waits for it:
+// then their sum.
 //
-//   t          | 0       | 1        | 2         | 3        | 4   | 5        | 6
-//   memory     | <- low  | <- high  |           |          |     |          |
-//   mu         |         | low half | high half |          |     |          |
-//   p_..       |         |          |           | products |     |          |
-//   sum        |         |          |           |          | sum |          |
-//   the list   |         |          |           |          |     | <- low   | <- high
+// The vertex buffer is a block RAM, and its word is there in the clock after
+// its address, late in that clock. It is taken into a register here, `rd_q`,
+// before anything is done with it (straight from the RAM into the registers
+// below, it was the design's slowest path in two placements of eight). So a
+// word is in `rd_q` two clocks after its address. What it is for goes along
+// in two registers, `a1` and `a2`: when a word is in `rd_q`, `a2` says whose
+// it is. Addresses can so follow one another with nothing in between, and
+// the words for one step are asked for while the step before is still at
+// work.
 //
-// A word read from the vertex buffer (`memory` above) is there in the clock
-// after its address, and a word for the list is written in the clock in
-// which `wr` is high. `done` comes after the last one, never with it. 23
-// clocks with depth only, 6 more with colours, 13 more with u and v; in
-// perspective 46 more than that and one for each bit that 1/w is moved: 118
-// at most.
+// S_UV, six clocks for each of u and v of a vertex (its two addresses are
+// given in the last two clocks before: of S_Q for the first, of the value
+// before for the others):
+//
+//   t          | 4, 5 before | 0        | 1         | 2        | 3   | 4      | 5
+//   address    | low, high   |          |           |          |     | (the next value's)
+//   rd_q       |             | low      | high      |          |     |        |
+//   mu         |             |          | low half  | all      |     |        |
+//   p_..       |             |          |           |          | products     |
+//   sum        |             |          |           |          |     | sum    |
+//   the list   |             |          |           |          |     |        | <- low, and high a clock later
+//
+// A word for the list is written in the clock in which `wr` is high. `done`
+// comes after the last one, never with it. 23 clocks with depth only, 6
+// more with colours, 13 more with u and v; in perspective 38 more than that
+// and one for each bit that 1/w is moved: 110 at most.
 //
 // `indices`, the mode's four bits and `lod_base` are held from `go` to `done`.
 module rast_prim_assembly #(
@@ -96,11 +109,11 @@ module rast_prim_assembly #(
     localparam logic [3:0] V_Z = 4'd2, V_B = 4'd4, V_U = 4'd5, V_V = 4'd7, V_LAST = 4'd8, V_W = 4'd9;
 
     typedef enum logic [3:0] {
-        S_IDLE, S_KEYS, S_COMPARE, S_ORDER, S_COPY, S_W, S_SCALE, S_Q, S_UV, S_LOD, S_END
+        S_IDLE, S_KEYS, S_COMPARE, S_ORDER, S_COPY, S_DRAIN, S_W, S_SCALE, S_Q, S_UV, S_LOD, S_END
     } state_t;
 
     state_t     state;
-    logic [1:0] k;        // which vertex: in S_KEYS as they came, afterwards from the top
+    logic [1:0] k;        // which vertex, from the top (S_COPY, S_Q, S_UV)
     logic [3:0] t;        // the step within a state; in S_COPY the word of the vertex
     logic       second;   // S_UV: v, after u
     logic [4:0] n;        // S_SCALE: how many bits 1/w has been moved
@@ -114,56 +127,6 @@ module rast_prim_assembly #(
 
     logic [2:0][31:0]   q;                  // 1/w, then Q, top to bottom
     logic signed [31:0] mu;                 // u or v of the vertex at hand
-
-    // A word for the list is made ready in registers a clock before it is
-    // written: its place, and either the word or "it is what the vertex
-    // buffer gives then".
-    logic        put;
-    logic        from_memory;
-    logic [5:0]  put_at;
-    logic [15:0] put_word;
-
-    assign wr      = put;
-    assign wr_at   = put_at;
-    assign wr_data = from_memory ? rd_data : put_word;
-
-    // The vertex buffer's address: the vertex at hand, and its word.
-    wire [1:0] which = (state == S_KEYS) ? k : order[k];
-    logic [3:0] word;
-
-    always_comb begin
-        unique case (state)
-            S_KEYS:  word = {3'd0, t[0]};
-            S_COPY:  word = t;
-            S_W:     word = V_W + {3'd0, t[0]};
-            default: word = (second ? V_V : V_U) + {3'd0, t[0]};
-        endcase
-    end
-
-    assign rd_at = {indices[IW*which +: IW], word};
-
-    // The product: mu (signed) times the vertex's Q (not signed), and the
-    // half for rounding. The vertex's Q waits in a register of its own, so
-    // that the multiplier blocks take both numbers straight from registers:
-    // picked out of the three by `k` on its way in, it was the slowest path
-    // of the design in one placement of eight. It is there from the clock
-    // after `k` is: three clocks before the products are taken (the table at
-    // the top), and Q does not change in S_UV.
-    logic [31:0] mq;
-
-    always_ff @(posedge clk) mq <= q[k];
-    logic signed [35:0] p_ll, p_lh, p_hl, p_hh;   // mu's low or high half times Q's low or high half
-    /* verilator lint_off UNUSEDSIGNAL */
-    logic signed [63:0] sum;                      // (of which bits 59 to 28 are the result)
-    /* verilator lint_on UNUSEDSIGNAL */
-
-    always_ff @(posedge clk) begin
-        p_ll <= $signed({2'b00, mu[15:0]}) * $signed({2'b00, mq[15:0]});
-        p_lh <= $signed({2'b00, mu[15:0]}) * $signed({2'b00, mq[31:16]});
-        p_hl <= $signed({{2{mu[31]}}, mu[31:16]}) * $signed({2'b00, mq[15:0]});
-        p_hh <= $signed({{2{mu[31]}}, mu[31:16]}) * $signed({2'b00, mq[31:16]});
-        sum  <= 64'(p_ll) + (64'(p_lh) <<< 16) + (64'(p_hl) <<< 16) + (64'(p_hh) <<< 32) + (64'sd1 <<< 27);
-    end
 
     // Which word of a vertex S_COPY takes after word `t`, or that there is
     // none: 0, 1, 2; with shading 3, 4; with texture and no perspective 5
@@ -201,12 +164,109 @@ module rast_prim_assembly #(
         endcase
     end
 
+    // ---- the vertex buffer -----------------------------------------------------------
+    // What a word is asked for: a half of a vertex's key, of its 1/w, of the
+    // u or v at hand, or a word that goes into the list as it is.
+    typedef enum logic [2:0] { A_NONE, A_KEY, A_Q, A_MU, A_COPY } what_t;
+
+    typedef struct packed {
+        what_t      what;
+        logic [1:0] k;        // whose: in S_KEYS as they came, afterwards from the top
+        logic       high;     // the high half
+        logic [5:0] place;    // A_COPY: where in the list
+    } ask_t;
+
+    ask_t        ask;         // with the address,
+    ask_t        a1, a2;      //   a clock later, and with the word in `rd_q`
+    logic [3:0]  ask_word;    // the word of the vertex
+    logic [15:0] rd_q;
+
+    always_comb begin
+        ask      = '{what: A_NONE, k: 2'd0, high: t[0], place: place};
+        ask_word = {3'd0, t[0]};
+        unique case (state)
+            // Six addresses, one after another; two clocks more for the last word.
+            S_KEYS: if (t < 4'd6) begin
+                ask.what = A_KEY;
+                ask.k    = t[2:1];
+            end
+            S_COPY: begin
+                ask.what = A_COPY;
+                ask.k    = k;
+                ask_word = t;
+            end
+            S_W: begin
+                ask_word = V_W + {3'd0, t[0]};
+                if (t < 4'd6) begin
+                    ask.what = A_Q;
+                    ask.k    = t[2:1];
+                end
+            end
+            // While the bottom vertex's Q is written: the top vertex's u.
+            S_Q: begin
+                ask_word = V_U + {3'd0, t[0]};
+                if (k == 2'd2) ask.what = A_MU;
+            end
+            // In a value's last two clocks: the value after it, v after u
+            // and the next vertex's u after v.
+            S_UV: begin
+                ask_word = (second ? V_U : V_V) + {3'd0, t[0]};
+                ask.k    = second ? k + 2'd1 : k;
+                if ((t == 4'd4 || t == 4'd5) && !(second && k == 2'd2)) ask.what = A_MU;
+            end
+            default: ;
+        endcase
+    end
+
+    wire [1:0] which = (state == S_KEYS) ? ask.k : order[ask.k];
+
+    assign rd_at = {indices[IW*which +: IW], ask_word};
+
+    // A word for the list: one of the vertex buffer's as it is, or one made
+    // here, which is ready in registers a clock before it is written.
+    logic        put;
+    logic [5:0]  put_at;
+    logic [15:0] put_word;
+
+    wire copy = (a2.what == A_COPY);
+
+    assign wr      = put || copy;
+    assign wr_at   = copy ? a2.place : put_at;
+    assign wr_data = copy ? rd_q : put_word;
+
+    // ---- the product -----------------------------------------------------------------
+    // mu (signed) times the vertex's Q (not signed), and the half for
+    // rounding. The vertex's Q waits in a register of its own, so that the
+    // multiplier blocks take both numbers straight from registers: picked
+    // out of the three by `k` on its way in, it was the slowest path of the
+    // design in one placement of eight. It is there from the clock after
+    // `k` is, before mu is whole, and Q does not change in S_UV.
+    logic [31:0] mq;
+
+    always_ff @(posedge clk) mq <= q[k];
+
+    logic signed [35:0] p_ll, p_lh, p_hl, p_hh;   // mu's low or high half times Q's low or high half
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic signed [63:0] sum;                      // (of which bits 59 to 28 are the result)
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    always_ff @(posedge clk) begin
+        p_ll <= $signed({2'b00, mu[15:0]}) * $signed({2'b00, mq[15:0]});
+        p_lh <= $signed({2'b00, mu[15:0]}) * $signed({2'b00, mq[31:16]});
+        p_hl <= $signed({{2{mu[31]}}, mu[31:16]}) * $signed({2'b00, mq[15:0]});
+        p_hh <= $signed({{2{mu[31]}}, mu[31:16]}) * $signed({2'b00, mq[31:16]});
+        sum  <= 64'(p_ll) + (64'(p_lh) <<< 16) + (64'(p_hl) <<< 16) + (64'(p_hh) <<< 32) + (64'sd1 <<< 27);
+    end
+
     wire [1:0] rank0 = {1'b0, lt10} + {1'b0, lt20};
     wire [1:0] rank1 = {1'b0, !lt10} + {1'b0, lt21};
 
     always_ff @(posedge clk) begin
         done <= 1'b0;
         put  <= 1'b0;
+        rd_q <= rd_data;
+        a1   <= ask;
+        a2   <= a1;
         unique case (state)
             S_IDLE: begin
                 if (go) begin
@@ -216,16 +276,10 @@ module rast_prim_assembly #(
                 end
             end
 
-            // x's address, y's address and x, y; the next vertex.
+            // The addresses (above), and until the last word is in its key.
             S_KEYS: begin
                 t <= t + 4'd1;
-                if (t == 4'd1) key[k][15:0]  <= {!rd_data[15], rd_data[14:0]};
-                if (t == 4'd2) begin
-                    key[k][31:16] <= {!rd_data[15], rd_data[14:0]};
-                    t <= 4'd0;
-                    k <= k + 2'd1;
-                    if (k == 2'd2) state <= S_COMPARE;
-                end
+                if (t == 4'd7) state <= S_COMPARE;
             end
 
             S_COMPARE: begin
@@ -244,37 +298,30 @@ module rast_prim_assembly #(
                 state   <= S_COPY;
             end
 
-            // A word's address in every clock; it is in the list's register
-            // a clock later.
+            // A word's address in every clock; it is written two clocks
+            // later. 1/w can be asked for meanwhile; anything that writes or
+            // ends has to wait a clock (S_DRAIN).
             S_COPY: begin
-                put         <= 1'b1;
-                from_memory <= 1'b1;
-                put_at      <= place;
-                t           <= next_word;
+                t <= next_word;
                 if (last_word) begin
                     t <= 4'd0;
                     k <= k + 2'd1;
                     if (k == 2'd2) begin
                         k     <= 2'd0;
-                        state <= !texture ? S_END : persp ? S_W : S_LOD;
+                        state <= (texture && persp) ? S_W : S_DRAIN;
                     end
                 end
             end
 
-            // The low half's address, the high half's and the low half, the
-            // high half; the next vertex.
+            S_DRAIN: state <= texture ? S_LOD : S_END;
+
+            // As S_KEYS.
             S_W: begin
                 t <= t + 4'd1;
-                if (t == 4'd1) q[k][15:0] <= rd_data;
-                if (t == 4'd2) begin
-                    q[k][31:16] <= rd_data;
-                    t <= 4'd0;
-                    k <= k + 2'd1;
-                    if (k == 2'd2) begin
-                        k     <= 2'd0;
-                        n     <= 5'd0;
-                        state <= S_SCALE;
-                    end
+                if (t == 4'd7) begin
+                    t     <= 4'd0;
+                    n     <= 5'd0;
+                    state <= S_SCALE;
                 end
             end
 
@@ -288,11 +335,10 @@ module rast_prim_assembly #(
             end
 
             S_Q: begin
-                put         <= 1'b1;
-                from_memory <= 1'b0;
-                put_at      <= P_Q + k2 + {5'd0, t[0]};
-                put_word    <= t[0] ? q[k][31:16] : q[k][15:0];
-                t           <= t + 4'd1;
+                put      <= 1'b1;
+                put_at   <= P_Q + k2 + {5'd0, t[0]};
+                put_word <= t[0] ? q[k][31:16] : q[k][15:0];
+                t        <= t + 4'd1;
                 if (t[0]) begin
                     t <= 4'd0;
                     k <= k + 2'd1;
@@ -306,15 +352,12 @@ module rast_prim_assembly #(
 
             S_UV: begin
                 t <= t + 4'd1;
-                if (t == 4'd1) mu[15:0]  <= rd_data;
-                if (t == 4'd2) mu[31:16] <= rd_data;
-                if (t == 4'd5 || t == 4'd6) begin
-                    put         <= 1'b1;
-                    from_memory <= 1'b0;
-                    put_at      <= (second ? P_V : P_U) + k2 + {5'd0, t[0] == 1'b0};
-                    put_word    <= (t == 4'd5) ? sum[43:28] : sum[59:44];
+                if (t == 4'd4 || t == 4'd5) begin
+                    put      <= 1'b1;
+                    put_at   <= (second ? P_V : P_U) + k2 + {5'd0, t[0]};
+                    put_word <= t[0] ? sum[59:44] : sum[43:28];
                 end
-                if (t == 4'd6) begin
+                if (t == 4'd5) begin
                     t      <= 4'd0;
                     second <= !second;
                     if (second) begin
@@ -326,10 +369,9 @@ module rast_prim_assembly #(
 
             S_LOD: begin
                 if (mip) begin
-                    put         <= 1'b1;
-                    from_memory <= 1'b0;
-                    put_at      <= P_LOD;
-                    put_word    <= lod_base;
+                    put      <= 1'b1;
+                    put_at   <= P_LOD;
+                    put_word <= lod_base;
                 end
                 state <= S_END;
             end
@@ -341,10 +383,30 @@ module rast_prim_assembly #(
 
             default: state <= S_IDLE;
         endcase
+
+        // The word in `rd_q`, to whom it belongs.
+        unique case (a2.what)
+            A_KEY: begin
+                if (a2.high) key[a2.k][31:16] <= {!rd_q[15], rd_q[14:0]};
+                else         key[a2.k][15:0]  <= {!rd_q[15], rd_q[14:0]};
+            end
+            A_Q: begin
+                if (a2.high) q[a2.k][31:16] <= rd_q;
+                else         q[a2.k][15:0]  <= rd_q;
+            end
+            A_MU: begin
+                if (a2.high) mu[31:16] <= rd_q;
+                else         mu[15:0]  <= rd_q;
+            end
+            default: ;
+        endcase
+
         if (rst) begin
-            state <= S_IDLE;
-            done  <= 1'b0;
-            put   <= 1'b0;
+            state   <= S_IDLE;
+            done    <= 1'b0;
+            put     <= 1'b0;
+            a1.what <= A_NONE;
+            a2.what <= A_NONE;
         end
     end
 
