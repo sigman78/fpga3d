@@ -1,4 +1,4 @@
-# MIP levels: the right copy of the texture for every pixel, from a count the divider already had
+# Mip levels: the right level of the texture for every pixel, from a count the divider already had
 
 *2026-12-19 · Phase 6, part 4 · follows [perspective](2026-12-19-perspective.md)*
 
@@ -6,7 +6,7 @@ The floor under the crate slides towards the viewer now, and its far end is calm
 `--no-mip` the same far end crawls: every pixel there covers several texels, shows the one its
 centre happens to hit, and hits another one in the next frame.
 
-| Smaller copies, floor one level sharper (the demo) | Smaller copies, by the rule | None |
+| Mip levels, floor one level sharper (the demo) | Mip levels, by the rule | None |
 | --- | --- | --- |
 | ![with](2026-12-19-mip-levels-with.png) | ![rule](2026-12-19-mip-levels-rule.png) | ![without](2026-12-19-mip-levels-without.png) |
 
@@ -16,19 +16,19 @@ A still picture shows only half of it; the other half is what happens between fr
 on the model, floor alone, sliding 0.02 units a frame: how much a pixel's green changes from
 one frame to the next, on average, of 255.
 
-| Rows of the screen | No copies | By the rule | Half a level sharper | One level sharper |
+| Rows of the screen | No mip levels | By the rule | Half a level sharper | One level sharper |
 | --- | --- | --- | --- | --- |
 | 150 to 164 (far) | 6.0 | 1.4 | 1.7 | 1.9 |
 | 165 to 189 | 5.4 | 2.6 | 3.1 | 3.9 |
 | 200 to 239 (near) | 5.8 | 5.0 | 5.8 | 5.8 |
 
 Near the eye the tiles are larger than pixels and a moving joint changes pixels honestly; far
-away most of the change without copies is noise.
+away most of the change without mip levels is noise.
 
 ## The decision
 
-The user's, after the perspective step: "go ahead with MIP levels, and later we will deal with
-the serial speed". The order had been set one step earlier (perspective, MIP levels, serial
+The user's, after the perspective step: "go ahead with mip levels, and later we will deal with
+the serial speed". The order had been set one step earlier (perspective, mip levels, serial
 line, texture cache), with the reason that the first two change what is drawn and the cache
 must not.
 
@@ -74,7 +74,7 @@ The plan, written a step ago, said the hardware part of that would be "log2 of t
 from the count of Q's leading zeros that the division makes anyway. Working it out gave
 **twice** that. With u = S / Q, how u changes from a pixel to the next is
 
-    (step of S - u * step of Q) / Q
+    (gradient of S - u * gradient of Q) / Q
 
 and on a surface seen at an angle u itself goes with 1/Q, so the whole goes with 1/Q^2. In
 words: twice as far away, a surface is half as large on the screen, and it is also seen at a
@@ -87,7 +87,7 @@ view to 1.4 at the edge of a 90 degree view).
 
 So:
 
-    level = (a number for the triangle, from the PC)  -  2 * log2(Q)
+    level = (the triangle's LOD base, from the PC)  -  2 * log2(Q)
 
 in sixteenths of a level:
 
@@ -95,20 +95,20 @@ in sixteenths of a level:
 
 Q is m * 2^(31 - n) with m between 1 and 2, and log2(m) is taken as m - 1: right at both ends,
 0.086 too small in the middle. That makes a level begin up to a sixth of a level early, which
-I left: the library takes half of it off the triangle's number, so that the error is the same
+I left: the library takes half of it off the triangle's LOD base, so that the error is the same
 size both ways.
 
-In `rast_persp` this is three registers' worth of small sums in the clocks where the
-reciprocal is being divided out, a wait, and at the end u and v shifted right by the level:
-they then count in that level's texels, and everything after (the half texel for filtering,
-the wrap at the picture's size, the four texels, the mix) works as before, with the level's
-size in place of the texture's.
+In `rast_persp` this is three registers' worth of small sums in the clocks where the reciprocal
+is being divided out, a wait, and at the end u and v shifted right by the level: they then count
+in that level's texels, and everything after (the half texel for filtering, the wrap at the
+picture's size, the four texels, the bilinear filter) works as before, with the level's size in
+place of the texture's.
 
-**The triangle's number** (`mip_base` in `raster.py`) is the exact level at the triangle's
-middle, from the same planes that give the steps. What that leaves, measured for each pixel of
+**The triangle's LOD base** (`mip_base` in `raster.py`) is the exact level at the triangle's
+middle, from the same planes that give the gradients. What that leaves, measured for each pixel of
 three test floors that fill a 90 degree view from near the eye to far off: the hardware's
 level is 0.48 below to 0.27 above the exact one. Off-centre the texture runs at a slant on the
-screen, which the one number per triangle does not follow.
+screen, which the one LOD base per triangle does not follow.
 
 ## One level for two directions
 
@@ -118,7 +118,7 @@ for both directions costs. Far away a pixel covers many texels front to back and
 side, the level goes by the many, and the side to side detail is averaged away with it. A
 level sharper gives most of it back and the far rows still change by 1.9 and not 6.0. The
 library takes a bias (`Raster.mip(bias=...)`), the demo's floor uses -1 (`--floor-bias 0` for
-the rule), and the hardware knows nothing of it: the bias is in the triangle's number.
+the rule), and the hardware knows nothing of it: the bias is in the triangle's LOD base.
 
 ## What the checks found
 
@@ -130,18 +130,18 @@ the rule), and the hardware knows nothing of it: the bias is in the triangle's n
 - **The hardware matched the model on the first run** with levels as well: 18 tests on a store
   for 128 x 128 and four of them again on one for 32 x 32.
 - **A unit test that was stricter than the rasteriser.** The level's two numbers for the
-  triangle (`base`, and the last level there is) never change while a triangle is drawn. The
-  test of `rast_persp` changes them with every pixel all the same, and failed: the module read
-  them three and four clocks after the pixel went in, so each pixel got its successor's. It
-  now carries both along with the pixel (64 flip-flops) so that what comes out belongs to
-  what went in, whatever the surroundings do.
+  triangle (the LOD base, `base`, and the last level there is) never change while a triangle is
+  drawn. The test of `rast_persp` changes them with every pixel all the same, and failed: the
+  module read them three and four clocks after the pixel went in, so each pixel got its
+  successor's. It now carries both along with the pixel (64 flip-flops) so that what comes out
+  belongs to what went in, whatever the surroundings do.
 - **Tests' own mistakes**, three: a quad that asked for 8000 texels in perspective, which the
   library rightly refuses above 2048; a count of checked pixels set higher than the floor had;
   and twice a wrong idea of which levels a random run would get to see.
-- **Random pictures as smaller copies.** In the tests that say exactly what must come out, the
+- **Random pictures as mip levels.** In the tests that say exactly what must come out, the
   levels are not reductions of the texture but unrelated random pictures: a texel from the
   wrong level or the wrong place cannot pass for the right one. "A texture drawn at half its
-  size is, pixel for pixel, its first copy" is the exact test, the twin of "a texture drawn at
+  size is, pixel for pixel, its level 1" is the exact test, the twin of "a texture drawn at
   its own size is itself". Where the test is about which level, every texel of level k is the
   number k + 1.
 - **`make check`**: lint of 41 modules, 59 tests, 39 proofs, all passing. None of the proofs
@@ -162,7 +162,7 @@ the rule), and the hardware knows nothing of it: the bias is in the triangle's n
     compared two floating-point numbers that should be equal (how S changes, and how it would
     change by Q alone) and what was left of them, 2^-55 of a texel, went on as the texel count.
     The word came out as -884, which is still level 0 everywhere, so no picture was ever
-    wrong, but by luck. The steps are worked out in fractions now, and the difference is 0.
+    wrong, but by luck. The gradients are worked out in fractions now, and the difference is 0.
   - *The word's two ends.* The function stops at -32768 and 32767; without that it passed too.
     The triangle's own numbers cannot get there (a few hundred either way at most), but the
     bias is the caller's and can. Tested with a bias of 5000 levels both ways.
@@ -207,19 +207,19 @@ Resources: 12,282 flip-flops (11,436 before), 13,136 logic cells (12,575), 166 b
 ## On the board
 
 `raster.py check` passes with levels in the mix: random textures with random words where their
-smaller copies would be, loaded with and without them, with a bias now and then, triangles
+mip levels would be, loaded with and without them, with a bias now and then, triangles
 with up to 1500 texels across. 24 rounds over three seeds.
 
 **How long a load takes** was a number the library only guessed: four clocks a word, in its
 estimate of how busy the FPGA is. Measured, 20 loads of 256 x 256 in a row take 18.0 ms, and
-23.0 ms with the smaller copies: 1.1 clocks a word. I measured it because the demo had become
+23.0 ms with the mip levels: 1.1 clocks a word. I measured it because the demo had become
 slower and the estimate looked like a suspect (too much estimated work makes the library stop
 and ask the board whether it has caught up). It was not the reason; the estimate is 2 clocks a
 word now anyway.
 
 **The demo is slower, and the reason is two bytes.** Two solids and the floor: 45.4 frames a
-second, from 49.1; with `--no-mip`, on the same bitstream, 49.1 still. The triangle's number
-for the level is one more 16-bit word in each triangle's list. Counted on the serial port for
+second, from 49.1; with `--no-mip`, on the same bitstream, 49.1 still. The triangle's LOD base
+is one more 16-bit word in each triangle's list. Counted on the serial port for
 300 frames:
 
 | | Bytes a frame, mean | Most | Frames above 1600 bytes |
@@ -231,7 +231,7 @@ The line carries about 1600 bytes in a sixtieth of a second, and a frame that ne
 two. 25 bytes more on average moved 27 frames of 300 over that edge. One solid with the
 floor, or two without it, are at 59.6 as before. The serial line is next on the plan.
 
-Loading three textures with their copies in every frame works out to 0.2 ms, and is not what
+Loading three textures with their mip levels in every frame works out to 0.2 ms, and is not what
 costs.
 
 **"Visibly slowing down time to time."** The user saw it before I had put the two numbers
@@ -259,23 +259,23 @@ not a slower world. The frames are still dropped; that is the serial line's to f
 
 ## What is not built
 
-- **A mix of two levels** (trilinear filtering). Where the level changes there is a line on
+- **Trilinear filtering.** Where the level changes there is a line on
   the floor, faint but there, where the picture gets softer in one step. The fraction of the
   level is there (the lowest 4 bits of `lod`); what it would take is eight texels a pixel and
   not four: a second store, or two reads.
 - **A level for each direction** (anisotropic filtering), the real cure for the floor's blur.
 - **The exact level per pixel**, from how u and v differ between neighbouring pixels. It
   needs neighbours; the walk has one pixel at a time.
-- **Coplanar triangles that agree.** Each triangle's number is right at its own middle, so two
+- **Coplanar triangles that agree.** Each triangle's LOD base is right at its own middle, so two
   triangles of one flat surface can differ by a little, and the line where the level changes
   then has a small step where they meet. The demo's floor happens to be symmetric and has
-  none. A number worked out for the surface and not the triangle would cure it.
+  none. An LOD base worked out for the surface and not the triangle would cure it.
 - **Two textures in the store.** Levels are kept by size, so two textures cannot be there
   together. The cache will have to change that, and is the place for it.
 
 ## Angles for a write-up
 
-- "Twice the leading zeros": a MIP level without a logarithm, a derivative or a neighbouring
+- "Twice the leading zeros": a mip level without a logarithm, a derivative or a neighbouring
   pixel, and why it is twice.
 - An address that is wiring: laying a pyramid out so that its offsets and its texels' bits
   never meet.

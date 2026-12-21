@@ -10,7 +10,7 @@ question from the user turned up a third thing that was missing.
    that it cannot happen while they fit.
 2. **A picture that the rasteriser drew could not be used as a texture**, because textures are
    in Morton order and surfaces were row after row. Now a surface can be in Morton order too,
-   and the rasteriser draws a texture's smaller copies itself.
+   and the rasteriser draws a texture's mip levels itself.
 3. **Nothing on the board said where the time went.** Now six counters do.
 
 | | before | now |
@@ -20,7 +20,7 @@ question from the user turned up a third thing that was missing.
 | Block RAM in all, of 208 | 118 | 150 |
 | A 256×256 texture all over the screen, fetches per frame (model) | 1097 | 6 |
 | Eight 64×64 textures drawn together, fetches per frame (model) | 1851 at round addresses | 0, placed by the library |
-| A drawn picture as a texture | no | yes, with its smaller copies |
+| A drawn picture as a texture | no | yes, with its mip levels |
 | Counters on the board | 1 (blocks fetched) | 7 |
 | Place-and-route seeds that meet 83.33 MHz | 8 of 8 (85 to 97 MHz) | 4 of 8 (77 to 90 MHz) |
 
@@ -56,7 +56,7 @@ Fetches in every frame after the first (a fetch is about 1 microsecond):
 | --- | --- | --- | --- | --- | --- |
 | The demo (213 different blocks) | 1 | 1 | 1 | 1 | 1 |
 | One 256×256 texture, 1 texel a pixel, over the screen | 1097 | 6 | 1006 | 6 | 6 |
-| The same at 3 texels a pixel (drawn from a smaller copy) | 0 | 0 | 0 | 0 | 0 |
+| The same at 3 texels a pixel (drawn from a smaller mip level) | 0 | 0 | 0 | 0 | 0 |
 | 8 textures of 64×64, 0x8000 words apart | 1851 | 1763 | 1811 | 1811 | 1233 |
 | The same 8, one right after the other | 583 | 0 | 529 | 0 | 0 |
 | 16 textures, one right after the other (929 blocks) | 1445 | 545 | 1537 | 562 | 9 |
@@ -93,7 +93,7 @@ wrong.
 A test draws eight textures on rectangles next to each other, twice. Placed by `Textures`, the
 second pass fetches nothing. At round addresses, every rectangle fetches again.
 
-## A surface in a texture's order
+## A surface in Morton order
 
 One mode bit (bit 8). With it, pixel (x, y) is at the surface's address plus the bits of x and y
 in turn, where otherwise it is at plus y × width + x. In the hardware that is one choice, at the
@@ -111,22 +111,22 @@ number. No stage got wider and none was added. The walk had kept only the row's 
 The test I like best: one texture drawn into another, texel for pixel, unfiltered. Afterwards
 the second texture's memory is the first's, word for word. That is the whole claim in one line.
 
-## Smaller copies, drawn by the rasteriser
+## Mip levels, drawn by the rasteriser
 
-A drawn texture needs its MIP levels, and reading it back to the PC to compute them would cost
-more than drawing it. The rasteriser can do it: `make_levels(texture)` draws each copy from the
-one before, as a square of half the size, textured with the larger copy, filtered. Every pixel's
-centre then lies exactly where four texels meet, all four weights are equal, and the filter's
-mix is their mean, (a + b + c + d + 2) >> 2 for each colour part. The test computes exactly
-that in Python and compares every word of every level.
+A drawn texture needs its mip levels, and reading it back to the PC to compute them would cost
+more than drawing it. The rasteriser can do it: `make_levels(texture)` draws each level from the
+one before, as a square of half the size, textured with the larger level, filtered. Every pixel's
+centre then lies exactly where four texels meet, all four weights are equal, and the bilinear
+filter's result is their mean, (a + b + c + d + 2) >> 2 for each colour part. The test computes
+exactly that in Python and compares every word of every level.
 
 Two things it needed:
 
-- **A level by name.** Normally the level is chosen by the texel's size on the screen. For
-  this, the triangle must be drawn from one particular copy: `r.mip(level=3)`. In the hardware
-  nothing changed; without perspective the level is (a number the PC sends + 96) // 16, so the
-  PC sends 16 × level − 96.
-- **A flush between the levels.** The small copies share a block (the last five levels of any
+- **A level by name.** Normally the level is chosen by the texel's size on the screen. For this,
+  the triangle must be drawn from one particular level: `r.mip(level=3)`. In the hardware nothing
+  changed; without perspective the level is (the LOD base that the PC sends + 96) // 16, so the PC
+  sends 16 × level − 96.
+- **A flush between the levels.** The small levels share a block (the last five levels of any
   texture are 341 words). Drawing level 4 from level 3 needs level 3 as it is now, and the
   cache has the block from before. So the library flushes whenever the drawing leaves a
   surface in Morton order that was drawn into: by itself, in `target()`.
@@ -142,7 +142,7 @@ Six read-only registers, all set to 0 by one new control bit:
 | written | of those, the ones written to the memory; the rest failed the depth test |
 | fetched | blocks of texture fetched |
 | clocks | clocks in which the rasteriser was busy |
-| cache clocks | of those, the clocks in which the cache was fetching or forgetting |
+| cache clocks | of those, the clocks in which the cache was fetching or flushing |
 
 Each event waits in a flip-flop of the register block before it is counted, so that the
 counters hang on nothing that is short of time. The first four are exact, the model has them
@@ -159,7 +159,7 @@ Things I could only quote from simulation before:
 | | simulated | on the board |
 | --- | --- | --- |
 | A fetch of 64 words | about 77 clocks | 87.4 clocks nearest, 88.9 filtered (1.05 µs) |
-| Forgetting everything | 1025 clocks | 1025 clocks |
+| Flushing everything | 1025 clocks | 1025 clocks |
 | Clearing the depth buffer | 1024 clocks | 1025 clocks busy |
 | A plain pixel | 1.15 clocks | 1.117 (76,800 pixels in 85,755 clocks) |
 | A textured pixel, blocks in the cache | 1.155 clocks | 1.123 (61,440 in 68,988) |
@@ -184,7 +184,7 @@ the first measurement of how far. A frame of the demo is 0.8 ms of drawing in 16
 
 `--live` is the new mode's demonstration: the first solid shows a picture that the FPGA draws
 anew before every frame, into a 64×64 texture, a turning triangle on a shaded ground, with its
-six smaller copies drawn after it. That is 15 more triangles and seven flushes a frame. Each
+six smaller mip levels drawn after it. That is 15 more triangles and seven flushes a frame. Each
 flush empties the whole cache, so everything the frame needs is fetched again: 311 blocks, 0.42
 ms of waiting, a third of the busy time. Still 8% busy. With three solids it is the serial line
 that gives out (33 triangles a frame): 15 frames of 900 were late.
@@ -217,16 +217,16 @@ that gives out (33 triangles a frame): 15 frames of 900 were late.
   hardware alike. "0 writes, both agree" is a pass that says nothing; the test's own check on
   the number of writes caught it.
 - **Small slips, each caught by its first run**: a loop variable named `row` hiding my new
-  register (lint); a triangle of 120 pixels that I had counted as 136; eight textures at 2
-  texels a pixel fetch 8 blocks and not 32, because they are drawn from the 8×8 copy, which is
-  one block; the on-board check compared words in the gap between two textures that nobody had
+  register (lint); a triangle of 120 pixels that I had counted as 136; eight textures at 2 texels
+  a pixel fetch 8 blocks and not 32, because they are drawn from the 8×8 mip level, which is one
+  block; the on-board check compared words in the gap between two textures that nobody had
   written.
 
 ## Checks
 
 - `make check`: lint, 74 tests, 42 proofs.
 - The hardware against the model, memory write for memory write and fetch for fetch, now also:
-  random surfaces in Morton order in the any-parameters test; textures drawn, their copies
+  random surfaces in Morton order in the any-parameters test; textures drawn, their mip levels
   drawn, drawn again after the cache had them; the largest Morton surface, with triangles
   where every bit of x and y has been 0 and 1.
 - A mutation round, 67 small deliberate faults in the new code (registers, engine, cache,
@@ -236,12 +236,12 @@ that gives out (33 triangles a frame): 15 frames of 900 were late.
   seen (counting `start` a clock earlier, for one).
 - On the board: link test, memory test, 2D check, `raster.py check` with seeds 1, 2 and 3
   (eight Morton-order rounds among them, and each time the drawn textures: a 64×64 and a 32×32
-  with all their copies, compared word for word with the model), the same on screen, the demo
+  with all their mip levels, compared word for word with the model), the same on screen, the demo
   in four variants. No bytes dropped.
 
 ## What is not built
 
-- **Forgetting only part of the cache.** A flush empties all 1024 places when one texture
+- **Flushing only part of the cache.** A flush empties all 1024 places when one texture
   changed. `--live` pays for that with 311 fetches a frame. The register write could carry an
   address range; places outside it would stay.
 - **A cache with two places per block.** Measured, not built: see the table.
@@ -257,7 +257,7 @@ that gives out (33 triangles a frame): 15 frames of 900 were late.
   answered the 2-way question before a line of hardware was written, and the answer was no.
 - Round addresses are the worst addresses: how 0x40000 and 0x50000 lay two textures exactly
   over each other in a direct-mapped cache.
-- Render-to-texture as one multiplexer, and MIP levels as a filtered quad whose pixel centres
+- Render-to-texture as one multiplexer, and mip levels as a filtered quad whose pixel centres
   sit where four texels meet.
 - The counters' first finding: the rasteriser is idle 95% of the time.
 - The build that failed timing and made a bitstream anyway.

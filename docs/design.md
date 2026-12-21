@@ -150,7 +150,7 @@ A 320x240 clear takes about 0.9 ms, a copy of that size about 1.9 ms.
 
 `rtl/rast/rasteriser.sv` draws triangles with a depth buffer: of all the triangles that cover a
 pixel, the nearest one shows, whatever order they were drawn in. A triangle has one colour, or a
-colour at each corner with the colours in between filled in (smooth, or Gouraud, shading), and
+colour at each vertex with the colours in between filled in (smooth, or Gouraud, shading), and
 it can show a texture, a picture stretched over it, lit by that colour.
 
 The work is split between the PC and the FPGA where the arithmetic changes character:
@@ -158,20 +158,20 @@ The work is split between the PC and the FPGA where the arithmetic changes chara
 - **The PC** (`sw/host/raster.py`) does what needs division, once per triangle, and sends the
   result as a list of 16-bit numbers: 25 for a triangle of one colour, 18 more with shading,
   12 more with a texture, 6 more if the texture is to be in perspective, 1 more if it is to
-  be drawn from its smaller copies.
+  be drawn from its mip levels.
 - **The FPGA** does what happens per row and per pixel: additions, and for a texture one
   division per pixel.
 
 ![Inside the rasteriser](diagrams/raster.svg)
 
-**What a triangle is to the hardware.** One long edge, from the top corner to the bottom one,
+**What a triangle is to the hardware.** One long edge, from the top vertex to the bottom one,
 and on its other side two short edges, one after the other. Row by row, the pixels between the
 long edge and the short edge of the moment are drawn, walking away from the long edge: to the
 right if it is the left edge, to the left if it is the right one. The parameter list has the
-first row, the number of rows along each short edge, the three edges, and then the values that
-change across the triangle (depth; with shading also red, green, blue; with a texture also the
-place in it, u and v), each as: the value at the first pixel, what is added per row, what is
-added per pixel.
+first row, the number of rows along each short edge, the three edges, and then the attributes that
+are interpolated across the triangle (depth; with shading also red, green, blue; with a texture
+also the texture coordinates, u and v), each as: the value at the first pixel, and its gradients:
+what is added per row, what is added per pixel.
 
 Starting every row at the same edge is what makes one set of numbers do for the whole triangle:
 along one straight edge the value changes by the same amount every row. (An earlier version cut
@@ -180,41 +180,41 @@ for a triangle with depth and colour than that one needed with depth only.)
 
 **Which pixels.** Those whose centre is inside the triangle. A centre exactly on an edge counts
 for a left edge or a horizontal top edge and not otherwise, so two triangles that share an edge
-never draw a pixel twice and never leave one out. To make that exact, corners are rounded to
-sixteenths of a pixel once, and from there on nothing is rounded: an edge's position is a whole
+never draw a pixel twice and never leave one out. To make that exact, vertex positions are rounded
+to sixteenths of a pixel once, and from there on nothing is rounded: an edge's position is a whole
 pixel plus a remainder in units of 1/d pixel, and a step adds a whole number and n/d
 (`rtl/rast/rast_edge.sv`, proven in `formal/rast_edge_check.sv`: after a step the position has
 grown by exactly step + n/d). The tests check the result against the plain statement, edge
-equations in exact arithmetic for every pixel, and draw sheets of triangles in which every pixel
-of the surface must be written exactly once (`sim/cocotb/test_raster_model.py`).
+equations in exact arithmetic for every pixel, and draw sheets of triangles in which every pixel of
+the surface must be written exactly once (`sim/cocotb/test_raster_model.py`).
 
 **How precise.** One rule for whatever makes a triangle's parameter words (the Python library,
-the C++ player, later the FPGA): the edges' words are exact, always; the words of a stepped
-value (depth, colour, texture) are within 1 in the last bit of their 16.16 form of the exact
-ones; for a triangle thinner than a pixel nothing is promised about the stepped values. Such a
-triangle's steps are a difference divided by next to nothing, it has a few pixels or none, and a
-step is applied over part of a pixel only. "Exact" is the same arithmetic in whole numbers of
-any size (`sim/models/setup_study.py`); the library works in 64-bit floating point and a test
-holds it to the rule (today it gives the exact words in every case tried). This is the split
-that graphics hardware in general makes: which pixels is laid down to the last bit, the values
-in them to a tolerance.
+the C++ player, later the FPGA): the edge parameters are exact, always; the words of an
+interpolated attribute (depth, colour, texture) are within 1 in the last bit of their 16.16 form of
+the exact ones; for a triangle thinner than a pixel nothing is promised about the interpolated
+attributes. Such a triangle's gradients are a difference divided by next to nothing, it has a few
+pixels or none, and a gradient is applied over part of a pixel only. "Exact" is the same arithmetic
+in whole numbers of any size (`sim/models/setup_study.py`); the library works in 64-bit floating
+point and a test holds it to the rule (today it gives the exact words in every case tried). This is
+the split that graphics hardware in general makes: which pixels is laid down to the last bit, the
+values in them to a tolerance.
 
 **Depth.** 16 bits per pixel in block RAM, one word for each framebuffer pixel
 (`rtl/rast/rast_depth.sv`): 75 block RAMs of 1024 words. Clearing writes the same address of all
-75 at once, so it takes 1024 clocks, not 76,800. Across a triangle the depth is a plane, so it
-is stepped by a constant per pixel (16.16 fixed point). The PC derives depth from 1/z: that is
-what changes evenly across the screen, so the constant step is exact for perspective too.
+75 at once, so it takes 1024 clocks, not 76,800. Across a triangle the depth is a plane, so its
+gradient per pixel is a constant (16.16 fixed point). The PC derives depth from 1/z: that is what
+changes evenly across the screen, so the constant gradient is exact for perspective too.
 
-**Colour.** With shading, red, green and blue are stepped like the depth
-(`rtl/rast/rast_attr.sv`, one for each value), with 8 whole bits each. The memory has 5, 6 and
-5 bits. Cutting the lower bits off shows as bands on a smooth slope, so there is **dithering**
-(a mode bit): before the cut, each pixel gets a small number added that depends on where it is,
-from a 4x4 pattern. An area whose colour lies between two of the memory's colours then comes
-out as a fine mix of the two, in the right proportion. The proportion is taken on the memory's
-scale, on which 255 is the largest colour, 31 (for green 63): a 32nd of the part (a 64th) is
-taken off before the pattern's number is added. A colour that the memory holds exactly then has
-nothing left below the cut, and stays one colour in every pixel: a triangle of one colour, or a
-texel that is not filtered, is not speckled.
+**Colour.** With shading, red, green and blue are interpolated like the depth
+(`rtl/rast/rast_attr.sv`, one for each attribute), with 8 whole bits each. The memory has 5, 6 and
+5 bits. Cutting the lower bits off shows as bands on a smooth slope, so there is **dithering** (a
+mode bit): before the cut, each pixel gets a small number added that depends on where it is, from a
+4x4 pattern. An area whose colour lies between two of the memory's colours then comes out as a fine
+mix of the two, in the right proportion. The proportion is taken on the memory's scale, on which
+255 is the largest colour, 31 (for green 63): a 32nd of the part (a 64th) is taken off before the
+pattern's number is added. A colour that the memory holds exactly then has nothing left below the
+cut, and stays one colour in every pixel: a triangle of one colour, or a texel that is not
+filtered, is not speckled.
 
 **Texture.** A picture of up to 256×256 texels, 16 bits each like the framebuffer's pixels.
 Its width and its height are each a power of two, and need not be the same: 128×16, 4×64, 256×1.
@@ -227,7 +227,7 @@ for a word and has other customers. So the rasteriser keeps copies of the parts 
 that it has used in block RAM, a **texture cache** (`rtl/rast/rast_cache.sv`), and fetches a
 part from the SDRAM when a pixel needs one that is not there. A part is a block of 64 words,
 which the SDRAM reads in one go (they are in one of its rows). The cache keeps 1024 blocks, as
-many as the largest texture has (without its smaller copies); which block is where is decided
+many as the largest texture has (without its mip levels); which block is where is decided
 by the lowest 10 bits of the block's number, so each block has one place it can be in, and two
 blocks that want the same place push each other out (a "direct-mapped" cache, the simplest
 kind). Going from one texture to another costs nothing: blocks of all of them are in the cache
@@ -271,7 +271,7 @@ take turns depends on the level, so each bit of a place is chosen among up to ni
 of its own before the cache is asked (stage 25).
 
 **Drawing a texture.** A picture that the rasteriser has drawn is row after row, and so no
-texture. For that there is a mode bit: the surface is then in a texture's order too, pixel
+texture. For that there is a mode bit: the surface is then in Morton order too, pixel
 (x, y) at the surface's address plus the bits of x and y in turn (for as many bits as the
 surface's shorter side has, as in a texture; a surface whose sides are powers of two. The
 library refuses any other; the registers take one, and count the bits of the shorter side
@@ -279,14 +279,14 @@ rounded up, so that its pixels still have an address each, with holes between th
 hardware that is one choice at the pipeline's first stage, between row × width + x and those
 bits; everything after it, the memory address and the place in the depth buffer, takes
 whichever it is given. `Raster.target(texture)` draws into a texture, and
-`Raster.make_levels(texture)` then draws its smaller copies, each from the one before: a
-rectangle half the size, textured with the larger copy, filtered. Every pixel's centre then
-lies exactly where four texels meet, and the filter's mix of the four is their mean.
+`Raster.make_levels(texture)` then draws its mip levels, each from the one before: a rectangle half
+the size, textured with the larger level, filtered. Every pixel's centre then lies exactly where
+four texels meet, and bilinear filtering of the four gives their mean.
 
 The cache does not know when the SDRAM changes. Whoever writes texture words there says so
-afterwards (`Raster.textures_changed()`, one register bit), and the cache forgets everything,
-which takes 1025 clocks. The library says it by itself where it can: when it has put a texture
-into the memory (`Textures.add`), and when the drawing leaves a texture that was drawn into.
+afterwards (`Raster.textures_changed()`, one register bit), and the cache is flushed, which takes
+1025 clocks. The library says it by itself where it can: when it has put a texture into the memory
+(`Textures.add`), and when the drawing leaves a texture that was drawn into.
 
 **Counters.** Six registers count what the rasteriser does, for finding out where the time
 goes: triangles, pixels that the walk sent off, pixels written (the rest failed the depth
@@ -296,7 +296,7 @@ per frame when it ends. The first four are exact and the reference model has the
 tests compare them; the clocks are checked against the test bench's own count.
 
 Without **filtering** a pixel gets the texel it lies in, which shows as blocks when the texture
-is enlarged. With it, the pixel gets a mix of the four texels whose centres surround it,
+is enlarged. With it, the pixel gets the mean of the four texels whose centres surround it,
 weighted by how near each is (bilinear filtering; 4 bits of u's and v's fraction are used). All
 four are needed in the same clock, so the cache is four memories, one for each combination of
 even and odd u and v, which in Morton order are an address's lowest two bits: of any four
@@ -306,16 +306,16 @@ u, or of v: the two neighbours are still in two different memories.) The four ma
 four different blocks. The texture's colour is then multiplied by the triangle's, part by part, so a texture
 can be lit; white leaves it as it is.
 
-**Perspective.** Stepping u and v evenly across the screen, like the colours, is exact for a
+**Perspective.** Interpolating u and v evenly across the screen, like the colours, is exact for a
 triangle facing the viewer and wrong for one seen at an angle: its far end takes fewer pixels
 than its near end, so equal steps on the screen are not equal steps on the surface, and the
 texture bends along the line where two triangles meet. What does change evenly on the screen is
 u/w, v/w and 1/w, with w the distance from the eye. So the PC sends those (called S, T and Q;
-`ws=` in `raster.py`), the FPGA steps them like everything else, and each pixel gets
+`ws=` in `raster.py`), the FPGA interpolates them like every other attribute, and each pixel gets
 u = S / Q and v = T / Q (`rtl/rast/rast_persp.sv`).
 
 Only the ratios matter, so the PC scales all three by one factor per triangle, such that Q is
-2^31 at the corner nearest the eye: the division is as precise as Q is. And it is one division
+2^31 at the vertex nearest the eye: the division is as precise as Q is. And it is one division
 and two multiplications, not two divisions: Q is first shifted left until its top bit is 1 (S
 and T by the same amount, which changes nothing about the quotients), 2^31 is divided by its
 upper 16 bits (`rtl/rast/rast_recip.sv`: long division, one binary digit per clock, sixteen
@@ -326,28 +326,28 @@ of two, and otherwise up to another sixteenth too small and one part in 32768 of
 A triangle without perspective takes the same way with Q set to 2^28 by the hardware, which
 makes S and T plain u and v and the division one by 1: exact, and one path for both kinds.
 
-**Smaller copies (MIP levels).** A texture drawn small has more texels than the screen has
+**Mip levels.** A texture drawn small has more texels than the screen has
 pixels for them. Each pixel then shows whichever texel its centre hits, another one in the next
-frame, and the surface sparkles. So a texture can come with smaller copies of itself: half as
-wide and high (level 1), a quarter (level 2), down to a single texel, each texel the mean of
-four of the level before (the PC makes them: `texture_words` in `raster.py`). They follow the
-texture in the SDRAM and take a third more room. Each pixel is drawn from the level whose
-texels are about a pixel large on the screen, and filtered within that level.
+frame, and the surface sparkles. So a texture can come with mip levels, smaller copies of itself:
+half as wide and high (level 1), a quarter (level 2), down to a single texel, each texel the mean
+of four of the level before (the PC makes them: `texture_words` in `raster.py`). They follow the
+texture in the SDRAM and take a third more room. Each pixel is drawn from the level whose texels
+are about a pixel large on the screen, and filtered within that level.
 
-Which level is the log2 of how many texels a step of one pixel covers. Across a flat triangle
-that number goes with 1 / Q^2: twice as far away a surface is half as large, and it is also
-seen at a flatter angle, which halves it once more in that direction. So the level is a number
-for the whole triangle, which the PC works out and sends as one more parameter word, minus
-twice the log2 of Q. The division has that nearly ready: the count of Q's leading zeros is the
-whole part of the log2, and the bits below Q's first 1 stand in for the fraction (right at both
-ends, 0.086 off in the middle). Three small additions in `rast_persp`, done while the
-reciprocal is being divided out, and a shift of u and v by the level at the end. The PC aims
-the triangle's number at the triangle's middle; on a floor that fills the view the level is
-then within half a level of the exact one for each pixel.
+Which level (the level of detail, LOD) is the log2 of how many texels a step of one pixel covers.
+Across a flat triangle that number goes with 1 / Q^2: twice as far away a surface is half as large,
+and it is also seen at a flatter angle, which halves it once more in that direction. So the LOD is
+a number for the whole triangle, the LOD base, which the PC works out and sends as one more
+parameter word, minus twice the log2 of Q. The division has that nearly ready: the count of Q's
+leading zeros is the whole part of the log2, and the bits below Q's first 1 stand in for the
+fraction (right at both ends, 0.086 off in the middle). Three small additions in `rast_persp`, done
+while the reciprocal is being divided out, and a shift of u and v by the level at the end. The PC
+aims the LOD base at the triangle's middle; on a floor that fills the view the level is then within
+half a level of the exact one for each pixel.
 
-Each copy is half as wide and half as high as the one before, but not less than one texel:
+Each level is half as wide and half as high as the one before, but not less than one texel:
 64×16 is followed by 32×8, 16×4, 8×2, 4×1, 2×1 and 1×1, and the last level is the longer side's.
-Each is in the same order as the texture, and where a level begins needs no adding up: the
+Each is in Morton order like the texture, and where a level begins needs no adding up: the
 sizes of the levels before it are powers of two, each smaller than the one before, so their sum
 is a pattern of bits that depends only on the texture's shape (for a square one, a 1 in every
 other bit), of which a level takes the bits above its own size. The
@@ -360,20 +360,20 @@ front to back, and the tiles' joints that run away from the eye are blurred more
 would need: the price of one level for both directions. The library can move the choice
 (`Raster.mip(bias=...)`), and the demo draws its floor one level sharper than the rule.
 
-**Between two copies (trilinear).** Taking each pixel from the one copy that fits leaves a
-line across a floor wherever the choice changes: beyond it the picture is blurrier at once.
-With mode bit 10 a pixel is a mix of the two copies around its size, its own level and the next
-smaller one, by the sixteenths of a level that the choice of level leaves over (they were
-worked out all along, and dropped). The texture cache gives four texels a clock, and such a
-pixel needs eight. So it takes two places in the pipeline, in two clocks after each other (the
-walk stays at it), to look up its texels twice; it is still drawn once. The first visit takes the colour from its own level, and a stage after the
-texture's mix keeps that colour and ends the visit; the second takes the next level's and is
-mixed with what was kept. (What is kept is the first colour's share of the mix, already
-multiplied by its sixteenths: the second visit only adds its own share.) Pixels stay in order whatever the cache does, so what was kept is
-always the colour that belongs to the visit that comes next. The price is two clocks a pixel,
-for triangles drawn this way; the rasteriser has the time (it is idle most of a frame). The
-library then gives the FPGA the level as it is, and not half a level more as for the nearest
-copy.
+**Trilinear filtering.** Taking each pixel from the one mip level that fits leaves a line across a
+floor wherever the level changes: beyond it the picture is blurrier at once. With mode bit 10 a
+pixel is the weighted mean of the two levels around its size, its own level and the next smaller
+one, by the sixteenths of a level that the LOD leaves over (they were worked out all along, and
+dropped). The texture cache gives four texels a clock, and such a pixel needs eight. So it takes
+two places in the pipeline, in two clocks after each other (the walk stays at it), to look up its
+texels twice; it is still drawn once. The first visit takes the colour from its own level, and a
+stage after the bilinear filter keeps that colour and ends the visit; the second takes the next
+level's and is mixed with what was kept. (What is kept is the first colour's share of the mix,
+already multiplied by its sixteenths: the second visit only adds its own share.) Pixels stay in
+order whatever the cache does, so what was kept is always the colour that belongs to the visit that
+comes next. The price is two clocks a pixel, for triangles drawn this way; the rasteriser has the
+time (it is idle most of a frame). The library then gives the FPGA the LOD base as it is, and not
+half a level more as for the nearest level.
 
 **Fog.** What is far away can fade into one colour, the sky's, say: each pixel's colour is
 moved towards the fog's colour by an amount that goes by the pixel's depth
@@ -387,21 +387,20 @@ units away to 20, has five entries to itself. That is enough for a smooth ramp, 
 
 **Inside** (`rtl/rast/rast_engine.sv`). Per row, four clocks of preparation, in which the edges
 step on. Then one pixel per clock goes into a pipeline of 40 stages: divide for u and v and
-choose the level (20 clocks), split them into texel numbers and fractions, work out where the
-four texels are in the memory, ask the cache (three clocks), mix the four texels, with two
-levels mix that with the other level's, multiply by
-the pixel's colour, move it towards the fog's (two clocks), add the dithering pattern, cut to
-16 bits; meanwhile ask the depth buffer
-(three clocks), compare, and if the pixel is nearer, write the new depth and put the pixel's
-memory address and colour into a small FIFO, from which the memory writes go out as fast as the
-SDRAM takes them. The stages cannot wait, so the engine counts the pixels between the start of
-the pipeline and the exit of the FIFO, and stops walking while that count equals the FIFO's
-size (64: more than the pipeline is long, or the walk would stop with the FIFO empty). A pixel
-that fails the depth test costs one clock and no memory access. A pixel without a texture goes
-the same way and asks the cache for nothing. What a pixel has from the start and needs again
-after the division (depth, address, colour: 65 bits) does not go through the 22 stages'
-registers but waits in a small memory, `rtl/common/delay_line.sv`: written in every clock, read
-at the place written 21 clocks ago. Only the bit "there is a pixel" goes from stage to stage.
+choose the mip level (20 clocks), split them into texel numbers and fractions, work out where the
+four texels are in the memory, ask the cache (three clocks), mix the four texels (bilinear
+filtering), with trilinear filtering mix that with the other level's, multiply by the pixel's
+colour, move it towards the fog's (two clocks), add the dithering pattern, cut to 16 bits;
+meanwhile ask the depth buffer (three clocks), compare, and if the pixel is nearer, write the new
+depth and put the pixel's memory address and colour into a small FIFO, from which the memory writes
+go out as fast as the SDRAM takes them. The stages cannot wait, so the engine counts the pixels
+between the start of the pipeline and the exit of the FIFO, and stops walking while that count
+equals the FIFO's size (64: more than the pipeline is long, or the walk would stop with the FIFO
+empty). A pixel that fails the depth test costs one clock and no memory access. A pixel without a
+texture goes the same way and asks the cache for nothing. What a pixel has from the start and needs
+again after the division (depth, address, colour: 65 bits) does not go through the 22 stages'
+registers but waits in a small memory, `rtl/common/delay_line.sv`: written in every clock, read at
+the place written 21 clocks ago. Only the bit "there is a pixel" goes from stage to stage.
 
 **When a texel is not in the cache**, the pixels behind it must wait, and they must stay in
 order (two triangles' pixels at the same place must be written in the order they were drawn).
@@ -446,13 +445,13 @@ arbiter, about the SDRAM controller: an answer only when a read is waiting for o
 arbiter's proof does not assume that, so it is no promise: it holds for any controller.)
 
 Speed: about 1.15 clocks per pixel, whatever the pixel has (shading, texture, filtering,
-perspective, MIP levels), so the FPGA could fill some 70 million pixels a second. What limits
+perspective, mip levels), so the FPGA could fill some 70 million pixels a second. What limits
 the number of triangles is the serial line and the PC: a shaded, textured triangle in
-perspective with MIP levels is 129 bytes, which at 3 Mbaud allows about 2300 triangles a
+perspective with mip levels is 129 bytes, which at 3 Mbaud allows about 2300 triangles a
 second, or 38 per frame at 60 frames a second, and the Python that works one out takes about a
 third of a millisecond. (At 1 Mbaud, where the line started, it was 12 per frame.) A texture
 costs its fetches the first time it is drawn: 78 clocks for each block of 64 texels that is
-needed, 80 microseconds for a whole 64×64 texture with its smaller copies, and nothing after
+needed, 80 microseconds for a whole 64×64 texture with its mip levels, and nothing after
 that while it stays in the cache. The demo's three or four textures are fetched in its first
 frames and never again.
 

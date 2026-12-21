@@ -1,35 +1,35 @@
-# Stepping stays; a design for edges in the FPGA
+# Interpolation by gradients stays; a design for edge setup in the FPGA
 
-*2026-12-20 · a decision and a design document, no code · `docs/edges-in-fpga.md`*
+*2026-12-20 · a decision and a design document, no code · `docs/edge-setup.md`*
 
 ## The decisions
 
-The user asked whether, once the FPGA sets a triangle up from its corners, working each
-pixel's values out with weights (barycentric) would make the FPGA's math simpler than
-working out steps. The answer was: the set-up, yes; the FPGA, no. Then: *"ok keep stepping,
-merge setup-spike and document & merge doing edges in fpga"*.
+The user asked whether, once the FPGA sets a triangle up from its vertices, working each
+pixel's attributes out with weights (barycentric) would make the FPGA's math simpler than
+working out gradients. The answer was: the setup, yes; the FPGA, no. Then: *"ok keep
+stepping, merge setup-spike and document & merge doing edges in fpga"*.
 
-I read the last part as: write the design for the edges step down and merge the document,
-and did not start on the hardware. If the hardware was meant, it is the next thing, in the
-order the document gives.
+I read the last part as: write the design for the edge setup step down and merge the
+document, and did not start on the hardware. If the hardware was meant, it is the next
+thing, in the order the document gives.
 
-## Why stepping stays
+## Why interpolation by gradients stays
 
-| | Stepped | Weights for each pixel |
+| | By gradients | Weights for each pixel |
 | --- | --- | --- |
-| Set-up, a triangle | about 70 multiplications and up to 21 divisions | about 10 multiplications, 1 division |
-| That costs | one multiplier, one divider, a longer list of steps | the same pieces, a shorter list |
+| Setup, a triangle | about 70 multiplications and up to 21 divisions | about 10 multiplications, 1 division |
+| That costs | one multiplier, one divider, a longer list of gradients | the same pieces, a shorter list |
 | A pixel | 7 additions | 14 to 16 multiplications of about 32 by 32 bits |
 | That costs | 7 adders, there and proven | some 56 of 156 multiplier blocks, in the path where the clock is tight |
 
-(Estimates, nothing built.) Set-up is work done once a triangle, in order, on shared parts,
+(Estimates, nothing built.) Setup is work done once a triangle, in order, on shared parts,
 in a gap that the serial line makes thousands of clocks long. A pixel's work needs its own
-parts every clock. And weights would not take the edges' set-up away, unless the walk along
+parts every clock. And weights would not take the edge setup away, unless the walk along
 rows were replaced too.
 
 ## What the design says
 
-The PC sends the corners' x and y, six words, in place of nineteen about rows and edges:
+The PC sends the vertices' x and y, six words, in place of nineteen of edge parameters:
 20% fewer bytes for a triangle with everything, 47% for one with depth only. The FPGA works
 the nineteen out with eight multiplications and six divisions, about 150 clocks. Two
 simplifications against what the library does today, found while writing it:

@@ -1,18 +1,19 @@
-// Simulation top for test_rast_setup.py: rast_setup, and what the register
-// block will do with its words: keep them in a list. The test then reads a
-// whole list at once and need not watch every clock. Also counted here: the
-// clocks a set-up takes, and words written twice or to a place past 18.
-module tb_setup (
+// Simulation top for test_rast_edge_setup.py: rast_edge_setup, and what the
+// register block will do with its words: keep them in a list. The test then
+// reads a whole list at once and need not watch every clock. Also counted
+// here: the clocks a setup takes, and words written twice or to a place past
+// 18.
+module tb_edge_setup (
     input  logic         clk,
     input  logic         rst,
 
     input  logic         go,
-    input  logic [95:0]  corners,
+    input  logic [95:0]  verts,
     input  logic [10:0]  height,
 
     output logic         busy,
     output logic         done,
-    output logic         none,
+    output logic         reject,
 
     output logic [303:0] list,        // words 0 to 18 as written, word 0 lowest
     output logic [18:0]  written,     // which of them, since the last `go`
@@ -23,10 +24,10 @@ module tb_setup (
     logic [4:0]  wr_at;
     logic [15:0] wr_data;
 
-    // What the set-up has for the stepped values' set-up: not looked at
-    // here (tb_values.sv has the two together).
+    // What edge setup has for attribute setup: not looked at here
+    // (tb_attr_setup.sv has the two together).
     /* verilator lint_off UNUSEDSIGNAL */
-    logic [95:0]        kept;
+    logic [95:0]        verts_q;
     logic [31:0]        area;
     logic               left;
     logic [10:0]        top_row;
@@ -34,7 +35,7 @@ module tb_setup (
     logic signed [16:0] long_step;
     /* verilator lint_on UNUSEDSIGNAL */
 
-    rast_setup u_setup (.*);
+    rast_edge_setup u_edge_setup (.*);
 
     logic counting;
 

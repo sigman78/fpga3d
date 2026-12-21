@@ -1,8 +1,8 @@
-# Whole triangles, a colour per corner, and dithering
+# Whole triangles, a colour per vertex, and dithering
 
 *2026-12-19 · Phase 6, part 1 · follows [first triangles](2026-12-19-first-triangles.md)*
 
-The solids on the monitor are now lit by a lamp: the light is worked out at each corner on the
+The solids on the monitor are now lit by a lamp: the light is worked out at each vertex on the
 PC, and the FPGA fills in between. The icosahedron looks like a ball with soft edges. Getting
 there meant changing what a "triangle" is to the hardware first, and that change paid for the
 rest: a shaded triangle now takes about as many bytes as an unshaded one did yesterday.
@@ -10,11 +10,12 @@ rest: a shaded triangle now takes about as many bytes as an unshaded one did yes
 ## Why the trapezoids went
 
 Yesterday the PC cut each triangle into two trapezoids and sent each one whole: two edges, and
-the depth's start and steps. That was the simplest thing for the hardware. It was also wasteful,
-and it was about to get worse. Depth changes evenly across a triangle (it lies on a plane), and
-so will every value still to come: red, green, blue, texture coordinates. The steps of a plane
-are the same in both halves of a triangle. Sending them twice, for four or six values, would
-have been most of the bytes on a serial line that is already the bottleneck.
+the depth's start and gradients. That was the simplest thing for the hardware. It was also
+wasteful, and it was about to get worse. Depth changes evenly across a triangle (it lies on a
+plane), and so will every attribute still to come: red, green, blue, texture coordinates. The
+gradients of a plane are the same in both halves of a triangle. Sending them twice, for four or
+six attributes, would have been most of the bytes on a serial line that is already the
+bottleneck.
 
 | | Words | Bytes on the line |
 | --- | --- | --- |
@@ -25,27 +26,27 @@ have been most of the bytes on a serial line that is already the bottleneck.
 
 ## The trick: always start at the same edge
 
-Sort a triangle's corners from top to bottom. One edge goes all the way from the top corner to
+Sort a triangle's vertices from top to bottom. One edge goes all the way from the top vertex to
 the bottom one: the long edge. The other two are on its other side, one after the other.
 
 Now walk every row *starting at the long edge*. If the long edge is the left one, walk to the
 right; if it is the right one, walk to the left. Then the first pixel of every row lies along
 one straight line, and from one row to the next it moves by the same amount: one row down, and
-`step` pixels sideways, where `step` is the whole part of the long edge's slope. So the value
-at a row's first pixel changes by the same amount every row,
+`step` pixels sideways, where `step` is the whole part of the long edge's slope. So an
+attribute at a row's first pixel changes by the same amount every row,
 
 ```
-per_row = (plane's slope per row) + step × (plane's slope per pixel)
+per_row = (plane's gradient per row) + step × (plane's gradient per pixel)
 ```
 
-and a single number does for the whole triangle. Yesterday's exact edge stepping fits in
-neatly: when the edge's remainder overflows and gives it one extra pixel, the value takes one
-extra `per_pixel`. Walking to the left subtracts `per_pixel` instead of adding it. That is all
-of `rtl/rast/rast_attr.sv`, 20 lines, and there is one of it for each value.
+and a single number does for the whole triangle. Yesterday's exact edge stepping fits in neatly:
+when the edge's remainder overflows and gives it one extra pixel, the attribute takes one extra
+`per_pixel`. Walking to the left subtracts `per_pixel` instead of adding it. That is all of
+`rtl/rast/rast_attr.sv`, 20 lines, and there is one of it for each attribute.
 
 The short edge only says where a row ends. When its rows are used up, the hardware loads the
-second short edge into the same edge stepper (one clock) and carries on. The corner in the
-middle costs nothing else: no value is restarted there.
+second short edge into the same edge stepper (one clock) and carries on. The vertex in the
+middle costs nothing else: no attribute is restarted there.
 
 A detail that needed care is which pixel is "the first" when walking to the left. An edge's x
 is the first pixel whose centre is at or right of the edge. With the long edge on the left the
@@ -55,13 +56,14 @@ once" test at once, which is what that test is for.
 
 ## Colour
 
-Red, green and blue are stepped like the depth, with 8 whole bits and 16 fraction bits. Two
+Red, green and blue are interpolated like the depth, with 8 whole bits and 16 fraction bits. Two
 things carried over from depth unchanged:
 
-- **Half a unit up.** The steps are rounded to 1/65536, so after a thousand pixels a value that
-  should be exactly 0 can be a hair below, which would wrap round to 255: a black corner with
-  white sparks. Starting half a unit up prevents that and makes the cut-off round to nearest.
-  (How much can the error be? At most about 10,000 steps of half a 65536th each: under 0.08.)
+- **Half a unit up.** The gradients are rounded to 1/65536, so after a thousand pixels a value
+  that should be exactly 0 can be a hair below, which would wrap round to 255: a black corner
+  with white sparks. Starting half a unit up prevents that and makes the cut-off round to
+  nearest. (How much can the error be? At most about 10,000 steps of half a 65536th each: under
+  0.08.)
 - **Wrap-around arithmetic.** The hardware keeps 24 bits for a colour, the model 32. They agree,
   because the low bits of a sum never depend on the high ones. Outside the triangle the values
   may go anywhere; nothing is drawn there.
@@ -97,7 +99,7 @@ up to, and the value simply stays).
 
 - **Model and PC-side setup** (no hardware): the tests from yesterday, extended to colours, all
   passed on the first run with the new format. The colour test compares every pixel of 300
-  random triangles with the plane through the corners, in exact fractions.
+  random triangles with the plane through the vertices, in exact fractions.
 - **The hardware** matched the model in 12 of 13 tests on its first run. The thirteenth was a
   pixel count I had worked out in my head and got wrong, again. (Yesterday: twice. A count in a
   test should be computed, not remembered.)

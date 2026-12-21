@@ -46,7 +46,7 @@ asserted in simulation) and everything after it are not built.
 
 ## The six fixes
 
-### 1. A surface in a texture's order, three pixels wide
+### 1. A surface in Morton order, three pixels wide
 
 With mode bit 8 a surface is laid out like a texture: the bits of x and y take turns for as
 many bits as the shorter side has, and the rest of the longer side follows above. "As many bits
@@ -207,9 +207,9 @@ Everything else in `docs/review-2026-12-19.md`. The parts that matter most:
   the cache's miss), derived by two reviewers who agree with each other, not built. They are
   the start of the simplification round, and what the parked alpha blend waits for.
 - **The proofs' assumptions as assertions in simulation** (item 7 of the list).
-- **The serial line.** A byte takes as long as 250 pixels. Set-up with whole numbers in
+- **The serial line.** A byte takes as long as 250 pixels. Triangle setup with whole numbers in
   Python (7.5 times faster, measured by the reviewer on a prototype that is not in the
-  repository) and the edges worked out in the FPGA (129 to 105 bytes) are the two that count.
+  repository) and edge setup in the FPGA (129 to 105 bytes) are the two that count.
 - **The 2D accelerator stays**, on the reviewer's advice: 6.5% of the logic and on no slow
   path.
 

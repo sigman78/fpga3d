@@ -12,7 +12,7 @@ For the first time something in the pixel pipeline can be late.
 | Block RAM for textures | 88 | 36, and 3 for a queue |
 | Block RAM in all, of 208 | 167 | 118 |
 | Textures usable without a command in between | 1 | as many as are in the SDRAM |
-| Largest texture's words kept at once | all 65,536 (+ smaller copies) | 32,768 |
+| Largest texture's words kept at once | all 65,536 (+ mip levels) | 32,768 |
 | Cost of going to another texture | a load: 1.1 clocks a word, under 1 ms | none |
 | Cost of the first use of 64 texels | none after the load | 77 clocks, 0.9 µs |
 | Pipeline stages | 33 | 37 |
@@ -26,7 +26,7 @@ that to cope with sdram/cache latency to combat stalls we can implement ROB N-en
 buffer, do write combiners, maybe pack textures in morton order etc"*. In the same message:
 a simplification round later, not now (noted in `docs/plan.md`).
 
-The plan's order (perspective, MIP levels, serial line, then the cache) had put the cache last
+The plan's order (perspective, mip levels, serial line, then the cache) had put the cache last
 on purpose: it must not change one pixel, so it could be checked against a model that had
 stopped moving. That held: the model lost its copy of the texture and reads the memory for each
 texel, and nothing else about what is drawn changed.
@@ -64,14 +64,14 @@ Three things follow.
    two bits. The old store had four memories "by parity of u and v"; the cache has four
    memories by the address's lowest two bits, and it is the same thing. Each of the four
    lookups goes to its own memory, in the same clock.
-3. The smaller copies follow the texture, largest first, each in Morton order. The sizes
-   before a copy add up to 4^n + 4^(n-1) + ..., which in binary is a 1 in every other place.
+3. The mip levels follow the texture, largest first, each in Morton order. The sizes
+   before a level add up to 4^n + 4^(n-1) + ..., which in binary is a 1 in every other place.
    So "the address of texel (u, v) of level k" is still wiring: u and v's bits in turn below,
    the pattern 01 01 01 above. No adder until the texture's own address is added, and since
    that is a multiple of 64 the adder is 18 bits and does not touch the place within a block.
 
 The PC does the reordering when it uploads (`texture_words` in `raster.py`, which also makes
-the smaller copies). A texture's address must be a multiple of 64; the library refuses others.
+the mip levels). A texture's address must be a multiple of 64; the library refuses others.
 
 The user asked, with the step nearly done, whether Morton order makes sense at all. Counted:
 64-word blocks touched by a filtered patch of texture, mean of 2000 random places.
@@ -105,7 +105,7 @@ all here".
 "Direct-mapped" is the simplest cache there is and the one with the best-known weakness: two
 blocks that want the same place evict each other for ever. With textures placed at multiples
 of 64 words by the PC, a texture's blocks are consecutive numbers and each has its own place
-as long as the texture is at most 512 blocks (32,768 words: 128×128 with its copies fits,
+as long as the texture is at most 512 blocks (32,768 words: 128×128 with its mip levels fits,
 256×256 does not). The demo's textures, 86 blocks each, sit at places 352, 480, 96
 and 224: no two share a place.
 
@@ -118,7 +118,7 @@ cache that works has four places, and the tests run on that one too.
 
 The cache does not watch the memory. When texture words are written, by the PC or by the
 rasteriser drawing into what will be a texture, someone has to say so
-(`Raster.textures_changed()`, bit 1 of the control register), and the cache forgets
+(`Raster.textures_changed()`, bit 1 of the control register), and the cache flushes
 everything: 512 clocks. A count of blocks fetched since then can be read back.
 
 ## The queue: how pixels wait without stopping the pipeline
@@ -165,7 +165,7 @@ ask 6 times (8 with three solids): the demo reads the frame counter every frame 
 - **The first run of the rasteriser against the model, with the cache in:** every test that
   compares pixels passed, at both cache sizes, including the order in which blocks are
   fetched. Five failures, all in what the converted tests assumed:
-  - Reading the fetch count in the clock after the "forget" write gave the old count, 4. A
+  - Reading the fetch count in the clock after the "flush" write gave the old count, 4. A
     read does not wait for a command to finish; the test now waits.
   - I had assumed a fetch costs at least its 64 reads. Measured: 102 clocks more for 2 blocks,
     51 each (98 and 49 in the end). The walk goes on during a fetch, and the clocks it loses anyway at each row's end
@@ -198,12 +198,12 @@ ask 6 times (8 with three solids): the demo reads the frame counter every frame 
     one is enough: the last write is in the clock after the state has moved on, and a lookup
     in that clock would read the old value. The counter is gone, a fetch is two clocks
     shorter, and removing the one clock that is left is caught (after a fetch at once; after
-    forgetting only when I added a lookup, in the first clock that the cache is free, of the
+    a flush only when I added a lookup, in the first clock that the cache is free, of the
     place that is emptied last).
-  - **The texel's address ignored whether the texture has smaller copies: nothing noticed**,
-    rightly. Without copies the level is always 0, which has no larger picture before it. The
-    input is gone.
-  - **Forgetting and a miss in the same clock**: cannot happen. Left.
+  - **The texel's address ignored whether the texture has mip levels: nothing noticed**,
+    rightly. Without mip levels the level is always 0, which has no larger picture before it.
+    The input is gone.
+  - **A flush and a miss in the same clock**: cannot happen. Left.
 - **`make check`**: lint, 68 tests (63 before: the cache alone, three for the link's pacing
   with a stand-in for the worst board there could be, one for the library's texture calls),
   42 proofs (39: the queue's three). All passing.
@@ -218,12 +218,12 @@ Simulated, memory answering each read after 2 to 6 clocks:
 | Textured and filtered, 4 blocks to fetch | 3399 + 296 | 74 a block |
 | The same drawn twice | 2 × 3399 + 296 | the second time costs nothing |
 | In perspective | 3399 + 284 | 71 a block |
-| From the smaller copies, 2 blocks | 3399 + 98 | 49 a block |
+| From the mip levels, 2 blocks | 3399 + 98 | 49 a block |
 
 (Before the settling time was cut, below: 304, 304, 292 and 102.)
 
 With the real SDRAM controller and the SDRAM model, in the whole-system simulation: 302 clocks
-of reading for 4 blocks, 75.5 each, and two more for each to finish: 77. Forgetting everything
+of reading for 4 blocks, 75.5 each, and two more for each to finish: 77. Flushing everything
 takes 513. I could not time a fetch on the board: the serial line's
 round trip is a millisecond, a fetch is under a microsecond, and the FPGA spends most of its
 time waiting for bytes whatever the cache does.

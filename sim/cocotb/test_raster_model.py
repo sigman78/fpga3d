@@ -2,11 +2,11 @@
 setup, without any simulator.
 
 The model (sim/models/raster_model.py) steps along edges with whole numbers
-and remainders, and steps depth and colour by constants; the setup
-(sw/host/raster.py) works those numbers out. Here the two together are
-compared with the plainest statement of what a triangle is: for every pixel,
-is its centre inside, by the three edge equations, and what is the value of
-the plane through the corners there, in exact arithmetic.
+and remainders, and interpolates depth and colour with constant gradients;
+the setup (sw/host/raster.py) works those numbers out. Here the two together
+are compared with the plainest statement of what a triangle is: for every
+pixel, is its centre inside, by the three edge equations, and what is the
+value of the plane through the vertices there, in exact arithmetic.
 """
 
 import math
@@ -26,34 +26,35 @@ import raster  # noqa: E402
 import raster_model as rm  # noqa: E402
 
 SUB, HALF = raster.SUB, raster.HALF
-FEATURES = rm.MODE_MASK & ~(rm.MODE_CORNERS | rm.MODE_VALUES)      # every mode bit that is about what is drawn
+FEATURES = rm.MODE_MASK & ~(rm.MODE_EDGE_SETUP | rm.MODE_ATTR_SETUP)      # every mode bit that is about what is drawn
 
-# Every test here runs four times: with a triangle sent as its rows and
-# edges and its values' steps, all ready to step with ("edges", the first
-# list there was); with its three corners in place of rows and edges, the
-# model working those out as the FPGA does ("corners", docs/edges-in-fpga.md);
-# with each value as it is at the corners, the model working the steps
-# out too ("values", docs/values-in-fpga.md); and with its three corners
-# written into the model's memory of corners and drawn by their numbers
-# ("kept", docs/corners-kept.md). setup() below makes the model
-# and the library for the way of the moment. A test that is about one way's
-# words, or goes all ways by itself, says so with @once.
-WAYS = raster.WAYS
-assert WAYS == ("edges", "corners", "values", "kept")
-WAY = "edges"
+# Every test here runs four times, once in each submission format: with a
+# triangle sent as its edge parameters and its attributes' gradients, all
+# ready to rasterise with ("gradients", the first list there was); with its
+# three vertex positions in place of the edge parameters, the model working
+# those out as the FPGA does ("positions", docs/edge-setup.md); with each
+# attribute as it is at the vertices, the model working the gradients out
+# too ("vertices", docs/attribute-setup.md); and with its three vertices
+# written into the model's vertex buffer and drawn by their indices
+# ("indexed", docs/vertex-buffer.md). setup() below makes the model and the
+# library for the format of the moment. A test that is about one format's
+# words, or goes through all formats by itself, says so with @once.
+FORMATS = raster.FORMATS
+assert FORMATS == ("gradients", "positions", "vertices", "indexed")
+FORMAT = "gradients"
 
 
 @pytest.fixture(autouse=True)
-def each_way(request):
-    global WAY
-    WAY = request.param
+def each_format(request):
+    global FORMAT
+    FORMAT = request.param
     yield
-    WAY = "edges"
+    FORMAT = "gradients"
 
 
 def pytest_generate_tests(metafunc):
-    ways = WAYS[:1] if metafunc.definition.get_closest_marker("once") else WAYS
-    metafunc.parametrize("each_way", ways, ids=ways, indirect=True)
+    ways = FORMATS[:1] if metafunc.definition.get_closest_marker("once") else FORMATS
+    metafunc.parametrize("each_format", ways, ids=ways, indirect=True)
 
 
 once = pytest.mark.once
@@ -111,7 +112,7 @@ def setup(width=64, height=48, base=0, depth_words=rm.DEPTH_WORDS, tex_bits=rm.T
     model = rm.RasterModel(mem, depth_words, tex_bits)
     link = ModelLink(model)
     r = raster.Raster(link, base, width, height)
-    r.send_as(WAY)
+    r.send_as(FORMAT)
     return mem, model, link, r
 
 
@@ -147,7 +148,7 @@ def area2(a, b, c):
 
 def plane_at(a, b, c, values, px, py):
     """The exact value at a pixel's centre of the plane that has `values` at
-    the three corners."""
+    the three vertices."""
     va, vb, vc = values
     per_x = Fraction((vb - va) * (c[1] - a[1]) - (vc - va) * (b[1] - a[1]), area2(a, b, c))
     per_y = Fraction((vc - va) * (b[0] - a[0]) - (vb - va) * (c[0] - a[0]), area2(a, b, c))
@@ -213,7 +214,7 @@ def test_triangles_sharing_edges_share_no_pixels():
         r.depth(test=False, write=False)
         step = rng.choice([5, 9, 17])
         cols, rows = width // step + 4, height // step + 4    # reaches past every side of the surface
-        snap = rng.choice([1, 2, 16])   # some sheets with corners on pixel centres
+        snap = rng.choice([1, 2, 16])   # some sheets with vertices on pixel centres
         grid = [[((i - 1) * step + round(rng.uniform(-0.45, 0.45) * step * snap) / snap + 0.5 * (snap == 1),
                   (j - 1) * step + round(rng.uniform(-0.45, 0.45) * step * snap) / snap + 0.5 * (snap == 1), 0)
                  for i in range(cols)] for j in range(rows)]
@@ -221,15 +222,15 @@ def test_triangles_sharing_edges_share_no_pixels():
         for j in range(rows - 1):
             for i in range(cols - 1):
                 p, q, s, t = grid[j][i], grid[j][i + 1], grid[j + 1][i], grid[j + 1][i + 1]
-                # Cut the four-cornered cell along either diagonal; if moving
-                # the corners about has dented it, only one of them is inside.
+                # Cut the four-sided cell along either diagonal; if moving its
+                # vertices about has dented it, only one of them is inside.
                 cuts = [[(p, q, s), (q, t, s)], [(p, q, t), (p, t, s)]]
                 rng.shuffle(cuts)
                 triangles += next(cut for cut in cuts if all(area2(*tri) > 0 for tri in cut))
         rng.shuffle(triangles)
         for tri in triangles:
             tri = list(tri)
-            rng.shuffle(tri)             # the order of the corners must not matter
+            rng.shuffle(tri)             # the order of the vertices must not matter
             if n % 2:
                 r.triangle(*tri, color=rng.randrange(65536))
             else:                        # nor whether the colour changes across it
@@ -356,7 +357,7 @@ def test_colours_follow_the_plane():
             for part, shift in enumerate((3, 2, 3)):
                 exact = plane_at(a, b, c, [colour[part] for colour in colours], addr % width, addr // width)
                 # The 8-bit value is the exact one rounded, give or take the
-                # steps' rounding; the memory gets its upper bits.
+                # gradients' rounding; the memory gets its upper bits.
                 low, high = math.floor(exact + Fraction(1, 4)), math.floor(exact + Fraction(3, 4))
                 assert low >> shift <= got[part] <= high >> shift, \
                     f"triangle {n} {tri} {colours}: part {part} is {got[part]} at {addr}, exactly {float(exact)}"
@@ -474,7 +475,7 @@ def test_flat_colour():
     for color in (0x0000, 0xFFFF, 0x1234, 0xF81F, 0x07E0, 0x8410):
         r.triangle((0, 0, 0), (8, 0, 0), (0, 8, 0), color=color)
         assert set(mem.values()) == {color}
-    # Also after a triangle with a colour per corner.
+    # Also after a triangle with a colour per vertex.
     r.triangle((0, 0, 0), (8, 0, 0), (0, 8, 0), colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)])
     assert len(set(mem.values())) > 10
     r.triangle((0, 0, 0), (8, 0, 0), (0, 8, 0), color=0x4321)
@@ -498,7 +499,7 @@ def test_parameter_list():
     assert set(mem.values()) == {9}
     assert link.read(raster.RAST_DST_SIZE) == 12 << 16 | 16 and link.read(raster.RAST_MODE) == 0
 
-    # With shading on the list is longer: three more values of six words each.
+    # With shading on the list is longer: three more attributes of six words each.
     shaded = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0), colors=[(255, 255, 255)] * 3)
     assert len(shaded) == 43 == rm.list_length(rm.MODE_SHADE) and shaded[:25] == words
     mem.clear()
@@ -561,7 +562,7 @@ def test_parameter_list():
     r.send(words)
     assert len(mem) == 28
 
-    # With MIP levels, one more word at the very end, word 61: after word 54
+    # With mip levels, one more word at the very end, word 61: after word 54
     # if there is no perspective. Without texture the bit adds none.
     small = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0), uvs=uvs, mip=0)
     assert len(small) == 38 == rm.list_length(rm.MODE_TEXTURE | rm.MODE_MIP) and small[:37] == textured
@@ -614,9 +615,9 @@ def edge_walk(words, rows):
 
 
 def corner_cases(rng, count):
-    """Triangles in sub-pixels for the set-up from corners: around a small
-    surface, over the whole range of the numbers, with flat tops and
-    bottoms, thin ones, ones without area or without a row."""
+    """Triangles in sub-pixels for edge setup: around a small surface,
+    over the whole range of the coordinates, with flat tops and bottoms,
+    thin ones, degenerate ones (without area) and ones without a row."""
     limit = raster.MAX_COORD
     for n in range(count):
         kind = rng.choice(["near", "near", "far", "ends", "flat", "thin", "line", "between rows"])
@@ -644,18 +645,18 @@ def corner_cases(rng, count):
 
 
 @once
-def test_corners_give_the_library_s_edges():
-    """Rows and edges worked out from the corners, as the FPGA is to do it
-    (the model's corner_words), against the library's words: the same
-    direction, rows and steps, and each edge at the same pixel in every row.
-    (The remainders are other numbers: the library divides them by what
-    they have in common, the FPGA counts in 1/dy of a pixel.)"""
+def test_edge_setup_gives_the_library_s_edges():
+    """Edge parameters worked out from the vertex positions, as the FPGA is
+    to do it (the model's edge_setup_words), against the library's words:
+    the same direction, rows and steps, and each edge at the same pixel in
+    every row. (The remainders are other numbers: the library divides them
+    by what they have in common, the FPGA counts in 1/dy of a pixel.)"""
     rng = random.Random(17)
     drawn = nothing = rows_walked = 0
     for tri, height in corner_cases(rng, 30000):
         ordered = sorted(tri, key=lambda v: (v[1], v[0]))
-        corners = [part & 0xFFFF for v in ordered for part in v]
-        got = rm.corner_words(corners, height)
+        verts = [part & 0xFFFF for v in ordered for part in v]
+        got = rm.edge_setup_words(verts, height)
         words = raster.triangle_words(*[(x, y, 0) for x, y in tri], height=height)
         assert (got is None) == (words is None), (tri, height)
         if got is None:
@@ -673,13 +674,13 @@ def test_corners_give_the_library_s_edges():
             assert (x, step) == (theirs[0], theirs[1]) and e < d and n < d, (tri, height)      # what rast_edge asks of its user
             assert edge_walk(mine, rows) == edge_walk(theirs, rows), (tri, height)
             rows_walked += rows
-        # Two corners with one y may come in either order: the same rows,
+        # Two vertices with one y may come in either order: the same rows,
         # and in each row the same two ends (which of them is the long
         # edge's changes, and the direction with it).
         if ordered[0][1] == ordered[1][1] or ordered[1][1] == ordered[2][1]:
             i = 0 if ordered[0][1] == ordered[1][1] else 1
             other = ordered[:i] + [ordered[i + 1], ordered[i]] + ordered[i + 2:]
-            swapped = rm.corner_words([part & 0xFFFF for v in other for part in v], height)
+            swapped = rm.edge_setup_words([part & 0xFFFF for v in other for part in v], height)
 
             def ends(w):
                 long_edge = edge_walk(w[4:9], w[2] + w[3])
@@ -690,18 +691,18 @@ def test_corners_give_the_library_s_edges():
 
 
 @once
-def test_the_list_from_corners():
-    """The list that begins with the corners: its length, its count, what
-    is not drawn, and the same picture as the list of rows and edges."""
-    assert [rm.list_length(rm.MODE_CORNERS | mode) for mode in (0, rm.MODE_SHADE, rm.MODE_TEXTURE, FEATURES)] == [12, 30, 24, 49]
+def test_the_list_of_positions():
+    """The list that begins with the vertex positions: its length, its count,
+    what is not drawn, and the same picture as the list of edge parameters."""
+    assert [rm.list_length(rm.MODE_EDGE_SETUP | mode) for mode in (0, rm.MODE_SHADE, rm.MODE_TEXTURE, FEATURES)] == [12, 30, 24, 49]
 
     def models(width=64, height=48):
         out = []
-        for corners in (False, True):
+        for verts in (False, True):
             mem = CountingMemory()
             model = rm.RasterModel(mem)
             r = raster.Raster(ModelLink(model), 0, width, height)
-            r.corners(corners)
+            r.edge_setup(verts)
             r.clear_depth()
             out.append((mem, model, r))
         return out
@@ -709,10 +710,10 @@ def test_the_list_from_corners():
     # The mode register keeps thirteen bits, this one the twelfth.
     (_, plain, _), (mem, model, r) = models()
     plain.write(rm.MODE, 0xFFFFFFFF)
-    assert plain.read(rm.MODE) == rm.MODE_MASK == 0x1FFF and model.mode & rm.MODE_CORNERS and not r._mode & ~rm.MODE_MASK
+    assert plain.read(rm.MODE) == rm.MODE_MASK == 0x1FFF and model.mode & rm.MODE_EDGE_SETUP and not r._mode & ~rm.MODE_MASK
 
-    # The count: six corner words, then word 19.
-    words = raster.triangle_words((16, 16, 5), (16 * 30, 16 * 2, 5), (16 * 3, 16 * 40, 5), corners=True)
+    # The count: six words of vertex positions, then word 19.
+    words = raster.triangle_words((16, 16, 5), (16 * 30, 16 * 2, 5), (16 * 3, 16 * 40, 5), edge_setup=True)
     assert len(words) == 12 and words[:6] == [16, 16, 16 * 30, 16 * 2, 16 * 3, 16 * 40]
     for n, word in enumerate(words):
         assert model.read(rm.PARAM) == (n if n < 6 else n + 13) and not mem
@@ -720,26 +721,26 @@ def test_the_list_from_corners():
     assert model.read(rm.PARAM) == 0 and len(mem) > 300 and model.read(rm.TRIANGLES) == 1
     assert model.params[:rm.P_Z] == raster.triangle_words((16, 16, 5), (16 * 30, 16 * 2, 5), (16 * 3, 16 * 40, 5))[:4] + model.params[4:rm.P_Z]
 
-    # Not drawn and not counted: corners out of order, on one line, between two rows, off the surface.
+    # Not drawn and not counted: vertices out of order, on one line, between two rows, off the surface.
     # (Without the depth test: these lists have the depth words of the triangle above.)
     mem.clear()
-    model.write(rm.MODE, rm.MODE_CORNERS)
-    for corners in ([16, 16 * 9, 16 * 30, 16 * 2, 16 * 3, 16 * 40],                 # the first is below the second
+    model.write(rm.MODE, rm.MODE_EDGE_SETUP)
+    for verts in ([16, 16 * 9, 16 * 30, 16 * 2, 16 * 3, 16 * 40],                 # the first is below the second
                     [16, 16, 16 * 30, 16 * 20, 16 * 3, 16 * 4],                      # the second is below the third
                     [0, 0, 160, 160, 320, 320],                                      # on one line
                     [0, 9, 300, 10, 100, 23],                                        # no row's centre between
                     [0, -900, 300, -400, 100, -8 & 0xFFFF],                          # above the surface
                     [0, 16 * 48, 300, 16 * 60, 100, 16 * 70]):                       # below it
-        for word in [part & 0xFFFF for part in corners] + words[6:]:
+        for word in [part & 0xFFFF for part in verts] + words[6:]:
             model.write(rm.PARAM, word)
-        assert model.read(rm.PARAM) == 0 and not mem and model.read(rm.TRIANGLES) == 1, corners
+        assert model.read(rm.PARAM) == 0 and not mem and model.read(rm.TRIANGLES) == 1, verts
     # The height is the surface's when the list is complete: one row more, and the last of these has a row.
     model.write(rm.DST_SIZE, 49 << 16 | 64)
     for word in [0, 16 * 48, 300, 16 * 60, 100, 16 * 70] + words[6:]:
         model.write(rm.PARAM, word)
     assert mem and all(addr // 64 == 48 for addr in mem) and model.read(rm.TRIANGLES) == 2
 
-    # The same picture both ways: memory, the order of the writes, depths, counters.
+    # The same picture in both formats: memory, the order of the writes, depths, counters.
     rng = random.Random(23)
     (mem_a, model_a, r_a), (mem_b, model_b, r_b) = models()
     picture = raster.texture_crate(32)
@@ -773,7 +774,7 @@ def test_the_list_from_corners():
     assert sent[0] - sent[1] == 13 * model_a.counters[rm.TRIANGLES]            # 13 words less a triangle
 
 
-VALUES = rm.MODE_CORNERS | rm.MODE_VALUES
+FULL_SETUP = rm.MODE_EDGE_SETUP | rm.MODE_ATTR_SETUP
 
 
 def in_the_list(words, mode):
@@ -789,12 +790,12 @@ def in_the_list(words, mode):
     return params, places
 
 
-def exact_six(corners, height, values, half):
-    """A stepped value's six words in whole numbers of any size (class
+def exact_six(verts, height, values, half):
+    """An interpolant's six words in whole numbers of any size (class
     Whole of the study, the reference of the rule of precision), for
-    `values` in 1/65536 at the corners, which are in order from the top."""
+    `values` in 1/65536 at the vertices, which are in order from the top."""
     import setup_study
-    a, b, c = corners
+    a, b, c = verts
     top = max(raster.first_row(a[1]), 0)
     major = raster.Edge(a, c)
     x_first = major.at_row(top)[0] - (1 if area2(a, b, c) < 0 else 0)
@@ -802,53 +803,53 @@ def exact_six(corners, height, values, half):
 
 
 @once
-def test_values_at_the_corners_give_the_exact_words():
-    """A stepped value's six words worked out from what it is at the three
-    corners, as the FPGA is to do it (the model's value_words), against the
-    exact arithmetic on the same corner values: the same words, every one,
-    for the thinnest triangle too. And what the library puts into the list
-    is each value as it was given: depth and colour as they are, the
-    texture's numbers rounded to 2**-16."""
+def test_vertex_attributes_give_the_exact_words():
+    """An interpolant's six words worked out from what the attribute is at
+    the three vertices, as the FPGA is to do it (the model's
+    attr_setup_words), against the exact arithmetic on the same per-vertex
+    values: the same words, every one, for the thinnest triangle too. And
+    what the library puts into the list is each attribute as it was given:
+    depth and colour as they are, the texture coordinates rounded to 2**-16."""
     import setup_study
 
-    seen = {"triangles": 0, "values": 0, "nothing": 0, "wrap": 0, "differ": 0}
+    seen = {"triangles": 0, "vertices": 0, "nothing": 0, "wrap": 0, "differ": 0}
 
     def check(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=None, mip=None):
         args = (a, b, c, colors, uvs, height, ws, wrap, mip)
-        sent, plain = raster.triangle_words(*args, values=True), raster.triangle_words(*args)
+        sent, plain = raster.triangle_words(*args, attr_setup=True), raster.triangle_words(*args)
         assert (sent is None) == (plain is None), args
         if sent is None:
             seen["nothing"] += 1
             return
-        mode = VALUES | (rm.MODE_SHADE if colors else 0) | (rm.MODE_TEXTURE if uvs else 0) | (
+        mode = FULL_SETUP | (rm.MODE_SHADE if colors else 0) | (rm.MODE_TEXTURE if uvs else 0) | (
             rm.MODE_PERSP if uvs and ws else 0) | (rm.MODE_MIP if uvs and mip is not None else 0)
         assert len(sent) == rm.list_length(mode) and all(0 <= word <= 0xFFFF for word in sent), args
         params, _places = in_the_list(sent, mode)
-        head = rm.corner_words(params[:6], height)
-        assert head == rm.corner_words(raster.triangle_words(*args, corners=True)[:6], height) and head[:4] == plain[:4]
+        head = rm.edge_setup_words(params[:6], height)
+        assert head == rm.edge_setup_words(raster.triangle_words(*args, edge_setup=True)[:6], height) and head[:4] == plain[:4]
 
-        # What was given, corner by corner from the top, as it should have arrived.
+        # What was given, vertex by vertex from the top, as it should have arrived.
         order = sorted(range(3), key=lambda i: ((a, b, c)[i][1], (a, b, c)[i][0]))
-        corners = [(a, b, c)[i] for i in order]
-        given = [(rm.P_Z, [corner[2] << 16 for corner in corners], True)]
+        verts = [(a, b, c)[i] for i in order]
+        given = [(rm.P_Z, [vert[2] << 16 for vert in verts], True)]
         if colors:
             given += [(place, [colors[i][part] << 16 for i in order], True) for part, place in enumerate((rm.P_R, rm.P_G, rm.P_B))]
         if uvs:
             stepped = raster.perspective_values(uvs, ws, wrap) if ws else list(zip(*uvs))
             given += [(place, [math.floor(part[i] * 65536 + 0.5) for i in order], False)
                       for part, place in zip(stepped, (rm.P_U, rm.P_V, rm.P_Q))]
-        assert rm.corner_values(params, mode) == given, args
+        assert rm.vertex_attrs(params, mode) == given, args
 
         made = list(params)
         for place, values, half in given:
-            got = rm.value_words(params[:6], head, values, half)
-            assert got == exact_six(corners, height, values, half), f"the value at {place}: {args}"
+            got = rm.attr_setup_words(params[:6], head, values, half)
+            assert got == exact_six(verts, height, values, half), f"the value at {place}: {args}"
             made[place:place + 6] = got
-            seen["values"] += 1
-            seen["wrap"] += not steps_fit(corners, values)
+            seen["vertices"] += 1
+            seen["wrap"] += not steps_fit(verts, values)
         # Depth and colour: the words of the list of today, within the rule
-        # (they are the same ones: counted, and looked at below). The level's
-        # word: the same.
+        # (they are the same ones: counted, and looked at below). The LOD
+        # base: the same.
         for i in range(19, 43 if colors else 25, 2):
             apart = (setup_study.signed(made[i], made[i + 1]) - setup_study.signed(plain[i], plain[i + 1]) + (1 << 31)) % (1 << 32) - (1 << 31)
             assert abs(apart) <= 1, args
@@ -857,18 +858,18 @@ def test_values_at_the_corners_give_the_exact_words():
             assert sent[-1] == plain[-1]
         seen["triangles"] += 1
 
-    def steps_fit(corners, values):
-        """Whether a value's steps per pixel and straight down fit 32 bits.
-        (Not so for a steep value on a narrow triangle: the words are then
-        the low 32 bits, as the exact ones are.)"""
-        a, b, c = corners
+    def steps_fit(verts, values):
+        """Whether an attribute's gradients per pixel and straight down fit
+        32 bits. (Not so for a steep attribute on a narrow triangle: the
+        words are then the low 32 bits, as the exact ones are.)"""
+        a, b, c = verts
         area = abs(area2(a, b, c))
         across = (values[1] - values[0]) * (c[1] - a[1]) - (values[2] - values[0]) * (b[1] - a[1])
         down = (values[2] - values[0]) * (b[0] - a[0]) - (values[1] - values[0]) * (c[0] - a[0])
         return all(-(1 << 31) <= (2 * SUB * abs(part) + area) // (2 * area) < 1 << 31 for part in (across, down))
 
     rng = random.Random(29)
-    for kind in ("on screen", "extreme"):       # each with depth, colours, a texture in perspective, levels
+    for kind in ("on screen", "extreme"):       # each with depth, colours, a texture in perspective, mip levels
         for args in setup_study.random_triangles(rng, 1500, kind):
             check(*args)
     # Without shading, texture or perspective, and with each alone; triangles with no pixels too.
@@ -879,40 +880,41 @@ def test_values_at_the_corners_give_the_exact_words():
         uvs = [(rng.randint(-50000, 50000) / 256, rng.randint(-50000, 50000) / 256) for _ in range(3)]
         for more in ({}, {"colors": random_colours(rng)}, {"uvs": uvs}, {"uvs": uvs, "mip": 0}, {"uvs": uvs, "ws": [rng.uniform(1, 30) for _ in range(3)]}):
             check(*tri, height=240, **more)
-    assert seen["triangles"] > 9000 and seen["values"] > 40000 and seen["nothing"] > 10 and seen["wrap"] > 100, seen
+    assert seen["triangles"] > 9000 and seen["vertices"] > 40000 and seen["nothing"] > 10 and seen["wrap"] > 100, seen
     assert seen["differ"] == 0, seen            # the library's floating point gives the exact words for these too
 
-    # Any corners and any words for the values: the hardware is sent what it
-    # is sent. Signed (S and T), not signed (Q), and 16 bits with the half.
+    # Any vertex positions and any words for the attributes: the hardware is
+    # sent what it is sent. Signed (S and T), not signed (Q), and 16 bits
+    # with the half.
     drawn = 0
     for tri, height in corner_cases(rng, 6000):
-        corners = sorted(tri, key=lambda v: (v[1], v[0]))
-        words = [part & 0xFFFF for v in corners for part in v]
-        head = rm.corner_words(words, height)
+        verts = sorted(tri, key=lambda v: (v[1], v[0]))
+        words = [part & 0xFFFF for v in verts for part in v]
+        head = rm.edge_setup_words(words, height)
         if head is None:
             continue
         drawn += 1
         ends = [0, 1, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF]
         whole = [rng.choice(ends + [rng.getrandbits(32)] * 5) for _ in range(3)]
         for values, half in ((whole, False), ([rm.signed32(value) for value in whole], False), ([(value & 0xFFFF) << 16 for value in whole], True)):
-            assert rm.value_words(words, head, values, half) == exact_six(corners, height, values, half), (tri, height, values)
+            assert rm.attr_setup_words(words, head, values, half) == exact_six(verts, height, values, half), (tri, height, values)
     assert drawn > 3000
 
 
 @once
-def test_the_list_of_values_at_the_corners():
-    """The list that has each value as it is at the corners: its length,
-    its count, what the mode register keeps, what is not drawn, and the
-    same picture as the other two lists, and as kept corners drawn by their
-    numbers."""
+def test_the_list_of_vertices():
+    """The list that has each attribute as it is at the vertices: its
+    length, its count, what the mode register keeps, what is not drawn, and
+    the same picture as the other two lists, and as vertices in the vertex
+    buffer drawn by their indices."""
     shade, texture, persp, mip = rm.MODE_SHADE, rm.MODE_TEXTURE, rm.MODE_PERSP, rm.MODE_MIP
-    assert [rm.list_length(VALUES | mode) for mode in (0, shade, texture, texture | persp, shade | texture | persp | mip)] == [9, 15, 21, 27, 34]
+    assert [rm.list_length(FULL_SETUP | mode) for mode in (0, shade, texture, texture | persp, shade | texture | persp | mip)] == [9, 15, 21, 27, 34]
     # Bit 12 without bit 11 changes nothing, and neither changes a list's last place but for depth and colour alone.
     for mode in range(0, 256, 4):
-        assert rm.list_length(rm.MODE_VALUES | mode) == rm.list_length(mode) and rm.last_word(rm.MODE_VALUES | mode) == rm.last_word(mode)
-        assert rm.last_word(VALUES | mode) == (rm.last_word(mode) if mode & texture else 30 if mode & shade else 21)
+        assert rm.list_length(rm.MODE_ATTR_SETUP | mode) == rm.list_length(mode) and rm.last_word(rm.MODE_ATTR_SETUP | mode) == rm.last_word(mode)
+        assert rm.last_word(FULL_SETUP | mode) == (rm.last_word(mode) if mode & texture else 30 if mode & shade else 21)
         # The count goes up and stays in the list, whatever the mode is at each word.
-        for way in (0, rm.MODE_CORNERS, rm.MODE_VALUES, VALUES):
+        for way in (0, rm.MODE_EDGE_SETUP, rm.MODE_ATTR_SETUP, FULL_SETUP):
             for count in range(rm.last_word(mode | way)):
                 assert count < rm.next_place(count, mode | way) < rm.PARAMS
 
@@ -925,15 +927,15 @@ def test_the_list_of_values_at_the_corners():
         return mem, model, r
 
     # The mode register keeps bit 12, the highest it has.
-    (_, _, r_plain), (mem, model, r) = made("corners"), made("values")
-    assert r._mode & VALUES == VALUES and r_plain._mode & VALUES == rm.MODE_CORNERS
-    r.values(False)
-    assert model.read(rm.MODE) & VALUES == rm.MODE_CORNERS                # values off: the corners stay
-    r.values()
-    r.corners(False)
-    assert model.read(rm.MODE) & VALUES == 0                              # corners off: the values go too
-    r.values()
-    assert model.read(rm.MODE) & VALUES == VALUES
+    (_, _, r_plain), (mem, model, r) = made("positions"), made("vertices")
+    assert r._mode & FULL_SETUP == FULL_SETUP and r_plain._mode & FULL_SETUP == rm.MODE_EDGE_SETUP
+    r.attr_setup(False)
+    assert model.read(rm.MODE) & FULL_SETUP == rm.MODE_EDGE_SETUP                # attribute setup off: edge setup stays
+    r.attr_setup()
+    r.edge_setup(False)
+    assert model.read(rm.MODE) & FULL_SETUP == 0                              # edge setup off: attribute setup goes too
+    r.attr_setup()
+    assert model.read(rm.MODE) & FULL_SETUP == FULL_SETUP
     model.write(rm.MODE, 0xFFFFFFFF)
     assert model.read(rm.MODE) == 0x1FFF
 
@@ -946,11 +948,11 @@ def test_the_list_of_values_at_the_corners():
                                ({"uvs": uvs, "mip": 0}, texture | mip, [19, 20, 21, *range(43, 55), 61]),
                                ({"uvs": uvs, "ws": ws}, texture | persp, [19, 20, 21, *range(43, 61)]),
                                ({"colors": colors, "uvs": uvs, "ws": ws, "mip": 0}, shade | texture | persp | mip, [19, 20, 21, *range(25, 31), *range(43, 62)])):
-        words = raster.triangle_words(*tri, **more, values=True)
-        assert in_the_list(words, VALUES | mode)[1] == [*range(6), *places], more
+        words = raster.triangle_words(*tri, **more, attr_setup=True)
+        assert in_the_list(words, FULL_SETUP | mode)[1] == [*range(6), *places], more
         mem.clear()
         model.write(rm.CTRL, rm.CTRL_ZERO | rm.CTRL_CLEAR_DEPTH)
-        model.write(rm.MODE, VALUES | mode | rm.MODE_DEPTH_TEST | rm.MODE_DEPTH_WRITE)
+        model.write(rm.MODE, FULL_SETUP | mode | rm.MODE_DEPTH_TEST | rm.MODE_DEPTH_WRITE)
         for place, word in zip([*range(6), *places], words):
             assert model.read(rm.PARAM) == place and not mem
             model.write(rm.PARAM, word)
@@ -962,43 +964,43 @@ def test_the_list_of_values_at_the_corners():
             assert model.params[rm.P_R:rm.P_R + 18] == today[25:43]
         if "uvs" in more and "ws" not in more:                                        # (u and v here are whole numbers of texels)
             assert model.params[rm.P_U:rm.P_U + 12] == today[-13:-1] if "mip" in more else model.params[rm.P_U:rm.P_U + 12] == today[-12:]
-    assert words[6:9] == [5, 7, 9] and words[9:15] == [255 << 8, 9, 255, 8, 1 << 8 | 2, 3]   # (the corners are in order as given)
+    assert words[6:9] == [5, 7, 9] and words[9:15] == [255 << 8, 9, 255, 8, 1 << 8 | 2, 3]   # (the vertices are in order as given)
 
-    # Not drawn and not counted: corners out of order, on one line, between two rows, off the surface.
+    # Not drawn and not counted: vertices out of order, on one line, between two rows, off the surface.
     mem.clear()
-    model.write(rm.MODE, VALUES)
-    words = raster.triangle_words(*tri, values=True)
-    for corners in ([16, 16 * 9, 16 * 30, 16 * 2, 16 * 3, 16 * 40], [0, 0, 160, 160, 320, 320], [0, 9, 300, 10, 100, 23],
+    model.write(rm.MODE, FULL_SETUP)
+    words = raster.triangle_words(*tri, attr_setup=True)
+    for verts in ([16, 16 * 9, 16 * 30, 16 * 2, 16 * 3, 16 * 40], [0, 0, 160, 160, 320, 320], [0, 9, 300, 10, 100, 23],
                     [0, -900, 300, -400, 100, -8 & 0xFFFF], [0, 16 * 48, 300, 16 * 60, 100, 16 * 70]):
-        for word in [part & 0xFFFF for part in corners] + words[6:]:
+        for word in [part & 0xFFFF for part in verts] + words[6:]:
             model.write(rm.PARAM, word)
-        assert model.read(rm.PARAM) == 0 and not mem and model.read(rm.TRIANGLES) == 1, corners
-    assert model.nothing == 5
+        assert model.read(rm.PARAM) == 0 and not mem and model.read(rm.TRIANGLES) == 1, verts
+    assert model.rejected == 5
 
-    # Bit 12 without bit 11: the list of rows and edges, as if the bit were not there.
+    # Bit 12 without bit 11: the list of edge parameters, as if the bit were not there.
     words = raster.triangle_words(*tri, colors=colors)
-    model.write(rm.MODE, rm.MODE_VALUES | shade)
+    model.write(rm.MODE, rm.MODE_ATTR_SETUP | shade)
     for n, word in enumerate(words):
         assert model.read(rm.PARAM) == n
         model.write(rm.PARAM, word)
     assert model.read(rm.PARAM) == 0 and len(mem) > 300 and model.read(rm.TRIANGLES) == 2 and model.params[:len(words)] == words
 
-    # The same picture all four ways: memory, the order of the writes,
+    # The same picture in all four formats: memory, the order of the writes,
     # depths, counters. Depth, colour, and a texture without perspective
     # whose u and v are what the list can carry (the library rounds them to
-    # 1/256 of a texel): there the corner values as sent are the values as
-    # given. (In perspective S, T and Q are rounded at the corners, and a
-    # pixel may get another texel than it gets today: the other tests of
+    # 1/256 of a texel): there the per-vertex values as sent are the values
+    # as given. (In perspective S, T and Q are rounded at the vertices, and
+    # a pixel may get another texel than it gets today: the other tests of
     # this file say what a pixel must show, and run with this list too.)
     rng = random.Random(31)
-    all_ways = [made(way) for way in WAYS]
+    all_formats = [made(way) for way in FORMATS]
     picture = raster.texture_crate(32)
-    for mem_x, _, r_x in all_ways:
+    for mem_x, _, r_x in all_formats:
         for n, word in enumerate(raster.texture_words(picture)):
             dict.__setitem__(mem_x, 0x10000 + n, word)
         r_x.texture(0x10000, 32, levels=True)
         r_x.dither(True)
-    sent = [0] * len(WAYS)
+    sent = [0] * len(FORMATS)
     for n in range(600):
         tri = random_triangle(rng, 64, 48)
         more = {}
@@ -1007,19 +1009,19 @@ def test_the_list_of_values_at_the_corners():
         if rng.random() < 0.6:
             more["uvs"] = [(rng.uniform(-40, 80), rng.uniform(-40, 80)) for _ in range(3)]
         if n % 50 == 0:
-            for _, _, r_x in all_ways:
+            for _, _, r_x in all_formats:
                 r_x.filter(n % 100 == 0)
                 r_x.trilinear(n % 150 == 0)
                 r_x.depth(test=n % 200 != 0)
         color = rng.randrange(65536)
-        for i, (_, _, r_x) in enumerate(all_ways):
+        for i, (_, _, r_x) in enumerate(all_formats):
             before = len(r_x.link.sent)
             r_x.triangle(*tri, color=color, **more)
             sent[i] += len(r_x.link.sent) - before
-    (mem_a, model_a, _) = all_ways[0]
-    for mem_x, model_x, _ in all_ways[1:]:
+    (mem_a, model_a, _) = all_formats[0]
+    for mem_x, model_x, _ in all_formats[1:]:
         assert mem_x == mem_a and mem_x.log == mem_a.log and model_x.depth == model_a.depth and model_x.counters == model_a.counters
-    # (Kept corners with nothing shared are a few words more than the list of values: the three numbers.)
+    # (Indexed triangles with nothing shared are a few words more than the list of vertices: the three indices.)
     assert len(mem_a.log) > 20000 and model_a.counters[rm.TRIANGLES] > 400 and sent[0] > sent[1] > sent[2] and sent[3] > sent[2]
 
 
@@ -1031,18 +1033,18 @@ def thinner_than_a_pixel(a, b, c):
 
 
 @once
-def test_set_up_keeps_to_the_rule_of_precision():
+def test_setup_keeps_to_the_rule_of_precision():
     """The rule (sw/host/raster.py, "How precise"): the edges' words are
-    exact, always; a stepped value's words are within 1 in the last bit of
+    exact, always; an interpolant's words are within 1 in the last bit of
     the exact ones; for a triangle thinner than a pixel nothing is promised
-    about the stepped values. Exact is the arithmetic in whole numbers of
+    about the interpolants. Exact is the arithmetic in whole numbers of
     any size (sim/models/setup_study.py, class Whole; until 2026-12-20 the
     library did it so itself, in fractions).
 
     The library does better than the rule today: the same words for every
     triangle here, the thin ones too. So that a change for the worse within
     the rule does not pass unseen, 1 triangle in 1000 may differ at all."""
-    import setup_study      # also its random triangles: each with depth, colours, a texture in perspective, levels
+    import setup_study      # also its random triangles: each with depth, colours, a texture in perspective, mip levels
 
     seen = {"held to the rule": 0, "thin": 0, "differ": 0}
 
@@ -1062,7 +1064,7 @@ def test_set_up_keeps_to_the_rule_of_precision():
             apart = (setup_study.signed(got[i], got[i + 1]) - setup_study.signed(exact[i], exact[i + 1]) + (1 << 31)) % (1 << 32) - (1 << 31)
             assert abs(apart) <= 1, f"word {i} is {apart} from the exact one: {args} {more}"
         if len(exact) > 19 + 6 * stepped:
-            assert abs(got[-1] - exact[-1]) <= 1, f"the level's word: {args} {more}"      # sixteenths of a level
+            assert abs(got[-1] - exact[-1]) <= 1, f"the LOD base: {args} {more}"      # sixteenths of a level
         seen["differ"] += got != exact
 
     rng = random.Random(11)
@@ -1079,8 +1081,8 @@ def test_set_up_keeps_to_the_rule_of_precision():
     assert 1000 * seen["differ"] <= seen["held to the rule"], seen
 
     # A texture that does not move across the triangle: one texel all over.
-    # Its steps are 0; in floating point, in perspective, something is left
-    # over, and the library must not take the level from that.
+    # Its gradients are 0; in floating point, in perspective, something is
+    # left over, and the library must not take the LOD base from that.
     tri = [(3 * SUB, 2 * SUB, 100), (200 * SUB, 40 * SUB, 200), (60 * SUB, 180 * SUB, 300)]
     for ws in (None, [1.0, 2.7, 13.1]):
         for place in ((5, 9), (0.33203125, 47.125)):
@@ -1134,7 +1136,7 @@ def stored(red, green, blue):
 def quad(r, x0, y0, x1, y1, u0, v0, u1, v1, w=None, **more):
     """A rectangle of two triangles, with the texture's u0, v0 at its upper
     left corner and u1, v1 at its lower right. `w`: drawn with perspective,
-    every corner that far from the eye (which must change nothing: it is a
+    every vertex that far from the eye (which must change nothing: it is a
     rectangle facing the viewer)."""
     if w is not None:
         more["ws"] = [w] * 3
@@ -1143,14 +1145,14 @@ def quad(r, x0, y0, x1, y1, u0, v0, u1, v1, w=None, **more):
 
 
 # Distances from the eye for the tests that say exactly what must come out:
-# none (no perspective), and a few that all corners share.
+# none (no perspective), and a few that all vertices share.
 FACING = [None, 1, 3, 0.37, 1000]
 
 
 def test_texture_pixel_for_texel():
     """A texture drawn at its own size: every pixel is its texel, filtered or
-    not (a pixel's centre is then a texel's centre, and the mix is all that
-    one texel)."""
+    not (a pixel's centre is then a texel's centre, and the bilinear weights
+    are all on that one texel)."""
     rng = random.Random(1)
     for size in (1, 2, 4, 16, 64):
         texels = random_texture(rng, size)
@@ -1207,9 +1209,10 @@ def test_texture_repeats():
 
 def test_texture_enlarged():
     """Four, then eight pixels to a texel. Without filtering: blocks of
-    pixels. With it: the mix of the four texels around, by the distances of
-    the pixel's centre from theirs. At eight to a texel those distances are
-    odd sixteenths of a texel, which is as fine as the mix goes."""
+    pixels. With it: bilinear filtering, the weighted mean of the four texels
+    around, by the distances of the pixel's centre from theirs. At eight to
+    a texel those distances are odd sixteenths of a texel, which is as fine
+    as the weights go."""
     rng = random.Random(3)
     size = 8
     texels = random_texture(rng, size)
@@ -1234,9 +1237,9 @@ def test_texture_enlarged():
                 whole = 2 * scale
                 cx, cy = (2 * x + 1) - scale, (2 * y + 1) - scale
                 x0, y0, fx, fy = cx // whole, cy // whole, cx % whole, cy % whole
-                corners = [parts(texels[(y0 + dy) % size][(x0 + dx) % size]) for dy in (0, 1) for dx in (0, 1)]
+                verts = [parts(texels[(y0 + dy) % size][(x0 + dx) % size]) for dy in (0, 1) for dx in (0, 1)]
                 weights = [(whole - fx) * (whole - fy), fx * (whole - fy), (whole - fx) * fy, fx * fy]
-                mix = [(sum(w * corner[part] for w, corner in zip(weights, corners)) + whole * whole // 2)
+                mix = [(sum(w * vert[part] for w, vert in zip(weights, verts)) + whole * whole // 2)
                        // (whole * whole) for part in range(3)]
                 assert value == stored(*mix), f"scale {scale}, pixel {x}, {y}"
 
@@ -1249,9 +1252,9 @@ def smooth_texture(size):
 
 
 def test_texture_follows_the_plane():
-    """Any triangle, any u and v at its corners. Without filtering, a pixel
+    """Any triangle, any u and v at its vertices. Without filtering, a pixel
     whose exact u, v are not close to a texel's border has that texel. With
-    filtering on a smooth texture, it is close to the exact mix."""
+    filtering on a smooth texture, it is close to exact bilinear filtering."""
     rng = random.Random(4)
     width, height, size = 40, 30, 32
     texels = smooth_texture(size)
@@ -1275,11 +1278,11 @@ def test_texture_follows_the_plane():
                 continue
             u, v = u - Fraction(1, 2), v - Fraction(1, 2)
             x0, y0, fx, fy = math.floor(u), math.floor(v), u % 1, v % 1
-            corners = [parts(texels[(y0 + dy) % size][(x0 + dx) % size]) for dy in (0, 1) for dx in (0, 1)]
+            verts = [parts(texels[(y0 + dy) % size][(x0 + dx) % size]) for dy in (0, 1) for dx in (0, 1)]
             weights = [(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy]
             for part, shift in enumerate((3, 2, 3)):
-                exact = sum(w * corner[part] for w, corner in zip(weights, corners))
-                spread = max(corner[part] for corner in corners) - min(corner[part] for corner in corners)
+                exact = sum(w * vert[part] for w, vert in zip(weights, verts))
+                spread = max(vert[part] for vert in verts) - min(vert[part] for vert in verts)
                 got = [value >> 11, (value >> 5) & 0x3F, value & 0x1F][part]
                 # A fraction cut to sixteenths, and u, v a little off: a fifth of the way at most.
                 low, high = exact - spread / 5 - 1, exact + spread / 5 + 1
@@ -1345,7 +1348,7 @@ def test_division_is_close():
 
 def surface_at(a, b, c, values, ws, px, py):
     """The exact value at a pixel's centre of something given at the three
-    corners of a flat triangle in space, seen in perspective: value / w and
+    vertices of a flat triangle in space, seen in perspective: value / w and
     1 / w lie on planes across the screen, and the value is their quotient."""
     over_w = plane_at(a, b, c, [Fraction(value) / Fraction(w) for value, w in zip(values, ws)], px, py)
     return over_w / plane_at(a, b, c, [1 / Fraction(w) for w in ws], px, py)
@@ -1365,11 +1368,11 @@ def test_perspective_far_end_is_squeezed():
         put_texture(mem, texels)
         r.depth(test=False, write=False)
         r.texture(TEX_AT, size)
-        corners = [(0, 0, 0), (width, 0, 0), (0, height, 0), (width, height, 0)]
+        verts = [(0, 0, 0), (width, 0, 0), (0, height, 0), (width, height, 0)]
         uvs = [(0, 0), (size, 0), (0, size), (size, size)]
         for i, j, k in ((0, 1, 2), (1, 3, 2)):
             more = {"ws": [ws[i], ws[j], ws[k]]} if ws else {}
-            r.triangle(corners[i], corners[j], corners[k], uvs=[uvs[i], uvs[j], uvs[k]], **more)
+            r.triangle(verts[i], verts[j], verts[k], uvs=[uvs[i], uvs[j], uvs[k]], **more)
         assert len(mem.log) == width * height
         checked = 0
         for y in range(height):
@@ -1386,10 +1389,11 @@ def test_perspective_far_end_is_squeezed():
 
 
 def test_perspective_follows_the_surface():
-    """Any triangle, any u and v and any distance at its corners. Without
+    """Any triangle, any u and v and any distance at its vertices. Without
     filtering, a pixel whose exact u, v are not close to a texel's border
-    has that texel; with filtering on a smooth texture, it is close to the
-    exact mix. The texture repeats, and u and v are sometimes far from 0."""
+    has that texel; with filtering on a smooth texture, it is close to exact
+    bilinear filtering. The texture repeats, and u and v are sometimes far
+    from 0."""
     rng = random.Random(8)
     width, height, size = 40, 30, 32
     texels = smooth_texture(size)
@@ -1418,11 +1422,11 @@ def test_perspective_follows_the_surface():
                 continue
             u, v = u - Fraction(1, 2), v - Fraction(1, 2)
             x0, y0, fx, fy = math.floor(u), math.floor(v), u % 1, v % 1
-            corners = [parts(texels[(y0 + dy) % size][(x0 + dx) % size]) for dy in (0, 1) for dx in (0, 1)]
+            verts = [parts(texels[(y0 + dy) % size][(x0 + dx) % size]) for dy in (0, 1) for dx in (0, 1)]
             weights = [(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy]
             for part, shift in enumerate((3, 2, 3)):
-                exact = sum(w * corner[part] for w, corner in zip(weights, corners))
-                spread_ = max(corner[part] for corner in corners) - min(corner[part] for corner in corners)
+                exact = sum(w * vert[part] for w, vert in zip(weights, verts))
+                spread_ = max(vert[part] for vert in verts) - min(vert[part] for vert in verts)
                 got = [value >> 11, (value >> 5) & 0x3F, value & 0x1F][part]
                 # Fractions cut to sixteenths, and u, v a little off: a fifth of the way at most.
                 low, high = exact - spread_ / 5 - 1, exact + spread_ / 5 + 1
@@ -1447,7 +1451,7 @@ def test_perspective_limits():
     assert words(uvs=[(8000, -8000), (8010, -8000), (8000, -7990)], ws=[1, 2, 3], wrap=64) is not None
     with pytest.raises(ValueError):
         words(uvs=[(8000, -8000), (8010, -8000), (8000, -7990)], ws=[1, 2, 3])
-    # The nearest corner's Q is 2**31, the others' smaller in proportion.
+    # The nearest vertex's Q is 2**31, the others' smaller in proportion.
     s, t, q = raster.perspective_values([(4, 8), (0, 0), (-16, 2)], [3, 1.5, 12])
     assert [value * 65536 for value in q] == [1 << 30, 1 << 31, 1 << 28]
     assert [value * 65536 for value in s] == [1 << 20, 0, -(1 << 20)] and t[2] * 65536 == 1 << 17
@@ -1484,7 +1488,7 @@ def test_texture_times_colour():
             for at, value in mem.log:
                 texel = parts(texels[at // size][at % size])
                 assert value == stored(*((t * (c + 1)) >> 8 for t, c in zip(texel, colour)))
-    # Light that changes across the triangle: darker towards the black corner.
+    # Light that changes across the triangle: darker towards the black vertex.
     mem, model, link, r = setup(size, size)
     put_texture(mem, [[0xFFFF] * size] * size)
     r.depth(test=False, write=False)
@@ -1498,8 +1502,8 @@ def test_texture_in_the_memory():
     """A texture is read from the memory as it is when a pixel is drawn;
     another address is another texture; the lowest six bits of the address
     are not kept; a picture drawn by the rasteriser itself is a texture
-    like any other, read in the order textures are kept in; and a size
-    above the largest is taken as the largest."""
+    like any other, read in Morton order, as textures are stored; and a
+    size above the largest is taken as the largest."""
     rng = random.Random(6)
     mem, model, link, r = setup(8, 8, tex_bits=5)
     r.depth(test=False, write=False)
@@ -1544,28 +1548,28 @@ def test_texture_in_the_memory():
     assert link.read(raster.RAST_TEX_SIZE) == 0x25
 
 
-# ---- smaller copies of the texture ---------------------------------------------
+# ---- mip levels ----------------------------------------------------------------
 def put_levels(mem, levels, base=TEX_AT):
-    """Put a texture and its smaller copies into the memory, one after the
-    other. `levels` is a list of pictures, each a list of rows."""
+    """Put a texture's mip levels into the memory, one after the other.
+    `levels` is a list of pictures, each a list of rows."""
     for picture in levels:
         put_texture(mem, picture, base)
         base += len(picture) * len(picture[0])
 
 
 def random_levels(rng, size):
-    """A texture of random words, and smaller copies that are random too
+    """A texture of random words, with mip levels that are random too
     (so nothing but the right texel of the right level gives the right word)."""
     return [random_texture(rng, sides) for sides in raster.level_sizes(size)]
 
 
-def numbered_levels(size):
+def indexed_with_lod(size):
     """Level k is k + 1 all over: a pixel shows which level it came from."""
     return [[[level + 1] * width] * height for level, (width, height) in enumerate(raster.level_sizes(size))]
 
 
 def test_where_texels_are():
-    """Morton order, and the smaller copies after the texture: every texel
+    """Morton order, and the smaller mip levels after the texture: every texel
     of every level is where texel_place says, each word of the texture's
     part of the memory is one texel, and the library puts a picture's words
     in the same places. A run of 64 words from a multiple of 64 is an 8 x 8
@@ -1601,9 +1605,9 @@ def test_where_texels_are():
 
 
 def test_texture_words_levels():
-    """The library's smaller copies: each texel the mean of the four it
+    """The library's mip levels: each texel the mean of the four it
     covers. One colour stays that colour; a chessboard of single texels is
-    grey from the first copy on; a picture of four quarters keeps them down
+    grey from mip level 1 on; a picture of four quarters keeps them down
     to 2 x 2, and the last texel is their mean."""
     words = raster.texture_words([[0x1234] * 8] * 8)
     assert len(words) == 64 + 16 + 4 + 1 and set(words) == {0x1234}
@@ -1631,8 +1635,8 @@ def test_texture_words_levels():
 
 
 def test_mip_level_from_q():
-    """The level that the hardware works out from Q is minus twice Q's log2
-    plus the triangle's number: exact where Q is a power of two, at most a
+    """The LOD that the hardware works out from Q is minus twice Q's log2
+    plus the triangle's LOD base: exact where Q is a power of two, at most a
     sixth of a level (and one sixteenth) too high in between, never too low.
     It stops at 0 and at the last level."""
     rng = random.Random(22)
@@ -1663,8 +1667,8 @@ def scaled_quad(r, size, pixels, texels_u, texels_v=None, w=None):
 
 
 def test_mip_level_by_size():
-    """A texture drawn at its own size or larger is drawn from level 0; at
-    half its size from level 1; at a quarter from level 2: the level is the
+    """A texture drawn at its own size or larger is drawn from mip level 0;
+    at half its size from level 1; at a quarter from level 2: the level is the
     log2 of how many texels a pixel covers, to the nearest whole. Where it
     is squeezed more one way than the other, the way that is more counts.
     The same with perspective, for a rectangle that faces the viewer."""
@@ -1674,7 +1678,7 @@ def test_mip_level_by_size():
             for scale, level in ((0.25, 0), (1, 0), (1.25, 0), (1.6, 1), (2, 1), (2.5, 1), (3.2, 2), (4, 2), (6.5, 3),
                                  (8, 3), (16, 4), (32, 5), (64, 6), (500, 6), ((4, 1), 2), ((1, 8), 3), ((0.5, 2), 1)):
                 mem, model, link, r = setup(pixels, pixels)
-                put_levels(mem, numbered_levels(size))
+                put_levels(mem, indexed_with_lod(size))
                 r.depth(test=False, write=False)
                 r.texture(TEX_AT, size, filter=filtered, levels=True)
                 across, down = scale if isinstance(scale, tuple) else (scale, scale)
@@ -1685,13 +1689,13 @@ def test_mip_level_by_size():
 
 
 def test_mip_off_and_bias():
-    """Level 0 when the texture came without its smaller copies, whatever
-    the mode says, and when the library is told not to use them; a level
+    """Mip level 0 when the texture came without its mip chain, whatever
+    the mode says, and when the library is told not to use it; a level
     more or less with a bias."""
     size, pixels = 16, 8
     for w in (None, 2):
         mem, model, link, r = setup(pixels, pixels)
-        put_levels(mem, numbered_levels(size))
+        put_levels(mem, indexed_with_lod(size))
         r.depth(test=False, write=False)
 
         def drawn(scale=4):
@@ -1712,7 +1716,7 @@ def test_mip_off_and_bias():
         assert drawn(5.2) == {2} and drawn(4.4) == {1}        # 2.38 and 2.14, less 0.75, to the nearest
         r.mip()
         assert drawn(5.2) == {2} and drawn(100) == {4}
-        # Loaded without them: the library sends no word for the level ...
+        # Loaded without the mip chain: the library sends no LOD base ...
         r.texture(TEX_AT, size)
         assert drawn() == {0} and not link.read(raster.RAST_MODE) & rm.MODE_MIP
         # ... and if the mode says so all the same, the level is still 0.
@@ -1725,9 +1729,9 @@ def test_mip_off_and_bias():
 
 
 def test_mip_pixel_for_texel():
-    """A texture drawn at half its size: every pixel is a texel of its first
-    smaller copy, filtered or not, as every pixel was a texel of the texture
-    itself at full size. At a quarter, of the second; and so on. The copies
+    """A texture drawn at half its size: every pixel is a texel of its mip
+    level 1, filtered or not, as every pixel was a texel of the texture
+    itself at full size. At a quarter, of level 2; and so on. The mip levels
     repeat as the texture does."""
     rng = random.Random(23)
     for size in (2, 8, 64):
@@ -1768,10 +1772,10 @@ def texels_per_pixel(a, b, c, uvs, ws, px, py):
 
 def test_mip_level_on_a_floor():
     """A floor from near the eye into the distance, in two triangles. Each
-    pixel's level is compared with the exact one for that pixel: the log2 of
-    the texels it covers. It is within a third of a level of it wherever
-    the level is not stopped at its ends, and the floors run through at
-    least six levels."""
+    pixel's mip level is compared with the exact one for that pixel: the
+    log2 of the texels it covers. It is within a third of a level of it
+    wherever the level is not stopped at its ends, and the floors run
+    through at least six levels."""
     size, width, height, focal = 64, 64, 48, 32.0
     place = lambda x, y, z: (width / 2 + focal * x / z, height / 2 - focal * y / z, 0)  # noqa: E731
     seen = set()
@@ -1779,7 +1783,7 @@ def test_mip_level_on_a_floor():
         space = [(-1.1 * near, -1.0, near), (1.1 * near, -1.0, near), (1.1 * far, -1.0, far), (-1.1 * far, -1.0, far)]
         uvs = [(x * per_unit, z * per_unit) for x, _y, z in space]
         mem, model, link, r = setup(width, height)
-        put_levels(mem, numbered_levels(size))
+        put_levels(mem, indexed_with_lod(size))
         r.depth(test=False, write=False)
         r.texture(TEX_AT, size, levels=True)
         checked = 0
@@ -1800,8 +1804,8 @@ def test_mip_level_on_a_floor():
 
 
 def test_mip_base_is_right_at_the_middle():
-    """Any triangle, any u and v and any distance at its corners: at the
-    triangle's middle, the level the hardware works out is the exact one to
+    """Any triangle, any u and v and any distance at its vertices: at the
+    triangle's middle, the LOD the hardware works out is the exact one to
     a fifth of a level (the library aims there; the hardware's log2 and the
     rounding of the word are what is left)."""
     rng = random.Random(24)
@@ -1837,10 +1841,10 @@ def test_mip_base_is_right_at_the_middle():
 
 
 def test_mip_base_at_its_ends():
-    """A triangle with one texel all over has no level to work out: the word
-    is the lowest there is, which is level 0 whatever the distance. And a
-    bias too large to fit stops at the ends of the word and does not wrap
-    round to the other end."""
+    """A triangle with one texel all over has no LOD to work out: the LOD
+    base is the lowest there is, which is mip level 0 whatever the distance.
+    And a bias too large to fit stops at the ends of the word and does not
+    wrap round to the other end."""
     a, b, c = sub((2, 2, 0)), sub((30, 4, 0)), sub((10, 28, 0))
     same = [(Fraction(7), Fraction(9))] * 3
     for ws in (None, [1, 2, 5]):
@@ -1874,7 +1878,7 @@ def test_slow_waits_after_each_triangle():
             # Each question comes after the write that waits for the drawing, with all of its triangle sent.
             assert len(asked) == 3 and took >= 3 * pause
             assert all(link.sent[at - 1] == (raster.RAST_CTRL - raster.RAST, 0) for at in asked)
-            words = [sum(1 for addr, _ in link.sent[a:b] if addr in (rm.PARAM, rm.DRAW))
+            words = [sum(1 for addr, _ in link.sent[a:b] if addr in (rm.PARAM, rm.INDEX))
                      for a, b in zip([0] + asked, asked)]
             assert words[0] > 0 and words == [words[0]] * 3                                  # one triangle before each
         else:
@@ -1900,10 +1904,10 @@ def test_large_triangles_on_a_large_surface():
 
 
 def test_texture_calls():
-    """The library's calls for the texture words that the FPGA keeps: an
-    address that is not a multiple of 64 is refused before anything is
-    sent; textures_changed() is one write, of the bit that makes the FPGA
-    forget; fetches() reads the count."""
+    """The library's calls for the FPGA's texture cache: an address that
+    is not a multiple of 64 is refused before anything is sent;
+    textures_changed() is one write, of the bit that flushes the texture
+    cache; fetches() reads the count."""
     import pytest
     mem, model, link, r = setup()
     before = list(link.sent)
@@ -1919,7 +1923,7 @@ def test_texture_calls():
     asked = []
     link.read = lambda addr: asked.append(addr) or 123
     assert r.fetches() == 123 and asked == [raster.RAST + rm.TEX_FETCHES] and rm.TEX_FETCHES == 0x20
-    # The model itself keeps nothing: it reads the memory for every pixel,
+    # The model itself caches nothing: it reads the memory for every pixel,
     # and the count is 0.
     assert model.read(rm.TEX_FETCHES) == 0
 
@@ -1927,9 +1931,9 @@ def test_texture_calls():
 # ---- where textures go, and textures that are drawn ---------------------------
 def test_textures_one_after_the_other():
     """Textures puts textures into the memory one right after the other in
-    whole blocks, in the order the FPGA wants the words, tells the FPGA
-    each time, and knows when they are more than the FPGA keeps. Blocks
-    that follow each other have a place each there."""
+    whole blocks, in the order the FPGA wants the words, flushes the FPGA's
+    texture cache each time, and knows when they are more than the cache
+    holds. Blocks that follow each other have a place each there."""
     import pytest
     rng = random.Random(40)
     mem, model, link, r = setup()
@@ -1963,16 +1967,16 @@ def test_textures_one_after_the_other():
     r.texture(crate)
     assert (model.tex_base, model.tex_nu, model.tex_nv, model.tex_levels) == (crate.base, 4, 4, True)
 
-    # As many 64 x 64 textures with their copies as the FPGA keeps blocks
-    # for: 11 of 86 blocks fit with those above, the twelfth does not. Until
-    # then every block has its own place.
+    # As many 64 x 64 textures with their mip levels as the texture cache has
+    # blocks for: 11 of 86 blocks fit with those above, the twelfth does not.
+    # Until then every block has its own place.
     for n in range(11):
         textures.room(64)
         places = [block % raster.CACHE_BLOCKS for block in range(textures.start // 64, textures.next // 64)]
         assert (len(set(places)) == len(places)) == (not textures.crowded)
         assert textures.crowded == (n == 10)
     assert raster.CACHE_BLOCKS == 1 << rm.CACHE_SETS
-    # Exactly as many blocks as the FPGA keeps are not too many; one more is.
+    # Exactly as many blocks as the texture cache holds are not too many; one more is.
     full = raster.Textures(r, 0x100000)
     full.room(256, levels=False)
     assert full.blocks == raster.CACHE_BLOCKS and not full.crowded
@@ -2007,16 +2011,16 @@ def test_textures_keep_out_of_each_others_way():
                 quad(r, 8 * n, 0, 8 * n + 8, 64, 0, 0, 16, 128)
             counts.append(len(model.fetched) - before)
         fetched[how] = counts
-    # (Two texels to a pixel: drawn from the copy of 8 x 8, which is one block.)
+    # (Two texels to a pixel: drawn from the 8 x 8 mip level, which is one block.)
     assert fetched["one after the other"] == [8, 0]
     assert fetched["round addresses"] == [8, 8]
 
 
-def test_surface_in_a_textures_order():
-    """With `morton` a surface's pixel (x, y) is at the surface's address +
-    the bits of x and y in turn. Everything else is as on a surface that is
-    row after row: the same triangles give the same pixel the same word,
-    with depth test, shading and dithering."""
+def test_surface_in_morton_order():
+    """With `morton` a surface is in Morton order: pixel (x, y) is at the
+    surface's address + the bits of x and y in turn. Everything else is as
+    on a surface that is row after row: the same triangles give the same
+    pixel the same word, with depth test, shading and dithering."""
     import pytest
     for size, seed in ((16, 50), (64, 51), (1, 52), (2, 53), ((32, 8), 54), ((4, 64), 55), ((16, 1), 56), ((1, 8), 57),
                        ((2, 1), 58), ((64, 32), 59)):
@@ -2059,7 +2063,7 @@ def test_surface_in_a_textures_order():
             r.target(0, width, height, morton=True)
 
 
-def test_surface_in_a_textures_order_of_any_size():
+def test_surface_in_morton_order_of_any_size():
     """Sides that are not powers of two (the library refuses them; the
     registers do not): the surface is then the corner of the next one up
     whose sides are, so every pixel still has an address of its own, and the
@@ -2110,13 +2114,12 @@ def mean565(words):
     return rm.to565(*[(sum(part[n] for part in parts) + 2) >> 2 for n in range(3)], 0, 0, False)
 
 
-def test_a_drawn_texture_and_its_copies():
+def test_a_drawn_texture_and_its_mip_levels():
     """A texture that is drawn. Its words are where a texture's are: one
     texture drawn into another, texel for pixel, makes a copy of it word
-    for word. make_levels then draws the smaller copies, each texel the mean
-    of four of the copy before; the FPGA is told that textures have changed
-    whenever the drawing leaves one, and afterwards everything is as it
-    was."""
+    for word. make_levels then draws the mip levels, each texel the mean of
+    four of the level before; the texture cache is flushed whenever the
+    drawing leaves one, and afterwards everything is as it was."""
     import pytest
     rng = random.Random(60)
     mem, model, link, r = setup(64, 48, 0)
@@ -2138,11 +2141,11 @@ def test_a_drawn_texture_and_its_copies():
     flush = (raster.RAST_CTRL - raster.RAST, raster.CTRL_FLUSH_TEX)
     assert flush not in link.sent
 
-    # The copies are drawn whatever the depth buffer says (here it is as a
+    # The mip levels are drawn whatever the depth buffer says (here it is as a
     # block RAM starts, all zeros: with the test on nothing would pass).
     r.depth()
     r.make_levels(drawn)
-    assert link.sent.count(flush) == 5                    # before each copy is drawn, and after the last
+    assert link.sent.count(flush) == 5                    # before each level is drawn, and after the last
     at, level = drawn.base, [[mem[drawn.base + rm.morton(u, v)] for u in range(16)] for v in range(16)]
     for side in (8, 4, 2, 1):
         at += 4 * side * side
@@ -2150,7 +2153,7 @@ def test_a_drawn_texture_and_its_copies():
                  for v in range(side)]
         assert [[mem[at + rm.morton(u, v)] for u in range(side)] for v in range(side)] == level, f"the copy of {side}"
     assert at + 1 == drawn.base + rm.pyramid_words(4)
-    # As it was: the surface, the texture, the modes, and the choice of copy.
+    # As it was: the surface, the texture, the modes, and the choice of mip level.
     assert (model.dst_base, model.dst_w, model.dst_h) == (drawn.base, 16, 16) and r.morton
     assert model.mode & (rm.MODE_DITHER | rm.MODE_MORTON) == rm.MODE_DITHER | rm.MODE_MORTON
     assert not model.mode & rm.MODE_FILTER and model.mode & rm.MODE_DEPTH_TEST and model.mode & rm.MODE_DEPTH_WRITE
@@ -2159,7 +2162,7 @@ def test_a_drawn_texture_and_its_copies():
     assert (model.tex_base, model.tex_nu, model.tex_nv, model.tex_levels) == (first.base, 4, 4, False)
     assert (r._mip, r._level, r._tex_size, r._tex_levels) == (1.5, None, (16, 16), False)
 
-    # Back to the screen: said once more only if something was drawn into a texture since.
+    # Back to the screen: flushed once more only if something was drawn into a texture since.
     del link.sent[:]
     r.target(0, 64, 48)
     assert flush not in link.sent and not model.mode & rm.MODE_MORTON
@@ -2167,8 +2170,8 @@ def test_a_drawn_texture_and_its_copies():
     r.triangle((0, 0, 0), (16, 0, 0), (0, 16, 0), color=0x1234)
     r.target(0, 64, 48)
     assert link.sent.count(flush) == 1
-    # The drawn texture on the screen, with its copies. Drawing on the
-    # screen changes no texture: going on to another surface says nothing.
+    # The drawn texture on the screen, with its mip levels. Drawing on the
+    # screen changes no texture: going on to another surface flushes nothing.
     r.texture(drawn, filter=True)
     r.mip()
     quad(r, 0, 0, 5, 5, 0, 0, 16, 16)
@@ -2180,8 +2183,8 @@ def test_a_drawn_texture_and_its_copies():
 
 
 def test_a_copy_by_name():
-    """mip(level=...) draws from that copy whatever the size on the screen:
-    each copy texel for pixel, and then the smallest one all over."""
+    """mip(level=...) draws from that mip level whatever the size on the
+    screen: each level texel for pixel, and then the smallest one all over."""
     rng = random.Random(61)
     mem, model, link, r = setup(64, 48)
     levels = random_levels(rng, 32)
@@ -2198,14 +2201,14 @@ def test_a_copy_by_name():
     r.mip()                                                # by size again: enlarged, so the texture itself
     quad(r, 0, 0, 32, 32, 0, 0, 32, 32)
     assert [[mem[y * 64 + x] for x in range(32)] for y in range(32)] == levels[0]
-    # In perspective the copy goes by the size at each pixel, name or no name.
+    # In perspective the mip level goes by the size at each pixel, name or no name.
     sent = []
     for level in (None, None, 4):                          # (the first sets the mode)
         r.mip(level=level)
         del link.sent[:]
         r.triangle((0, 0, 0), (40, 0, 0), (0, 40, 0), uvs=[(0, 0), (32, 0), (0, 32)], ws=[1, 2, 3])
         sent.append(list(link.sent))
-    if WAY == "kept":        # (the numbers go on from one triangle to the next: the rest is the same, and so is the level's word)
+    if FORMAT == "indexed":        # (the indices go on from one triangle to the next: the rest is the same, and so is the LOD base)
         assert sent[1][:-4] == sent[2][:-4] and sent[1][-1] == sent[2][-1] and len(sent[1]) == 3 * 9 + 4
     else:
         assert sent[1] == sent[2] and len(sent[1]) == rm.list_length(model.mode) >= 28
@@ -2307,7 +2310,7 @@ def test_fog():
     for wrong in ([0] * 63, [0] * 63 + [256], [0] * 65):
         with pytest.raises(ValueError):
             r.fog(amounts=wrong)
-    # Colour and table stay when not given; smaller copies are drawn without fog.
+    # Colour and table stay when not given; mip levels are drawn without fog.
     before = list(model.fog_table)
     r.fog(False)
     r.fog()
@@ -2324,11 +2327,12 @@ def test_fog():
 
 
 def test_trilinear():
-    """With two levels a pixel's texture colour is a mix of two copies of
-    the texture, its own level and the next, by the sixteenths that it is
-    past its own; at the last level and below level 0 it is that one copy.
-    Compared with exact fractions, rounded down. The copies here are each
-    one colour, so a pixel shows what it was mixed from."""
+    """With trilinear filtering a pixel's texture colour is the weighted
+    mean of two mip levels of the texture, its own level and the next, by
+    the sixteenths that it is past its own; at the last level and below
+    level 0 it is that one level. Compared with exact fractions, rounded
+    down. The mip levels here are each one colour, so a pixel shows what it
+    was mixed from."""
     rng = random.Random(95)
     mem, model, link, r = setup(64, 48)
     r.depth(test=False, write=False)
@@ -2346,22 +2350,22 @@ def test_trilinear():
         return rm.to565(*[a + math.floor(Fraction((b - a) * sixteenths, 16))
                           for a, b in zip(rm.expand565(own), rm.expand565(smaller))], 0, 0, False)
 
-    # Off: one copy, the level's whole part; what is left over changes nothing.
+    # Off: one mip level, the LOD's whole part; what is left over changes nothing.
     assert not model.mode & rm.MODE_TRILINEAR and not model.two_levels()
     assert [drawn(level) for level in (0, 0.5, 1, 1.9375, 4, 9)] == [colours[n] for n in (0, 0, 1, 1, 4, 4)]
-    # On: so many sixteenths of the way from the one copy to the next.
+    # On: so many sixteenths of the way from the one level to the next.
     r.trilinear()
     assert model.mode & rm.MODE_TRILINEAR and model.two_levels()
     for level in range(4):
         for sixteenths in range(16):
             assert drawn(level + sixteenths / 16) == mix(colours[level], colours[level + 1], sixteenths), (level, sixteenths)
-    assert drawn(2) == colours[2]                                       # at a level: that copy alone
+    assert drawn(2) == colours[2]                                       # at a level: that level alone
     assert rm.expand565(drawn(0.5)) == (123, 125, 0)                    # half red, half green: 255 - 127.5, down; 127.5, down
     assert drawn(1.9375) == mix(colours[1], colours[2], 15) != colours[2]
-    # No next copy after the last, none before the first.
+    # No next level after the last, none before the first.
     assert [drawn(level) for level in (4, 4.5, 9, -0.0625, -3)] == [colours[n] for n in (4, 4, 4, 0, 0)]
-    # Each copy is filtered as it is alone, then the two are mixed; and the
-    # pixel's own colour multiplies the mix.
+    # Each mip level is filtered as it is alone, then the two are mixed; and
+    # the pixel's own colour multiplies the result.
     r.filter()
     assert drawn(1.25) == mix(colours[1], colours[2], 4)
     r.filter(False)
@@ -2383,7 +2387,7 @@ def test_trilinear():
     assert read_for_one_pixel(-1) == [starts[0], starts[0]]
     r.trilinear(False)
     assert read_for_one_pixel(1.5) == [starts[1]]
-    # It needs the copies, and their use: without either, one copy as before.
+    # It needs the mip levels, and their use: without either, one level as before.
     r.trilinear()
     r.mip(False)
     r.triangle((0, 0, 0), (4, 0, 0), (0, 4, 0), uvs=[(0, 0), (40, 0), (0, 40)])
@@ -2395,10 +2399,11 @@ def test_trilinear():
     assert mem.reads == [starts[0]] and not model.two_levels()
     r.texture(TEX_AT, 16, levels=True)
 
-    # The level that the library works out for a triangle. A pixel that
-    # takes one copy takes the nearest: where a pixel covers 2 texels, copy
-    # 1, and where 3.2 (level 1.68), copy 2. A mix wants the level itself:
-    # copy 1 alone at 2 texels, and two thirds of copy 2 at 3.2.
+    # The LOD base that the library works out for a triangle. A pixel that
+    # takes one mip level takes the nearest: where a pixel covers 2 texels,
+    # level 1, and where 3.2 (LOD 1.68), level 2. Trilinear filtering wants
+    # the LOD itself: level 1 alone at 2 texels, and two thirds of level 2
+    # at 3.2.
     def levels_at(texels_per_pixel):
         r.mip()
         r.triangle((0, 0, 0), (8, 0, 0), (0, 8, 0), uvs=[(0, 0), (8 * texels_per_pixel, 0), (0, 8 * texels_per_pixel)])
@@ -2409,10 +2414,10 @@ def test_trilinear():
     r.trilinear(False)
     assert [int(levels_at(texels)) for texels in (2, 3.2, 8)] == [1, 2, 3]
 
-    # In perspective, across a floor: the mix changes by small steps where
-    # one copy alone jumps. Along a row of the far half, no two neighbours
-    # differ by more than a few 8-bit steps; with one copy they jump from
-    # one copy's colour to the next's.
+    # In perspective, across a floor: trilinear filtering changes by small
+    # steps where one mip level alone jumps. Along a row of the far half, no
+    # two neighbours differ by more than a few 8-bit steps; with one level
+    # they jump from one level's colour to the next's.
     def floor_row(trilinear):
         r.trilinear(trilinear)
         r.mip()
@@ -2425,7 +2430,7 @@ def test_trilinear():
     assert largest_step(floor_row(False)) == 255 and largest_step(floor_row(True)) <= 132
     assert len(set(floor_row(True))) > 3 * len(set(floor_row(False)))
 
-    # The smaller copies of a drawn texture are drawn from one copy each,
+    # The mip levels of a drawn texture are drawn from one level each,
     # whatever the mode; and the mode is as it was afterwards.
     textures = raster.Textures(r, 0x8000)
     drawn_texture = textures.room(4)
@@ -2499,11 +2504,11 @@ def test_not_square_filtered():
 
 
 def test_not_square_levels():
-    """The smaller copies of a texture that is not square: each half as
-    wide and half as high, but not less than one, down to a single texel.
-    Each copy named and drawn at its own size gives its texels; the level
-    goes by how many texels a pixel covers, the last one is the longer
-    side's; and a mix of two is between them exactly."""
+    """The mip levels of a texture that is not square: each half as wide
+    and half as high, but not less than one, down to a single texel. Each
+    level named and drawn at its own size gives its texels; the level goes
+    by how many texels a pixel covers, the last one is the longer side's;
+    and trilinear filtering of two is between them exactly."""
     assert raster.level_sizes((64, 16)) == [(64, 16), (32, 8), (16, 4), (8, 2), (4, 1), (2, 1), (1, 1)]
     assert raster.level_sizes((2, 8)) == [(2, 8), (1, 4), (1, 2), (1, 1)]
     assert raster.level_sizes(4) == [(4, 4), (2, 2), (1, 1)] and raster.level_sizes((8, 2), levels=False) == [(8, 2)]
@@ -2531,13 +2536,13 @@ def test_not_square_levels():
         for (across, down), level in cases:
             for filtered in (False, True):
                 mem, model, link, r = setup(8, 8)
-                put_levels(mem, numbered_levels(size))
+                put_levels(mem, indexed_with_lod(size))
                 r.depth(test=False, write=False)
                 r.texture(TEX_AT, size, filter=filtered, levels=True)
                 quad(r, 0, 0, 8, 8, 0, 0, across * 8, down * 8)
                 assert {value for _at, value in mem.log} == {level + 1} and len(mem.log) == 64, f"{size} {across} {down}"
 
-    # Between two copies, each of one colour: the mix by sixteenths.
+    # Between two mip levels, each of one colour: trilinear filtering by sixteenths.
     colours = [rng.getrandbits(16) for _ in range(7)]
     one_colour = [[[colours[level]] * w] * h for level, (w, h) in enumerate(raster.level_sizes((64, 16)))]
     for sixteenths in range(0, 6 * 16 + 9, 7):
@@ -2592,7 +2597,7 @@ def test_not_square_where_texels_are():
             assert (max(us) - min(us) + 1, max(vs) - min(vs) + 1, len(texels)) == (*piece, 64)
 
     # The library's words for a picture are those places' words; its
-    # smaller copies are means of four, or of two where a side is down to one.
+    # mip levels are means of four, or of two where a side is down to one.
     rng = random.Random(73)
     picture = random_texture(rng, (16, 4))
     words = raster.texture_words(picture, levels=False)
@@ -2615,9 +2620,9 @@ def test_not_square_where_texels_are():
 def test_not_square_drawn_and_placed():
     """Textures places a texture that is not square like any other, in as
     many words as it has texels; and one can be drawn: its words are where
-    a texture's are, and make_levels draws its smaller copies, each texel
-    the mean of the four of the copy before that it covers, or of the two
-    where that copy is one row or column."""
+    a texture's are, and make_levels draws its mip levels, each texel the
+    mean of the four of the level before that it covers, or of the two
+    where that level is one row or column."""
     import pytest
     rng = random.Random(74)
     mem, model, link, r = setup(64, 48, 0)
@@ -2673,23 +2678,24 @@ def test_not_square_drawn_and_placed():
         assert r._tex_size == size
 
 
-# ---- corners kept in the FPGA, and triangles by their numbers ------------------
-# (docs/corners-kept.md. Every test above has run the "kept" way too, each
-# triangle as three corners of its own; these are about what that way has
-# more: corners that triangles share, strips and fans, triangles left out.)
-def kept_setup(width=64, height=48, **more):
+# ---- the vertex buffer in the FPGA, and indexed triangles ----------------------
+# (docs/vertex-buffer.md. Every test above has run in the "indexed" format
+# too, each triangle as three vertices of its own; these are about what that
+# format has more: vertices that triangles share, strips and fans, back-face
+# culling.)
+def indexed_setup(width=64, height=48, **more):
     mem = CountingMemory()
     model = rm.RasterModel(mem, **more)
     r = raster.Raster(ModelLink(model), 0, width, height)
-    r.send_as("kept")
+    r.send_as("indexed")
     return mem, model, r
 
 
 @once
-def test_kept_corners_are_sorted_and_scaled():
-    """The sort is Python's, by y and then x, and says whether it turned the
-    triangle over; Q is w moved left, by the same for all three, to just
-    below 2**31; S and T are u and v times Q, to the nearest."""
+def test_assembly_sorts_and_scales():
+    """The sort is Python's, by y and then x, and says whether it reversed
+    the triangle's winding; Q is 1/w moved left, by the same for all three,
+    to just below 2**31; S and T are u and v times Q, to the nearest."""
     rng = random.Random(71)
     word = lambda: rng.choice([rng.getrandbits(16), rng.randint(-40, 40) & 0xFFFF, 0x7FFF, 0x8000])  # noqa: E731
     turned = 0
@@ -2699,10 +2705,10 @@ def test_kept_corners_are_sorted_and_scaled():
             xys[rng.randrange(3)] = rng.choice(xys)                # two at one place
         if rng.random() < 0.3:
             xys[1] = (xys[1][0], xys[0][1])                        # two in one row
-        order, swapped = rm.top_to_bottom(xys)
+        order, swapped = rm.sort_by_y(xys)
         key = lambda i: (rm.signed16(xys[i][1]), rm.signed16(xys[i][0]), i)  # noqa: E731
         assert order == sorted(range(3), key=key)
-        # Turned over or not: the sign of the area says so, where there is an area.
+        # Winding reversed or not: the sign of the area says so, where there is an area.
         area = lambda p, q, s: (q[0] - p[0]) * (s[1] - p[1]) - (s[0] - p[0]) * (q[1] - p[1])  # noqa: E731
         sent = [(rm.signed16(x), rm.signed16(y)) for x, y in xys]
         before, after = area(*sent), area(*(sent[i] for i in order))
@@ -2727,100 +2733,100 @@ def test_kept_corners_are_sorted_and_scaled():
     for _ in range(5000):
         mode = rng.choice([0, rm.MODE_SHADE]) | rng.choice([0, rm.MODE_TEXTURE]) | rng.choice([0, rm.MODE_PERSP]) | rng.choice([0, rm.MODE_MIP])
         kept = [[rng.getrandbits(16) for _ in range(16)] for _ in range(3)]
-        if rng.random() < 0.5:                                     # w of any size, the three near each other or not
-            for corner in kept:
+        if rng.random() < 0.5:                                     # 1/w of any size, the three near each other or not
+            for vert in kept:
                 w = rng.getrandbits(rng.randint(1, 32))
-                corner[rm.K_W:rm.K_W + 2] = [w & 0xFFFF, w >> 16]
+                vert[rm.V_W:rm.V_W + 2] = [w & 0xFFFF, w >> 16]
         level = rng.getrandbits(16)
-        words, swapped = rm.gather(kept, mode, level)
-        order, was_swapped = rm.top_to_bottom([(corner[0], corner[1]) for corner in kept])
+        words, swapped = rm.assemble(kept, mode, level)
+        order, was_swapped = rm.sort_by_y([(vert[0], vert[1]) for vert in kept])
         assert swapped == was_swapped
         a, b, c = (kept[i] for i in order)
         want = {}
-        for k, corner in enumerate((a, b, c)):
-            want.update({2 * k: corner[0], 2 * k + 1: corner[1], 19 + k: corner[2]})
+        for k, vert in enumerate((a, b, c)):
+            want.update({2 * k: vert[0], 2 * k + 1: vert[1], 19 + k: vert[2]})
             if mode & rm.MODE_SHADE:
-                want.update({25 + 2 * k: corner[3], 26 + 2 * k: corner[4]})
+                want.update({25 + 2 * k: vert[3], 26 + 2 * k: vert[4]})
             if mode & rm.MODE_TEXTURE and not mode & rm.MODE_PERSP:
-                want.update({43 + 2 * k: corner[5], 44 + 2 * k: corner[6], 49 + 2 * k: corner[7], 50 + 2 * k: corner[8]})
+                want.update({43 + 2 * k: vert[5], 44 + 2 * k: vert[6], 49 + 2 * k: vert[7], 50 + 2 * k: vert[8]})
         if mode & rm.MODE_TEXTURE and mode & rm.MODE_PERSP:
-            both = lambda corner, at: corner[at] | corner[at + 1] << 16  # noqa: E731
-            qs = rm.scaled_q([both(corner, 9) for corner in (a, b, c)])
-            for k, (corner, q) in enumerate(zip((a, b, c), qs)):
+            both = lambda vert, at: vert[at] | vert[at + 1] << 16  # noqa: E731
+            qs = rm.scaled_q([both(vert, 9) for vert in (a, b, c)])
+            for k, (vert, q) in enumerate(zip((a, b, c), qs)):
                 for place, at in ((43, 5), (49, 7)):
-                    exact = Fraction(rm.signed32(both(corner, at)) * q, 1 << 28)
+                    exact = Fraction(rm.signed32(both(vert, at)) * q, 1 << 28)
                     whole = math.floor(exact + Fraction(1, 2)) & 0xFFFFFFFF
                     want.update({place + 2 * k: whole & 0xFFFF, place + 2 * k + 1: whole >> 16})
                 want.update({55 + 2 * k: q & 0xFFFF, 56 + 2 * k: q >> 16})
         if mode & rm.MODE_TEXTURE and mode & rm.MODE_MIP:
             want[61] = level
         assert words == want
-        assert len(words) == rm.list_length(mode | rm.MODE_CORNERS | rm.MODE_VALUES)
+        assert len(words) == rm.list_length(mode | rm.MODE_EDGE_SETUP | rm.MODE_ATTR_SETUP)
         seen.add(len(words))
     assert seen == {9, 15, 21, 22, 27, 28, 33, 34}
 
 
 @once
-def test_kept_corners_registers():
-    """Which words a corner has, by the mode; where the next word goes; the
-    corner after 255 is 0; what RAST_KIND keeps, and how the library finds
-    out whether a design keeps corners."""
+def test_vertex_buffer_registers():
+    """Which words a vertex has, by the mode; where the next word goes; the
+    vertex after 255 is 0; what RAST_PRIM keeps, and how the library finds
+    out whether a design has a vertex buffer."""
     model = rm.RasterModel({})
     shade, texture, persp = rm.MODE_SHADE, rm.MODE_TEXTURE, rm.MODE_PERSP
     for mode, places in ((0, [0, 1, 2]), (shade, [0, 1, 2, 3, 4]), (texture, [0, 1, 2, 5, 6, 7, 8]),
                          (persp, [0, 1, 2]), (texture | persp, [0, 1, 2, 5, 6, 7, 8, 9, 10]),
                          (shade | texture, list(range(9))), (shade | texture | persp, list(range(11)))):
         model.write(rm.MODE, mode)
-        model.write(rm.CORNER_AT, 0x1FE)                           # eight bits of it: 254
+        model.write(rm.VTX_ADDR, 0x1FE)                           # eight bits of it: 254
         for number in (254, 255, 0, 1):
-            before = list(model.kept[number])
+            before = list(model.vertices[number])
             for n, place in enumerate(places):
-                assert model.read(rm.CORNER_AT) == place << 8 | number
-                model.write(rm.CORNER, before[place] ^ (0xA000 + n))
-            assert [(at, word ^ before[at]) for at, word in enumerate(model.kept[number]) if word != before[at]] \
+                assert model.read(rm.VTX_ADDR) == place << 8 | number
+                model.write(rm.VTX_DATA, before[place] ^ (0xA000 + n))
+            assert [(at, word ^ before[at]) for at, word in enumerate(model.vertices[number]) if word != before[at]] \
                 == [(place, 0xA000 + n) for n, place in enumerate(places)]
-        assert model.read(rm.CORNER_AT) == 2
-    # The mode changed within a corner: the place goes on from where it is,
-    # and a place beyond the mode's last is the corner's last.
+        assert model.read(rm.VTX_ADDR) == 2
+    # The mode changed within a vertex: the place goes on from where it is,
+    # and a place beyond the mode's last is the vertex's last.
     model.write(rm.MODE, shade | texture | persp)
-    model.write(rm.CORNER_AT, 7)
+    model.write(rm.VTX_ADDR, 7)
     for _ in range(4):
-        model.write(rm.CORNER, 1)
-    assert model.read(rm.CORNER_AT) == 4 << 8 | 7
+        model.write(rm.VTX_DATA, 1)
+    assert model.read(rm.VTX_ADDR) == 4 << 8 | 7
     model.write(rm.MODE, 0)
-    model.write(rm.CORNER, 2)
-    assert model.read(rm.CORNER_AT) == 8
-    # CORNER_AT in the middle of a corner: that corner's first word again.
-    model.write(rm.CORNER, 3)
-    model.write(rm.CORNER_AT, 8)
-    assert model.read(rm.CORNER_AT) == 8
+    model.write(rm.VTX_DATA, 2)
+    assert model.read(rm.VTX_ADDR) == 8
+    # VTX_ADDR in the middle of a vertex: that vertex's first word again.
+    model.write(rm.VTX_DATA, 3)
+    model.write(rm.VTX_ADDR, 8)
+    assert model.read(rm.VTX_ADDR) == 8
 
     for value in (0, 1, 2, 3, 5, 0xA, 0xF, 0xFFFFFFF0, 0x1234567F):
-        model.write(rm.KIND, value)
-        assert model.read(rm.KIND) == value & 0xF
+        model.write(rm.PRIM, value)
+        assert model.read(rm.PRIM) == value & 0xF
 
-    # The library asks: the fourth way for this model, and the third for a
+    # The library asks: the fourth format for this model, and the third for a
     # design without the registers (their writes go nowhere, they read 0).
     class Older(ModelLink):
         def write(self, addr, value):
-            if addr - raster.RAST < rm.CORNER_AT:
+            if addr - raster.RAST < rm.VTX_ADDR:
                 super().write(addr, value)
 
         def read(self, addr):
-            return super().read(addr) if addr - raster.RAST < rm.CORNER_AT else 0
+            return super().read(addr) if addr - raster.RAST < rm.VTX_ADDR else 0
 
     for kind in (0, 5):
-        model.write(rm.KIND, kind)
+        model.write(rm.PRIM, kind)
         model.write(rm.MODE, 0x1003)
-        assert raster.way_of(ModelLink(model)) == "kept" and raster.way_of(Older(model)) == "values"
-        assert model.read(rm.KIND) == kind and model.read(rm.MODE) == 0x1003
+        assert raster.format_of(ModelLink(model)) == "indexed" and raster.format_of(Older(model)) == "vertices"
+        assert model.read(rm.PRIM) == kind and model.read(rm.MODE) == 0x1003
 
 
 def grid(across, down, width, height, rng=None, z=lambda x, y: 100):
-    """Corners of a grid of `across` by `down` squares over a surface, row by
+    """Vertices of a grid of `across` by `down` squares over a surface, row by
     row ((across + 1) * (down + 1) of them, moved about a little with `rng`),
-    and for each square its two triangles as three numbers each, all going
-    the same way round."""
+    and for each square its two triangles as three indices each, all with
+    the same winding."""
     points = []
     for j in range(down + 1):
         for i in range(across + 1):
@@ -2837,32 +2843,32 @@ def grid(across, down, width, height, rng=None, z=lambda x, y: 100):
 
 
 def grid_strips(across, down):
-    """The same grid as strips, one for each row of squares: the numbers of
-    each. Its triangles are the grid's, with the same corners in another
-    order: a strip begins top left, bottom left, top right, so it goes
-    round the other way than the grid's triangles do."""
+    """The same grid as strips, one for each row of squares: the indices of
+    each. Its triangles are the grid's, with the same vertices in another
+    order: a strip begins top left, bottom left, top right, so its winding
+    is the opposite of the grid's triangles'."""
     at = lambda i, j: j * (across + 1) + i  # noqa: E731
     return [[at(i, j + k) for i in range(across + 1) for k in (0, 1)] for j in range(down)]
 
 
 @once
 def test_strips_and_fans_are_their_triangles():
-    """A grid whose corners are kept once and drawn as strips; as a list of
-    numbers; and each triangle sent by itself, as a list of values at the
-    corners: the same picture, write for write. And a fan. Depth and colour
-    and a texture without perspective, where the corner values as sent are
-    the values as given."""
+    """A grid whose vertices are loaded into the vertex buffer once and
+    drawn as strips; as an indexed triangle list; and each triangle sent by
+    itself, in the "vertices" format: the same picture, write for write. And
+    a fan. Depth and colour and a texture without perspective, where the
+    per-vertex values as sent are the values as given."""
     rng = random.Random(72)
     width, height, across, down = 64, 48, 7, 5
     for n in range(12):
         points, triangles = grid(across, down, width, height, rng, z=lambda x, y: rng.randrange(65536))
         colors = [random_colours(rng)[0] for _ in points] if n % 3 else None
         uvs = [(rng.uniform(-40, 80), rng.uniform(-40, 80)) for _ in points] if n % 2 else None
-        first = rng.choice([0, 3, 250])                    # (250: the numbers go round past 255)
+        first = rng.choice([0, 3, 250])                    # (250: the indices go round past 255)
         color = rng.getrandbits(16)
 
         def made(way):
-            mem, model, r = kept_setup(width, height)
+            mem, model, r = indexed_setup(width, height)
             picture = raster.texture_crate(32)
             for at, word in enumerate(raster.texture_words(picture)):
                 dict.__setitem__(mem, 0x10000 + at, word)
@@ -2870,30 +2876,30 @@ def test_strips_and_fans_are_their_triangles():
             r.dither(n % 5 == 0)
             r.clear_depth()
             del r.link.sent[:]
-            if way == "values":
-                r.send_as("values")
+            if way == "vertices":
+                r.send_as("vertices")
                 for three in triangles:
                     more = {"colors": [colors[k] for k in three]} if colors else {"color": color}
                     if uvs:
                         more["uvs"] = [uvs[k] for k in three]
                     r.triangle(*(points[k] for k in three), **more)
             else:
-                r.keep(first, points, colors, uvs)
+                r.load_vertices(first, points, colors, uvs)
                 if way == "strips":
                     for strip in grid_strips(across, down):
-                        r.draw([first + k for k in strip], "strip", color=color)
+                        r.draw_indexed([first + k for k in strip], "strip", color=color)
                 else:
-                    r.draw([first + k for three in triangles for k in three], color=color)
+                    r.draw_indexed([first + k for three in triangles for k in three], color=color)
             return mem, model, len(r.link.sent)
 
-        (mem_a, model_a, sent_a), (mem_b, model_b, sent_b), (mem_c, model_c, sent_c) = made("values"), made("list"), made("strips")
-        # (A strip's triangles come in the list's order here, and their corners are sorted: write for write.)
+        (mem_a, model_a, sent_a), (mem_b, model_b, sent_b), (mem_c, model_c, sent_c) = made("vertices"), made("list"), made("strips")
+        # (A strip's triangles come in the list's order here, and their vertices are sorted: write for write.)
         assert mem_a == mem_b == mem_c and mem_a.log == mem_b.log == mem_c.log and len(mem_a.log) >= width * height - 200
         assert model_a.depth == model_b.depth == model_c.depth
         assert model_a.counters == model_b.counters == model_c.counters and model_a.counters[rm.TRIANGLES] == 2 * across * down
         assert sent_a > 1.7 * sent_b and sent_b > sent_c    # the words on the line
 
-    # A fan: the corners of a polygon around its first one.
+    # A fan: the vertices of a polygon around its first one.
     for n in range(20):
         count = rng.randint(3, 12)
         middle = (rng.uniform(10, 50), rng.uniform(10, 40), rng.randrange(65536))
@@ -2904,61 +2910,61 @@ def test_strips_and_fans_are_their_triangles():
         numbers = list(range(count + 1)) + ([1] if n % 2 else [])     # all the way round, or not
 
         def fan(way):
-            mem, model, r = kept_setup(width, height)
+            mem, model, r = indexed_setup(width, height)
             r.clear_depth()
-            if way == "values":
-                r.send_as("values")
+            if way == "vertices":
+                r.send_as("vertices")
                 for at in range(len(numbers) - 2):
                     three = (0, numbers[at + 1], numbers[at + 2])
                     r.triangle(*(points[k] for k in three), colors=[colors[k] for k in three])
             else:
-                r.keep(40, points, colors)
-                assert r.draw([40 + k for k in numbers], "fan") == len(numbers) - 2
+                r.load_vertices(40, points, colors)
+                assert r.draw_indexed([40 + k for k in numbers], "fan") == len(numbers) - 2
             return mem, model
 
-        (mem_a, model_a), (mem_b, model_b) = fan("values"), fan("fan")
+        (mem_a, model_a), (mem_b, model_b) = fan("vertices"), fan("fan")
         assert mem_a == mem_b and mem_a.log == mem_b.log and model_a.depth == model_b.depth and len(mem_a.log) > 300
         assert model_a.counters == model_b.counters
 
 
 @once
-def test_numbers_begin_anew():
-    """Numbers that do not make a triangle are forgotten when RAST_KIND is
-    written, and when a number comes with "begin anew"; and not otherwise,
-    whatever else is written in between."""
-    def drawn(writes, kind=0):
-        mem, model, r = kept_setup(32, 24)
+def test_primitive_restart():
+    """Indices that do not make a triangle are discarded when RAST_PRIM is
+    written, and when an index comes with primitive restart; and not
+    otherwise, whatever else is written in between."""
+    def drawn(writes, topology=0):
+        mem, model, r = indexed_setup(32, 24)
         r.depth(test=False, write=False)
-        r.keep(0, [(1, 1, 0), (30, 2, 0), (3, 22, 0), (28, 20, 0), (15, 12, 0)])
-        model.write(rm.KIND, kind)
+        r.load_vertices(0, [(1, 1, 0), (30, 2, 0), (3, 22, 0), (28, 20, 0), (15, 12, 0)])
+        model.write(rm.PRIM, topology)
         for write in writes:
             if isinstance(write, tuple):
                 model.write(*write)
             else:
-                model.write(rm.DRAW, write)
+                model.write(rm.INDEX, write)
         return model.counters[rm.TRIANGLES], sorted(mem)
 
-    anew = rm.DRAW_ANEW
+    restart = rm.INDEX_RESTART
     one, pixels = drawn([0, 1, 2])
     assert one == 1 and len(pixels) > 200
     assert drawn([0, 1, 2, 3, 4]) == (1, pixels) and drawn([0, 1, 2, 3, 4, 0])[0] == 2
-    assert drawn([3, 4, 0 | anew, 1, 2]) == (1, pixels) and drawn([3, 4, (rm.KIND, 0), 0, 1, 2]) == (1, pixels)
+    assert drawn([3, 4, 0 | restart, 1, 2]) == (1, pixels) and drawn([3, 4, (rm.PRIM, 0), 0, 1, 2]) == (1, pixels)
     assert drawn([3, 4, 0, 1, 2])[0] == 1 and drawn([3, 4, 0, 1, 2])[1] != pixels
-    # Other registers in between change nothing; nor does the upper half of a number, but for bit 15.
-    assert drawn([0, (rm.CTRL, 0), 0x7F01, (rm.COLOR, 0xFFFF), (rm.CORNER_AT, 9), 2]) == (1, pixels)
-    # A strip goes on until it is begun anew; so does a fan.
-    assert drawn([0, 1, 2, 3, 4], kind=1)[0] == 3 and drawn([0, 1, 2, 3 | anew, 4], kind=1)[0] == 1
-    assert drawn([0, 1, 2, 3, 4], kind=2)[0] == 3 and drawn([0, 1, 2, 3 | anew, 4, 0, 1], kind=2)[0] == 3
-    assert drawn([0, 1, 2, 0, 1, 2], kind=3) == (2, pixels)          # kind 3 is a list
-    # With MIP levels the word after a completing number is the level's, whatever it looks like.
-    def with_levels(writes, kind):
-        mem, model, r = kept_setup(32, 24)
+    # Other registers in between change nothing; nor does the upper half of an index word, but for bit 15.
+    assert drawn([0, (rm.CTRL, 0), 0x7F01, (rm.COLOR, 0xFFFF), (rm.VTX_ADDR, 9), 2]) == (1, pixels)
+    # A strip goes on until it is restarted; so does a fan.
+    assert drawn([0, 1, 2, 3, 4], topology=1)[0] == 3 and drawn([0, 1, 2, 3 | restart, 4], topology=1)[0] == 1
+    assert drawn([0, 1, 2, 3, 4], topology=2)[0] == 3 and drawn([0, 1, 2, 3 | restart, 4, 0, 1], topology=2)[0] == 3
+    assert drawn([0, 1, 2, 0, 1, 2], topology=3) == (2, pixels)          # topology 3 is a list
+    # With mip levels the word after a completing index is the LOD base, whatever it looks like.
+    def with_levels(writes, topology):
+        mem, model, r = indexed_setup(32, 24)
         r.texture(0x10000, 16, levels=True)
-        r.keep(0, [(1, 1, 0), (30, 2, 0), (3, 22, 0), (28, 20, 0), (15, 12, 0)], uvs=[(0, 0), (16, 0), (0, 16), (16, 16), (8, 8)])
+        r.load_vertices(0, [(1, 1, 0), (30, 2, 0), (3, 22, 0), (28, 20, 0), (15, 12, 0)], uvs=[(0, 0), (16, 0), (0, 16), (16, 16), (8, 8)])
         model.write(rm.MODE, model.mode | rm.MODE_MIP)
-        model.write(rm.KIND, kind)
+        model.write(rm.PRIM, topology)
         for write in writes:
-            model.write(rm.DRAW, write)
+            model.write(rm.INDEX, write)
         return model.counters[rm.TRIANGLES], model.read(rm.PARAM), model.params[61]
 
     assert with_levels([0, 1, 2], 0)[0] == 0 and with_levels([0, 1, 2, 0x8003], 0) == (1, 0, 0x8003)
@@ -2967,11 +2973,11 @@ def test_numbers_begin_anew():
 
 
 @once
-def test_triangles_left_out_by_the_way_they_go_round():
-    """With RAST_KIND's bit 2 a triangle is drawn only if its corners, in
-    the order of their numbers, go round the right way on the screen: as
-    the sign of its area says. A strip's triangles all count as going the
-    way of its first. Left out is not drawn and not counted."""
+def test_culling_by_winding():
+    """With RAST_PRIM's bit 2 (back-face culling) a triangle is drawn only
+    if its vertices, in index order, have the right winding on the screen:
+    as the sign of its area says. A strip's triangles all count as having
+    the winding of its first. Culled is not drawn and not counted."""
     rng = random.Random(73)
     width, height = 64, 48
     seen = {True: 0, False: 0}
@@ -2980,51 +2986,51 @@ def test_triangles_left_out_by_the_way_they_go_round():
         a, b, c = (sub(v) for v in tri)
         clockwise = area2(a, b, c) > 0              # on a screen whose y goes down
         got = {}
-        for leave_out in (None, "clockwise", "anticlockwise"):
-            mem, model, r = kept_setup(width, height)
+        for cull in (None, "cw", "ccw"):
+            mem, model, r = indexed_setup(width, height)
             r.clear_depth()
-            r.keep(n % 250, tri)
-            r.draw([n % 250, n % 250 + 1, n % 250 + 2], leave_out=leave_out)
-            got[leave_out] = (len(mem.log), model.counters[rm.TRIANGLES], model.culled)
+            r.load_vertices(n % 250, tri)
+            r.draw_indexed([n % 250, n % 250 + 1, n % 250 + 2], cull=cull)
+            got[cull] = (len(mem.log), model.counters[rm.TRIANGLES], model.culled)
         if got[None][0] == 0:
-            continue                                # nothing to draw either way
+            continue                                # no pixels either way
         nothing = (0, 0, 1)
         assert got[None][1:] == (1, 0)
-        assert got["clockwise"] == (nothing if clockwise else got[None]), f"{tri}"
-        assert got["anticlockwise"] == (got[None] if clockwise else nothing), f"{tri}"
+        assert got["cw"] == (nothing if clockwise else got[None]), f"{tri}"
+        assert got["ccw"] == (got[None] if clockwise else nothing), f"{tri}"
         seen[clockwise] += 1
     assert min(seen.values()) > 100
 
-    # A grid as strips, turned over or not: all of it or none of it.
+    # A grid as strips, its winding reversed or not: all of it or none of it.
     points, triangles = grid(5, 4, width, height)
     mirrored = [(width - x, y, z) for x, y, z in points]
-    for corners, way in ((points, "clockwise"), (mirrored, "anticlockwise")):
+    for verts, way in ((points, "cw"), (mirrored, "ccw")):
         for kind in ("strips", "list", "fans"):
-            for leave_out in ("clockwise", "anticlockwise", None):
-                mem, model, r = kept_setup(width, height)
+            for cull in ("cw", "ccw", None):
+                mem, model, r = indexed_setup(width, height)
                 r.clear_depth()
-                r.keep(0, corners)
+                r.load_vertices(0, verts)
                 if kind == "strips":
                     for strip in grid_strips(5, 4):
-                        r.draw(strip, "strip", leave_out)
+                        r.draw_indexed(strip, "strip", cull)
                 elif kind == "list":
-                    r.draw([k for three in triangles for k in three], "list", leave_out)
-                else:                               # each square as a fan of its four corners
+                    r.draw_indexed([k for three in triangles for k in three], "list", cull)
+                else:                               # each square as a fan of its four vertices
                     for a, b, c in triangles[0::2]:
-                        r.draw([a, b, b + 6, c], "fan", leave_out)
+                        r.draw_indexed([a, b, b + 6, c], "fan", cull)
                 drawn = model.counters[rm.TRIANGLES]
-                # (The strips go round the other way than the list's triangles and the fans: see grid_strips.)
-                out = leave_out is not None and (leave_out == way) != (kind == "strips")
-                assert (drawn, model.culled) == ((0, 40) if out else (40, 0)), (way, kind, leave_out)
+                # (The strips have the opposite winding to the list's triangles and the fans: see grid_strips.)
+                out = cull is not None and (cull == way) != (kind == "strips")
+                assert (drawn, model.culled) == ((0, 40) if out else (40, 0)), (way, kind, cull)
                 assert len(mem.log) == (0 if out else width * height)
 
 
 @once
-def test_kept_corners_in_perspective():
-    """A mesh of corners kept once, each with its own distance, far from the
-    nearest distance or close to it: every pixel shows the texel that the
-    surface has there, as for triangles sent one by one. And the level's
-    words make the same picture as a strip, as a list and one triangle at a
+def test_indexed_triangles_in_perspective():
+    """A mesh of vertices loaded once, each with its own distance, far from
+    the near plane or close to it: every pixel shows the texel that the
+    surface has there, as for triangles sent one by one. And the LOD bases
+    make the same picture as a strip, as a list and one triangle at a
     time."""
     rng = random.Random(74)
     width, height, size = 48, 36, 32
@@ -3035,30 +3041,30 @@ def test_kept_corners_in_perspective():
         points, triangles = grid(across, down, width, height, rng)
         spread = rng.choice([20, 80, 300])
         uvs = [(rng.randint(-spread, spread), rng.randint(-spread, spread)) for _ in points]
-        # Distances: all of the mesh up to `away` times the nearest distance, and its own corners up to `far` apart.
+        # Distances: all of the mesh up to `away` times the near plane's distance, and its own vertices up to `far` apart.
         away, far = rng.choice([1, 1, 7, 100, 3000]), rng.choice([1.5, 4, 30])
         ws = [away * rng.uniform(1, far) for _ in points]
         pictures = []
         for way in ("strips", "list", "one by one"):
-            mem, model, r = kept_setup(width, height)
+            mem, model, r = indexed_setup(width, height)
             put_texture(mem, texels)
             r.depth(test=False, write=False)
             r.texture(TEX_AT, size, levels=n % 2 == 1)
-            r.nearest(0.5 if n % 3 else 1)
-            r.keep(0, points, uvs=uvs, ws=ws)
+            r.near_plane(0.5 if n % 3 else 1)
+            r.load_vertices(0, points, uvs=uvs, ws=ws)
             if way == "strips":
                 for strip in grid_strips(across, down):
-                    r.draw(strip, "strip")
+                    r.draw_indexed(strip, "strip")
             elif way == "list":
-                r.draw([k for three in triangles for k in three])
+                r.draw_indexed([k for three in triangles for k in three])
             else:
                 for three in triangles:
-                    r.draw(three)
+                    r.draw_indexed(three)
             pictures.append((dict(mem), mem.log))
             assert model.counters[rm.TRIANGLES] == len(triangles)
         assert pictures[0] == pictures[1] == pictures[2]
         if n % 2:
-            continue                                # (with levels the texels are a smaller copy's)
+            continue                                # (with mip levels the texels are a smaller level's)
         mem, log = pictures[0]
         owner = {}
         for three in triangles:                     # which triangle has a pixel: by its centre
@@ -3077,30 +3083,30 @@ def test_kept_corners_in_perspective():
 
 
 @once
-def test_what_keep_and_draw_refuse():
-    mem, model, r = kept_setup()
+def test_what_load_vertices_and_draw_indexed_refuse():
+    mem, model, r = indexed_setup()
     with pytest.raises(ValueError):
-        r.draw([0, 1, 2])                                           # not kept
-    r.keep(0, [(0, 0, 0), (9, 0, 0), (0, 9, 0)])
-    assert r.draw([0, 1]) == 0 and r.draw([0, 1, 2]) == 1 and r.draw([0, 1, 2, 0], "strip") == 2
+        r.draw_indexed([0, 1, 2])                                           # not loaded
+    r.load_vertices(0, [(0, 0, 0), (9, 0, 0), (0, 9, 0)])
+    assert r.draw_indexed([0, 1]) == 0 and r.draw_indexed([0, 1, 2]) == 1 and r.draw_indexed([0, 1, 2, 0], "strip") == 2
     with pytest.raises(ValueError):
-        r.draw([0, 1, 3])
+        r.draw_indexed([0, 1, 3])
     with pytest.raises(ValueError):
-        r.keep(0, [(0, 0, 0)], colors=[(1, 2, 3), (4, 5, 6)])      # one for each
+        r.load_vertices(0, [(0, 0, 0)], colors=[(1, 2, 3), (4, 5, 6)])      # one for each
     with pytest.raises(ValueError):
-        r.keep(0, [(0, 0, 0)], colors=[(1, 2, 256)])
+        r.load_vertices(0, [(0, 0, 0)], colors=[(1, 2, 256)])
     with pytest.raises(ValueError):
-        r.keep(0, [(3000, 0, 0)])
+        r.load_vertices(0, [(3000, 0, 0)])
     with pytest.raises(ValueError):
-        r.keep(0, [(0, 0, 0)], uvs=[(0, 0)], ws=[0.5])              # nearer than the nearest
+        r.load_vertices(0, [(0, 0, 0)], uvs=[(0, 0)], ws=[0.5])              # nearer than the near plane
     with pytest.raises(ValueError):
-        r.keep(0, [(0, 0, 0)], uvs=[(2049, 0)], ws=[1])             # in perspective: within 2,048 texels
-    r.keep(0, [(0, 0, 0)], uvs=[(2049, 0)])                         # without, further
-    r.nearest(0.25)
-    r.keep(0, [(0, 0, 0)], uvs=[(2048, -2048)], ws=[0.25])
-    assert model.kept[0][9:11] == [0, 0x8000]                       # 2**31 at the nearest distance
+        r.load_vertices(0, [(0, 0, 0)], uvs=[(2049, 0)], ws=[1])             # in perspective: within 2,048 texels
+    r.load_vertices(0, [(0, 0, 0)], uvs=[(2049, 0)])                         # without, further
+    r.near_plane(0.25)
+    r.load_vertices(0, [(0, 0, 0)], uvs=[(2048, -2048)], ws=[0.25])
+    assert model.vertices[0][9:11] == [0, 0x8000]                       # 2**31 at the near plane
     with pytest.raises(ValueError):
-        r.nearest(0)
+        r.near_plane(0)
 
 
 class CountingLink(ModelLink):
@@ -3122,17 +3128,18 @@ class CountingLink(ModelLink):
 
 
 @once
-def test_the_demo_s_solids_share_their_corners():
-    """The demo's scene, sent as corners with their values and as kept
-    corners and their numbers: the same triangles, and the same pixels
+def test_the_demo_s_solids_share_their_vertices():
+    """The demo's scene, sent as vertices with their attributes and as a
+    vertex buffer and its indices: the same triangles, and the same pixels
     drawn. Without a texture the very same picture. With one, in
-    perspective and with its levels mixed, a pixel in three is a step of
+    perspective and with trilinear filtering, a pixel in three is a step of
     its colour's 32 off and one in a hundred more than two: Q's scale is
-    then the one the FPGA finds for a triangle's three kept corners, up to
-    twice the PC's or half of it, and what is rounded (the place in the
-    texture, the level) is rounded a little differently. And fewer bytes:
-    by a fifth for a ball in colours only, whose corners are each in five
-    or six faces, and by a third and more for one with a texture."""
+    then the one the FPGA finds for a triangle's three vertices in the
+    vertex buffer, up to twice the PC's or half of it, and what is rounded
+    (the texture coordinates, the LOD) is rounded a little differently. And
+    fewer bytes: by a fifth for a ball in colours only, whose vertices are
+    each in five or six faces, and by a third and more for one with a
+    texture."""
     W, H, TEX = 320, 240, 32
 
     def frames(way, textured, third, ticks):
@@ -3147,7 +3154,7 @@ def test_the_demo_s_solids_share_their_corners():
         shapes = [(raster.cube(), (255, 250, 240), 1.25, (0.0, 0.0, 6.5), (0.011, 0.017, 0.005), False),
                   (raster.octahedron(), (255, 255, 255), 2.2, (0.0, 0.0, 6.5), (-0.013, 0.008, 0.019), False),
                   (third, (255, 255, 255), 0.55, None, (0.03, 0.02, 0.01), True)]
-        for at, word in enumerate(raster.texture_words(raster.texture_tiles(TEX))):     # with its smaller copies
+        for at, word in enumerate(raster.texture_words(raster.texture_tiles(TEX))):     # with its mip levels
             dict.__setitem__(mem, 2 * W * H + at, word)
         out = []
         for tick in ticks:
@@ -3176,13 +3183,13 @@ def test_the_demo_s_solids_share_their_corners():
 
     for textured, third, ticks, least in ((False, raster.icosahedron(), (0, 400), 1.0), (True, raster.icosahedron(), (77,), 1.0),
                                           (False, raster.ball(), (77, 1234), 1.2), (True, raster.ball(), (400,), 1.4)):
-        for values, kept in zip(frames("values", textured, third, ticks), frames("kept", textured, third, ticks)):
+        for values, kept in zip(frames("vertices", textured, third, ticks), frames("indexed", textured, third, ticks)):
             (bytes_values, drawn_values, _none, near_values, picture_values) = values
             (bytes_kept, drawn_kept, left_out, near_kept, picture_kept) = kept
             faces = len(third[1])
             assert drawn_values == near_values == near_kept and abs(drawn_kept - drawn_values) <= 1
-            whole = not textured or faces > 20                              # (the solid of 20 faces has a place in the texture for each face)
-            assert 0.3 * faces <= left_out <= 0.7 * faces if whole else left_out == 0     # the far side, left out by the model
+            whole = not textured or faces > 20                              # (the solid of 20 faces has texture coordinates of its own for each face)
+            assert 0.3 * faces <= left_out <= 0.7 * faces if whole else left_out == 0     # the far side, culled by the model
             assert picture_kept.keys() == picture_values.keys() or drawn_kept != drawn_values
             differ, far = a_step_off(picture_kept, picture_values)
             if textured:

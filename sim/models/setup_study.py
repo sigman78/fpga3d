@@ -1,4 +1,4 @@
-"""Triangle set-up without exact fractions: how good is it, and how fast?
+"""Triangle setup without exact fractions: how good is it, and how fast?
 
     python sim/models/setup_study.py [triangles per random set, default 4000]
     python sim/models/setup_study.py hunt [triangles, default 100000]
@@ -6,7 +6,7 @@
 
 A study, not part of the design. When it was written the PC worked out a
 triangle's parameter words with exact fractions: right to the last bit, and
-slow. If the FPGA is to take corners ("x, y, z, colour, u, v, w" for each)
+slow. If the FPGA is to take vertices ("x, y, z, colour, u, v, w" for each)
 and work the words out itself, it has to do that with numbers of a fixed
 size. This file sets the same triangles up in several ways and compares each
 with the exact words:
@@ -22,7 +22,7 @@ with the exact words:
   library  raster.triangle_words as it is now: 64-bit floating point.
   float    64-bit floating point, as a PC would do it without thinking.
   float32  the same with 32-bit floating point (24 bits of mantissa).
-  fixed    what an FPGA could do: each corner's values rounded to 16.16
+  fixed    what an FPGA could do: each vertex's attributes rounded to 16.16
            first (32-bit words, as they would be sent), then whole-number
            arithmetic on those, one division for each word. The sizes of
            the numbers it needs are printed.
@@ -37,10 +37,10 @@ What is compared:
   words    how many triangles get exactly the exact words; for the others,
            the largest difference of a word, in its last bit (2**-16).
   value    what matters in the end: how far the value the hardware would
-           step to is from the true one, at the triangle's corners (the
-           error is largest there). In the last bit of the value's 16.16
-           form; the exact words have such an error too, from rounding the
-           steps once, and that is the yardstick.
+           interpolate is from the true one, at the triangle's vertices
+           (the error is largest there). In the last bit of the value's
+           16.16 form; the exact words have such an error too, from rounding
+           the gradients once, and that is the yardstick.
   picture  the demo's frames, and scenes of random triangles, drawn on the
            model with each way: pixels that differ from the exact way's.
   time     microseconds a triangle, in Python.
@@ -73,7 +73,7 @@ library_words = raster.triangle_words        # kept: parts of the study put anot
 
 
 def exact_words(*args, way=None, **more):
-    """The reference: the set-up in whole numbers of any size."""
+    """The reference: the setup in whole numbers of any size."""
     return set_up(way or Whole(), *args, **more)
 
 
@@ -109,7 +109,7 @@ def common(numbers):
 
 
 # ---- the ways ----------------------------------------------------------------------
-# A value at the three corners is a "part": (three numbers, what goes with them).
+# An attribute at the three vertices is a "part": (three numbers, what goes with them).
 class Whole:
     """Whole numbers of any size: a part is ([n, n, n], d), the values n / d."""
     name = "exact"
@@ -146,7 +146,7 @@ class Whole:
 
     @staticmethod
     def steps(a, b, c, part):
-        """The part's change per sub-pixel to the right and down, and the
+        """The part's gradients per sub-pixel to the right and down, and the
         triangle's doubled area, as numerator, numerator, denominator (above 0)."""
         (na, nb, nc), d = part
         area2 = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
@@ -185,7 +185,7 @@ class Whole:
 
 
 class Fixed(Whole):
-    """Corner values rounded to 16.16, then whole numbers of a known size."""
+    """Per-vertex values rounded to 16.16, then whole numbers of a known size."""
     name = "fixed"
 
     def __init__(self):
@@ -210,7 +210,7 @@ class Fixed(Whole):
         return self.rounded(super().perspective(uvs, ws, wrap))
 
     def for_mip(self, parts):
-        """The level's word stays the PC's in this study: from the values as they were."""
+        """The LOD base stays the PC's in this study: from the values as they were."""
         return self.unrounded
 
     def plane(self, a, b, c, part, x, row, step, bias):
@@ -330,9 +330,9 @@ def set_up(way, a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=None,
         stepped = way.perspective(uvs, ws, wrap)
     elif uvs:
         stepped = way.plain(uvs)
-    corners = (a, b, c)
-    order = sorted(range(3), key=lambda i: (corners[i][1], corners[i][0]))
-    a, b, c = (corners[i] for i in order)
+    verts = (a, b, c)
+    order = sorted(range(3), key=lambda i: (verts[i][1], verts[i][0]))
+    a, b, c = (verts[i] for i in order)
     area2 = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
     if area2 == 0:
         return None
@@ -352,7 +352,7 @@ def set_up(way, a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=None,
     def in_order(part):
         return [part[0][i] for i in order], part[1]
 
-    words += way.plane(a, b, c, in_order(way.ints([v[2] for v in corners])), x_first, top, step, 1)
+    words += way.plane(a, b, c, in_order(way.ints([v[2] for v in verts])), x_first, top, step, 1)
     for n in range(3 if colors else 0):
         words += way.plane(a, b, c, in_order(way.ints([colour[n] for colour in colors])), x_first, top, step, 1)
     for part in stepped or []:
@@ -369,33 +369,35 @@ def signed(lo, hi):
 
 
 def truth(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=None, mip=None):
-    """For the exact way: the corners in order, where the stepping starts,
-    and each stepped value's true number at the corners (with its bias)."""
+    """For the exact way: the vertices in order, where the interpolation
+    starts, and each interpolated attribute's true number at the vertices
+    (with its bias)."""
     if uvs and ws:
         uvs = list(zip(*[[Fraction(n, d) for n in numbers] for numbers, d in Whole().perspective(uvs, ws, wrap)]))
-    corners = sorted([(tuple(v), tuple(colors[i]) if colors else (), tuple(uvs[i]) if uvs else ())
+    verts = sorted([(tuple(v), tuple(colors[i]) if colors else (), tuple(uvs[i]) if uvs else ())
                       for i, v in enumerate((a, b, c))], key=lambda v: (v[0][1], v[0][0]))
-    (a, _, _), (b, _, _), (c, _, _) = corners
+    (a, _, _), (b, _, _), (c, _, _) = verts
     top = max(raster.first_row(a[1]), 0)
     major = raster.Edge(a, c)
     x_first = major.at_row(top)[0] - (1 if (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]) < 0 else 0)
-    values = [("depth", [Fraction(corner[0][2]) for corner in corners], Fraction(1, 2))]
-    values += [("colour", [Fraction(corner[1][n]) for corner in corners], Fraction(1, 2)) for n in range(len(corners[0][1]))]
-    values += [("texture", [Fraction(corner[2][n]) for corner in corners], Fraction(0)) for n in range(len(corners[0][2]))]
+    values = [("depth", [Fraction(vert[0][2]) for vert in verts], Fraction(1, 2))]
+    values += [("colour", [Fraction(vert[1][n]) for vert in verts], Fraction(1, 2)) for n in range(len(verts[0][1]))]
+    values += [("texture", [Fraction(vert[2][n]) for vert in verts], Fraction(0)) for n in range(len(verts[0][2]))]
     return (a, b, c), top, x_first, major.dx // major.dy, values
 
 
 def value_errors(words, known):
-    """For each stepped value: (kind, the largest distance at a corner
-    between what the words step to and the true value, in 2**-16), or None
-    for the distance if a step does not fit its 32 bits (a triangle thinner
-    than a pixel: the hardware's numbers wrap around, the exact ones too)."""
+    """For each interpolated attribute: (kind, the largest distance at a
+    vertex between what the words interpolate to and the true value, in
+    2**-16), or None for the distance if a gradient does not fit its 32 bits
+    (a triangle thinner than a pixel: the hardware's numbers wrap around,
+    the exact ones too)."""
     (a, b, c), top, x_first, step, values = known
     out = []
-    for n, (kind, at_corners, bias) in enumerate(values):
+    for n, (kind, per_vertex, bias) in enumerate(values):
         w = words[19 + 6 * n: 25 + 6 * n]
         start, per_row, per_px = signed(w[0], w[1]), signed(w[2], w[3]), signed(w[4], w[5])
-        va, vb, vc = at_corners
+        va, vb, vc = per_vertex
         area2 = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
         per_x = ((vb - va) * (c[1] - a[1]) - (vc - va) * (b[1] - a[1])) / area2         # per sub-pixel, exactly
         per_y = ((vc - va) * (b[0] - a[0]) - (vb - va) * (c[0] - a[0])) / area2
@@ -403,8 +405,8 @@ def value_errors(words, known):
             out.append((kind, None))
             continue
         worst = Fraction(0)
-        for corner, true in zip((a, b, c), at_corners):
-            x, row = Fraction(corner[0] - HALF, SUB), Fraction(corner[1] - HALF, SUB)
+        for vert, true in zip((a, b, c), per_vertex):
+            x, row = Fraction(vert[0] - HALF, SUB), Fraction(vert[1] - HALF, SUB)
             down = (per_row - step * per_px + (1 << 31)) % (1 << 32) - (1 << 31)      # per row, straight down
             stepped = start + (row - top) * down + (x - x_first) * per_px
             error = stepped - (true + bias) * 65536
@@ -444,7 +446,7 @@ def demo_triangles(frames):
 
 def random_triangles(rng, count, kind):
     """`count` triangles with everything (depth, colours, texture in
-    perspective, levels) that the exact way accepts and draws."""
+    perspective, mip levels) that the exact way accepts and draws."""
     calls = []
     while len(calls) < count:
         if kind == "on screen":
@@ -465,11 +467,11 @@ def random_triangles(rng, count, kind):
                 y = rng.randint(0, 240 * SUB)
                 pts = [(rng.randint(-32767, 32767), y + rng.randint(-20, 20)) for _ in range(3)]
             reach, far, height = 2048, 4096.0, 1024
-        corners = [(x, y, rng.randint(0, 65535)) for x, y in pts]
+        verts = [(x, y, rng.randint(0, 65535)) for x, y in pts]
         colors = [tuple(rng.randint(0, 255) for _ in range(3)) for _ in range(3)]
         uvs = [tuple(Fraction(rng.randint(-reach * 256, reach * 256), 256) for _ in range(2)) for _ in range(3)]
         ws = [2.0 ** rng.uniform(0, math.log2(far)) for _ in range(3)]
-        args = (*corners, colors, uvs, height, ws, None if kind != "on screen" else 64, 0)
+        args = (*verts, colors, uvs, height, ws, None if kind != "on screen" else 64, 0)
         try:
             if library_words(*args) is not None:        # the library says which are in range
                 calls.append(args)
@@ -501,7 +503,7 @@ def compare(name, calls):
 
     base, thin = worst(exact)
     print(f"\n{name}: {len(calls)} triangles ({thin} of their values have a step that does not fit 32 bits and are left out of 'value')")
-    print(f"  {'':10} same words   largest difference of a word (2**-16)     value: largest error at a corner (2**-16)   level's word")
+    print(f"  {'':10} same words   largest difference of a word (2**-16)     value: largest error at a vertex (2**-16)   LOD base")
     print(f"  {'':10}              {'depth':>10} {'colour':>10} {'texture':>12}     {'depth':>10} {'colour':>10} {'texture':>12}     differs")
     print(f"  {'exact':10} {'':12} {'':10} {'':10} {'':12}     {base['depth']:10.1f} {base['colour']:10.1f} {base['texture']:12.1f}")
     print(f"  {'':10} longest number: {whole.longest} bits")
@@ -540,7 +542,8 @@ def timing(calls):
 
 def scattered(seed, count=60):
     """A scene of `count` random triangles around the screen, each with
-    depth, colours and a 64 x 64 texture in perspective with its levels."""
+    depth, colours and a 64 x 64 texture in perspective with its mip
+    levels."""
     calls = random_triangles(random.Random(seed), count, "on screen")
 
     def draw(r, mem, frame):
@@ -590,7 +593,7 @@ def pictures(name, scene, frames):
 
 
 def hunt(count):
-    """The library's set-up (64-bit floating point) against the exact way,
+    """The library's setup (64-bit floating point) against the exact way,
     words only, on many triangles."""
     rng = random.Random(2)
     for kind in ("on screen", "extreme"):

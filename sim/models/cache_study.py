@@ -140,10 +140,10 @@ def many(count, apart):
 
 
 if __name__ == "__main__":
-    packed = -(-rm.pyramid_words(6) // rm.TEX_BLOCK) * rm.TEX_BLOCK       # a 64 x 64 texture and its copies, in whole blocks
+    packed = -(-rm.pyramid_words(6) // rm.TEX_BLOCK) * rm.TEX_BLOCK       # a 64 x 64 texture and its mip levels, in whole blocks
     study("The demo: two solids and the floor, three textures of 64 x 64", demo)
     study("One texture of 256 x 256 all over the screen, a texel to a pixel, turned 25 degrees", large(1.0))
-    study("The same, three texels to a pixel (drawn from a smaller copy)", large(3.0))
+    study("The same, three texels to a pixel (drawn from a mip level)", large(3.0))
     study("The same, enlarged: a third of a texel to a pixel", large(1 / 3))
     study("8 textures of 64 x 64 on 64 rectangles, 0x8000 words apart in the memory", many(8, 0x8000))
     study(f"The same 8 textures, one right after the other ({packed} words apart)", many(8, packed))

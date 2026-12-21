@@ -1,18 +1,18 @@
-# The library's triangle set-up in floating point
+# The library's triangle setup in floating point
 
 *2026-12-20 · PC library only, no change to the FPGA · `sw/host/raster.py`*
 
 The study of the same day (`2026-12-20-setup-without-fractions.md`) found that 64-bit floating
 point gives the same parameter words as exact fractions. This step puts that into the library:
-`triangle_words` works the stepped values (depth, colours, texture, the level's word) out in
-floating point, 17.7 microseconds a triangle against 156.6. For one commit (`f40f303`) the
-exact way stayed behind `exact=True`; then the fractions were dropped from the library, and
-the reference that a test compares against is the study's whole-number arithmetic.
+`triangle_words` works the interpolants (depth, colours, texture coordinates) and the LOD base
+out in floating point, 17.7 microseconds a triangle against 156.6. For one commit (`f40f303`)
+the exact way stayed behind `exact=True`; then the fractions were dropped from the library,
+and the reference that a test compares against is the study's whole-number arithmetic.
 
 ## The decision
 
-After the study I named two things that could follow: the library in floating point, then the
-edges in the FPGA. The user's answer was "there was some commits while you did your spike,
+After the study I named two things that could follow: the library in floating point, then edge
+setup in the FPGA. The user's answer was "there was some commits while you did your spike,
 proceed carefully". I took that as a go-ahead for the first of the two, the one that changes
 no hardware, and did not start the second.
 
@@ -26,18 +26,19 @@ has one way of doing each thing, under the old names (`Plane`, `perspective_valu
 
 ## How it works
 
-- `Plane` (for one commit `FloatPlane`, beside the old one): the two steps of the plane
-  through the corners, each times 65536 and rounded, and the value at the first pixel's
+- `Plane` (for one commit `FloatPlane`, beside the old one): the two gradients of the plane
+  through the vertices, each times 65536 and rounded, and the value at the first pixel's
   centre. The values have 32 bits and a float's mantissa 53, so 21 are to spare for what
   each operation's rounding leaves.
-- `perspective_values` makes S, T and Q from u, v and w; `mip_base` the level's word.
+- `perspective_values` makes S, T and Q from u, v and w; `mip_base` the LOD base.
 - The edges were whole-number arithmetic before and are untouched: which pixels a triangle
   has does not depend on any of this.
 - One case needed its own rule. A texture that does not move across a triangle (its three
-  corners at one place in it) has steps of exactly 0 in fractions, and the level's word says
-  so (0x8000). In floating point, in perspective, S and Q each have a step and "S's step
-  minus S/Q times Q's step" leaves a crumb where 0 should be; a logarithm of a crumb is a
-  level. So the library looks at the corners (`still`) and does not ask the arithmetic.
+  vertices at the same texture coordinates) has gradients of exactly 0 in fractions, and the
+  LOD base says so (0x8000). In floating point, in perspective, S and Q each have a gradient
+  and "S's gradient minus S/Q times Q's gradient" leaves a crumb where 0 should be; a
+  logarithm of a crumb is a mip level. So the library looks at the vertices (`still`) and does
+  not ask the arithmetic.
 
 ## What was checked
 
@@ -48,17 +49,17 @@ has one way of doing each thing, under the old names (`Plane`, `perspective_valu
 - **Pictures on the model.** Three frames of the demo and two scenes of 60 random textured
   triangles: no pixel and no depth differs from the exact way's.
 - **A new test**, `test_set_up_gives_the_exact_words`: 3,000 triangles around a screen
-  must give the same words; 3,000 extreme ones may be 1 off in a stepped value, in at most
+  must give the same words; 3,000 extreme ones may be 1 off in an interpolant, in at most
   3 triangles, and never in an edge; 2,000 more with each feature alone; the standing
   texture.
-- **Deliberate faults** in the new code, one at a time (a step cut off instead of rounded;
+- **Deliberate faults** in the new code, one at a time (a gradient cut off instead of rounded;
   the start value without its half unit; from the pixel's corner instead of its centre; the
-  row step without the edge's whole pixels; Q cut off; the texture not brought near 0; the
-  standing texture not told apart; the level's word without its bias; and, after the
-  fractions went, the move towards 0 by half a period too much). Eight of eight before the
-  fractions were dropped and nine of nine after were stopped, each by the new test; two of
-  them (the step cut off, Q cut off) by nothing else: errors of one last bit, which the
-  tests that look at pixels allow.
+  gradient per row without the edge's whole pixels; Q cut off; the texture not brought near 0;
+  the standing texture not told apart; the LOD base without its bias; and, after the fractions
+  went, the move towards 0 by half a period too much). Eight of eight before the fractions
+  were dropped and nine of nine after were stopped, each by the new test; two of them (the
+  gradient cut off, Q cut off) by nothing else: errors of one last bit, which the tests that
+  look at pixels allow.
 - **Before the fractions went**: the whole-number reference against them, 101,965 triangles
   (50,000 around a screen, 50,000 extreme, 200 frames of the demo): the same words in all.
   **After**: the library against the library of `f40f303`, 61,965 triangles: the same words
@@ -85,7 +86,7 @@ limits a busier scene is the serial line (about 2,300 triangles a second), not t
 - The eighth fault's line stands in the file twice (the exact way has the same); the first
   script stopped on that and I applied it by hand to the float way.
 - **Dropping the fractions, I dropped five functions more.** The script that took the old
-  code out removed "from the old level-word function to `triangle_words`", and between
+  code out removed "from the old LOD-base function to `triangle_words`", and between
   those two stood the texture's own functions (`morton`, `sides`, `place_in`,
   `level_sizes`, `texture_words`), 77 lines. The study's first run said so at once
   (no `texture_words`). Put back from the commit; then read the whole difference line by

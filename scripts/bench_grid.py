@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Triangles a second on the board: a grid of 16 x 16 corners (450 small
-triangles) drawn twelve times over, off screen, sent as corners with their
-values, and by numbers of kept corners as a list and as strips; with depth
-only, with colours, with a texture, and with perspective and levels as well.
+"""Triangles a second on the board: a grid of 16 x 16 vertices (450 small
+triangles) drawn twelve times over, off screen, sent as vertices with their
+attributes, and indexed from the vertex buffer as a list and as strips; with
+depth only, with colours, with a texture, and with perspective and mip
+levels as well.
 
     python3 scripts/bench_grid.py [--port /dev/ttyUSB0]
 
@@ -34,8 +35,8 @@ parser.add_argument("--port", default="/dev/ttyUSB0")
 args = parser.parse_args()
 
 with HostLink(args.port) as link:
-    if raster.way_of(link) != "kept":
-        sys.exit("the design on the board does not keep corners")
+    if raster.format_of(link) != "indexed":
+        sys.exit("the design on the board has no vertex buffer")
     r = raster.Raster(link, AT, W, H)
     link.mem_write(AT + W * H + 4096, raster.texture_words(raster.texture_tiles(64)))
     at = lambda i, j: j * N + i
@@ -46,13 +47,13 @@ with HostLink(args.port) as link:
         r.texture(AT + W * H + 4096, 64, filter=True, levels="levels" in what)
         r.trilinear("levels" in what)
         out = []
-        for how in ("values", "kept list", "kept strips"):
-            r.send_as("values" if how == "values" else "kept")
+        for how in ("vertices", "indexed list", "indexed strips"):
+            r.send_as("vertices" if how == "vertices" else "indexed")
             r.clear_depth(); r.sync(); r.clear_stats()
             sent, t0, count = link.sent, time.perf_counter(), 0
             for _ in range(REPEAT):
                 r.clear_depth()
-                if how == "values":
+                if how == "vertices":
                     for a, b, c in tris:
                         more = {}
                         if cols: more["colors"] = [cols[a], cols[b], cols[c]]
@@ -61,12 +62,12 @@ with HostLink(args.port) as link:
                         r.triangle(pts[a], pts[b], pts[c], **more)
                     count += len(tris)
                 else:
-                    r.keep(0, pts, cols, uvs, ws)
-                    if how == "kept list":
-                        count += r.draw([n for t in tris for n in t])
+                    r.load_vertices(0, pts, cols, uvs, ws)
+                    if how == "indexed list":
+                        count += r.draw_indexed([n for t in tris for n in t])
                     else:
                         for strip in strips:
-                            count += r.draw(strip, "strip")
+                            count += r.draw_indexed(strip, "strip")
             r.sync()
             seconds = time.perf_counter() - t0
             stats = r.stats()

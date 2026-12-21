@@ -195,10 +195,10 @@ async def what_is_there_costs_nothing(dut):
     assert sum(misses) == 0 and memory.reads == [] and clocks == len(lookups) + LATENCY
     assert int(dut.fetches.value) == 8
 
-    for forget in ("flush", "rst"):
-        getattr(dut, forget).value = 1
+    for signal in ("flush", "rst"):
+        getattr(dut, signal).value = 1
         await FallingEdge(dut.clk)
-        getattr(dut, forget).value = 0
+        getattr(dut, signal).value = 0
         await FallingEdge(dut.clk)
         assert int(dut.busy.value) and int(dut.fetches.value) == 0
         emptying = 1

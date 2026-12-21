@@ -131,7 +131,7 @@ The branch is whole: model, hardware, library (`Raster.blend(on, alpha, add)`), 
 in the demo, tests, proof, documents. What it waits for is the simplification round's work on
 the old timing paths. Then: rebase, `make check`, the mutation round, the board.
 
-Not built in either case: an alpha per corner, alpha in a texture's texels, an alpha test. And
+Not built in either case: an alpha per vertex, alpha in a texture's texels, an alpha test. And
 noted as a cheap stand-in: a stipple mask, which throws a share of the pixels away by the
 dithering pattern and needs no reads.
 

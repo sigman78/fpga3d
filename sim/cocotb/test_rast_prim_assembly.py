@@ -1,21 +1,21 @@
-"""cocotb test for rtl/rast/rast_gather.sv: a triangle's list of values at
-the corners, made of three corners that are in the memory of corners.
+"""cocotb test for rtl/rast/rast_prim_assembly.sv: a triangle's list of
+vertex attributes, made of three vertices that are in the vertex buffer.
 
-Top level is sim/cocotb/tb_gather.sv: the memory, the module, and a list of
-62 words written as the register block writes it. What must be in the list
-at the end is what the reference model makes of the same three corners
-(`gather` in sim/models/raster_model.py), word for word: the places the
-model names, and no other place written. `gather` is checked against
-Python's sort and against fractions in test_raster_model.py. So this test is
-"the hardware is the model", for
+Top level is sim/cocotb/tb_prim_assembly.sv: the vertex buffer, the module,
+and a list of 62 words written as the register block writes it. What must be
+in the list at the end is what the reference model makes of the same three
+vertices (`assemble` in sim/models/raster_model.py), word for word: the
+places the model names, and no other place written. `assemble` is checked
+against Python's sort and against fractions in test_raster_model.py. So this
+test is "the hardware is the model", for
 
-  - corners of any sixteen words, and corners as a picture has them;
-  - every mode (shading, texture, perspective, levels);
-  - corners in one row, at one place, one corner twice or three times;
-  - w of every size: 0, one bit, next to 2**30, 2**31 and above, the three
+  - vertices of any sixteen words, and vertices as a picture has them;
+  - every mode (shading, texture, perspective, mip levels);
+  - vertices in one row, at one place, one vertex twice or three times;
+  - 1/w of every size: 0, one bit, next to 2**30, 2**31 and above, the three
     far apart or equal;
   - u and v at the ends of what 32 bits hold;
-  - a corner written in the clock before `go`;
+  - a vertex written in the clock before `go`;
   - one triangle started in the clock the one before is done;
   - a reset in the middle, at every clock of a triangle.
 
@@ -55,12 +55,12 @@ def packed(words):
 class Bench:
     def __init__(self, dut):
         self.dut = dut
-        self.kept = {}             # what the memory holds: number -> 16 words
+        self.vertices = {}             # what the vertex buffer holds: index -> 16 words
 
     async def reset(self):
         dut = self.dut
         cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
-        dut.go.value = dut.keep.value = 0
+        dut.go.value = dut.vtx_we.value = 0
         dut.rst.value = 1
         for _ in range(3):
             await FallingEdge(dut.clk)
@@ -68,41 +68,41 @@ class Bench:
         await FallingEdge(dut.clk)
         assert not int(dut.busy.value) and not int(dut.done.value)
 
-    async def keep(self, number, words, only=range(16)):
-        """Write a corner's words (those of `only`), one a clock."""
+    async def load(self, index, words, only=range(16)):
+        """Write a vertex's words (those of `only`), one a clock."""
         dut = self.dut
-        corner = self.kept.setdefault(number, [0] * 16)
+        vert = self.vertices.setdefault(index, [0] * 16)
         for at in only:
-            dut.keep.value = 1
-            dut.keep_at.value = number << 4 | at
-            dut.keep_word.value = words[at]
-            corner[at] = words[at]
+            dut.vtx_we.value = 1
+            dut.vtx_waddr.value = index << 4 | at
+            dut.vtx_wdata.value = words[at]
+            vert[at] = words[at]
             await FallingEdge(dut.clk)
-        dut.keep.value = 0
+        dut.vtx_we.value = 0
 
-    def start(self, numbers, flags, level, first):
+    def start(self, indices, flags, level, first):
         dut = self.dut
         dut.go.value = 1
-        dut.numbers.value = numbers[0] | numbers[1] << 8 | numbers[2] << 16
+        dut.indices.value = indices[0] | indices[1] << 8 | indices[2] << 16
         dut.shade.value, dut.texture.value, dut.persp.value, dut.mip.value = flags
-        dut.level.value = level
+        dut.lod_base.value = level
         dut.first.value = packed(first)
 
-    async def gather(self, rng, numbers, flags, level, first, then=None, started=False):
+    async def assemble(self, rng, indices, flags, level, first, then=None, started=False):
         """One triangle, from `go` to `done`, against the model. `then`: the
-        next one's (numbers, flags, level, first), to start in the clock of
+        next one's (indices, flags, level, first), to start in the clock of
         `done`. Returns the clocks it took."""
         dut = self.dut
-        want, swapped = rm.gather([self.kept[n] for n in numbers], mode_of(*flags), level)
+        want, swapped = rm.assemble([self.vertices[n] for n in indices], mode_of(*flags), level)
         if not started:
-            self.start(numbers, flags, level, first)
+            self.start(indices, flags, level, first)
             await FallingEdge(dut.clk)
         dut.go.value = 0
-        dut.numbers.value = rng.getrandbits(24)          # the bench has taken them: these must not matter
+        dut.indices.value = rng.getrandbits(24)          # the bench has taken them: these must not matter
         dut.shade.value, dut.texture.value, dut.persp.value, dut.mip.value = (rng.getrandbits(1) for _ in range(4))
-        dut.level.value = rng.getrandbits(16)
+        dut.lod_base.value = rng.getrandbits(16)
         dut.first.value = rng.getrandbits(16 * rm.PARAMS)
-        name = f"corners {[self.kept[n][:11] for n in numbers]}, shade/texture/perspective/levels {flags}"
+        name = f"vertices {[self.vertices[n][:11] for n in indices]}, shade/texture/perspective/levels {flags}"
         assert int(dut.busy.value) and not int(dut.done.value), f"{name}: not busy after `go`"
         await with_timeout(RisingEdge(dut.done), 10 * MOST_CLOCKS, "ns")
         await FallingEdge(dut.clk)
@@ -124,63 +124,63 @@ class Bench:
         return clocks
 
 
-def a_corner(rng, kind):
-    """Sixteen words for a kept corner."""
+def a_vertex(rng, kind):
+    """Sixteen words for a vertex in the vertex buffer."""
     words = [rng.getrandbits(16) for _ in range(16)]
     if kind == "any":
         return words
     if kind == "ends":
         words[:5] = [rng.choice(ENDS_16) for _ in range(5)]
-        for at in (rm.K_U, rm.K_V, rm.K_W):
+        for at in (rm.V_U, rm.V_V, rm.V_W):
             value = rng.choice(ENDS_32)
             words[at:at + 2] = [value & M16, value >> 16]
         return words
     # As a picture has them: on or around a surface, u and v within 2,048
-    # texels, w of any size.
+    # texels, 1/w of any size.
     words[0], words[1] = (rng.randint(-200, 16 * 340) & M16, rng.randint(-200, 16 * 260) & M16)
-    for at in (rm.K_U, rm.K_V):
+    for at in (rm.V_U, rm.V_V):
         value = rng.randint(-(2048 << 16), 2048 << 16) & M32
         words[at:at + 2] = [value & M16, value >> 16]
     w = rng.getrandbits(rng.randint(1, 32)) if kind == "picture" else rng.choice(ENDS_32)
-    words[rm.K_W:rm.K_W + 2] = [w & M16, w >> 16]
+    words[rm.V_W:rm.V_W + 2] = [w & M16, w >> 16]
     return words
 
 
 async def triangles(bench, rng, count):
-    """Three corners written and a triangle made of them, `count` times.
+    """Three vertices written and a triangle made of them, `count` times.
     Returns the clocks each took, by mode."""
     seen = {}
     for n in range(count):
         kind = rng.choice(["picture", "picture", "w", "ends", "any"])
-        numbers = [rng.choice([0, 1, 2, 3, 127, 128, 254, 255, rng.randrange(256)]) for _ in range(3)]
+        indices = [rng.choice([0, 1, 2, 3, 127, 128, 254, 255, rng.randrange(256)]) for _ in range(3)]
         if rng.random() < 0.1:
-            numbers[1] = numbers[0]                                # one corner twice
+            indices[1] = indices[0]                                # one vertex twice
         if rng.random() < 0.03:
-            numbers = [numbers[0]] * 3
-        corners = {number: a_corner(rng, kind) for number in numbers}
+            indices = [indices[0]] * 3
+        verts = {index: a_vertex(rng, kind) for index in indices}
         row = rng.random()
         if row < 0.25:                                             # two or three in one row
-            for number in numbers[:rng.choice([2, 3])]:
-                corners[number][1] = corners[numbers[0]][1]
+            for index in indices[:rng.choice([2, 3])]:
+                verts[index][1] = verts[indices[0]][1]
         if row < 0.08:                                             # and at one place
-            for number in numbers[:rng.choice([2, 3])]:
-                corners[number][0] = corners[numbers[0]][0]
-        if kind != "ends" and rng.random() < 0.3:                  # w near each other: within two bits
-            w = corners[numbers[0]][rm.K_W] | corners[numbers[0]][rm.K_W + 1] << 16
-            for number in numbers[1:]:
+            for index in indices[:rng.choice([2, 3])]:
+                verts[index][0] = verts[indices[0]][0]
+        if kind != "ends" and rng.random() < 0.3:                  # 1/w near each other: within two bits
+            w = verts[indices[0]][rm.V_W] | verts[indices[0]][rm.V_W + 1] << 16
+            for index in indices[1:]:
                 near = min(max(w + rng.randint(-w // 2, w), 0), M32)
-                corners[number][rm.K_W:rm.K_W + 2] = [near & M16, near >> 16]
-        this = (numbers, rng.choice(MODES), rng.getrandbits(16), [rng.getrandbits(16) for _ in range(rm.PARAMS)])
-        for number in set(numbers):
-            await bench.keep(number, corners[number])
-        clocks = await bench.gather(rng, *this)
+                verts[index][rm.V_W:rm.V_W + 2] = [near & M16, near >> 16]
+        this = (indices, rng.choice(MODES), rng.getrandbits(16), [rng.getrandbits(16) for _ in range(rm.PARAMS)])
+        for index in set(indices):
+            await bench.load(index, verts[index])
+        clocks = await bench.assemble(rng, *this)
         seen.setdefault(this[1], []).append(clocks)
     return seen
 
 
 @cocotb.test()
 async def the_model_s_words(dut):
-    """Many triangles of corners of every kind, in every mode: the list as
+    """Many triangles of vertices of every kind, in every mode: the list as
     the model's."""
     bench = Bench(dut)
     await bench.reset()
@@ -192,7 +192,7 @@ async def the_model_s_words(dut):
         dut._log.info(f"shade/texture/perspective/levels {flags}: {len(clocks)} triangles, {min(clocks)} to {max(clocks)} clocks")
     # Without perspective always the same: 23 clocks with depth only, 6 more for
     # the colours, 13 more for u and v. In perspective 46 more than that, and a
-    # clock for each bit that w is moved: none and all 30 were among them.
+    # clock for each bit that 1/w is moved: none and all 30 were among them.
     for flags, clocks in seen.items():
         shade, texture, persp, _mip = flags
         least = 23 + 6 * shade + (13 + 46 * persp) * texture
@@ -202,26 +202,26 @@ async def the_model_s_words(dut):
 @cocotb.test()
 async def one_after_the_other(dut):
     """A triangle started in the clock in which the one before is done; and
-    one started in the clock after its last corner's last word was written."""
+    one started in the clock after its last vertex's last word was written."""
     bench = Bench(dut)
     await bench.reset()
     rng = random.Random(82)
-    for number in range(16):
-        await bench.keep(number, a_corner(rng, "picture"))
+    for index in range(16):
+        await bench.load(index, a_vertex(rng, "picture"))
     todo = [([rng.randrange(16) for _ in range(3)], rng.choice(MODES), rng.getrandbits(16),
              [rng.getrandbits(16) for _ in range(rm.PARAMS)]) for _ in range(400)]
     started = False
     for n, this in enumerate(todo):
         then = todo[n + 1] if n + 1 < len(todo) and rng.random() < 0.7 else None
-        await bench.gather(rng, *this, then=then, started=started)
+        await bench.assemble(rng, *this, then=then, started=started)
         started = then is not None
 
     for n in range(300):
-        numbers = [rng.randrange(16) for _ in range(3)]
-        words = a_corner(rng, "picture")
+        indices = [rng.randrange(16) for _ in range(3)]
+        words = a_vertex(rng, "picture")
         last = rng.choice([0, 1, 2, 4, 8, 9, 10])                  # the word that is written last: any that is used
-        await bench.keep(numbers[n % 3], words, only=[at for at in range(16) if at != last] + [last])
-        await bench.gather(rng, numbers, rng.choice(MODES), rng.getrandbits(16), [rng.getrandbits(16) for _ in range(rm.PARAMS)])
+        await bench.load(indices[n % 3], words, only=[at for at in range(16) if at != last] + [last])
+        await bench.assemble(rng, indices, rng.choice(MODES), rng.getrandbits(16), [rng.getrandbits(16) for _ in range(rm.PARAMS)])
 
 
 @cocotb.test()
@@ -231,13 +231,13 @@ async def reset_in_the_middle(dut):
     bench = Bench(dut)
     await bench.reset()
     rng = random.Random(83)
-    for number in range(6):
-        words = a_corner(rng, "picture")
-        words[rm.K_W:rm.K_W + 2] = [rng.getrandbits(16) | 1, 0]    # w small: moved far
-        await bench.keep(number, words)
+    for index in range(6):
+        words = a_vertex(rng, "picture")
+        words[rm.V_W:rm.V_W + 2] = [rng.getrandbits(16) | 1, 0]    # 1/w small: moved far
+        await bench.load(index, words)
     flags, level = (1, 1, 1, 1), 0x1234
     first = [rng.getrandbits(16) for _ in range(rm.PARAMS)]
-    whole = await bench.gather(rng, [0, 1, 2], flags, level, first)
+    whole = await bench.assemble(rng, [0, 1, 2], flags, level, first)
     assert whole > 100
     for after in range(whole + 2):
         bench.start([0, 1, 2], flags, level, first)
@@ -254,22 +254,22 @@ async def reset_in_the_middle(dut):
             await FallingEdge(dut.clk)
             assert not int(dut.busy.value) and not int(dut.done.value)
         assert int(dut.written.value) == before, f"reset {after} clocks in: words written afterwards"
-        await bench.gather(rng, [3, 4, 5], rng.choice(MODES), rng.getrandbits(16), [rng.getrandbits(16) for _ in range(rm.PARAMS)])
+        await bench.assemble(rng, [3, 4, 5], rng.choice(MODES), rng.getrandbits(16), [rng.getrandbits(16) for _ in range(rm.PARAMS)])
 
 
-def test_rast_gather():
+def test_rast_prim_assembly():
     sim = get_runner("verilator")
-    build_dir = ROOT / "build" / "cocotb" / "rast_gather"
+    build_dir = ROOT / "build" / "cocotb" / "rast_prim_assembly"
     sim.build(
         sources=[
-            ROOT / "sim" / "cocotb" / "tb_gather.sv",
-            ROOT / "rtl" / "rast" / "rast_gather.sv",
+            ROOT / "sim" / "cocotb" / "tb_prim_assembly.sv",
+            ROOT / "rtl" / "rast" / "rast_prim_assembly.sv",
             ROOT / "rtl" / "common" / "ram_dual_clock.sv",
             ROOT / "rtl" / "common" / "promise.sv",
         ],
-        hdl_toplevel="tb_gather",
+        hdl_toplevel="tb_prim_assembly",
         build_dir=build_dir,
         build_args=["--timing", "-Wall", "-Wno-fatal"],
         always=True,
     )
-    sim.test(hdl_toplevel="tb_gather", test_module="test_rast_gather", build_dir=build_dir, test_dir=build_dir)
+    sim.test(hdl_toplevel="tb_prim_assembly", test_module="test_rast_prim_assembly", build_dir=build_dir, test_dir=build_dir)

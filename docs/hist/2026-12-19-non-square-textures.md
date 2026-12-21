@@ -3,8 +3,8 @@
 *2026-12-19 · Phase 6, part 10 · follows [trilinear filtering](2026-12-19-trilinear.md)*
 
 A texture's width and height are now each a power of two up to 256, and need not be the same:
-128×16, 4×64, 256×1. Such a texture takes as many words as it has texels, it has its smaller
-copies like any other, and the rasteriser can draw into one.
+128×16, 4×64, 256×1. Such a texture takes as many words as it has texels, it has its mip levels
+like any other, and the rasteriser can draw into one.
 
 ![The demo with a 128×16 band at the back](2026-12-19-non-square-frieze.png)
 
@@ -49,7 +49,7 @@ I checked that on the model before building anything on it: all 81 shapes from 1
 every word of every level used exactly once.
 
 What is left of the padding: a texture as a whole is rounded up to a block, at most 63 words.
-A 256×1 texture with its copies is 511 words in 512.
+A 256×1 texture with its mip levels is 511 words in 512.
 
 Smaller blocks would have cost more for each texel fetched. On the board a fetch of 64 words
 takes 87 clocks, 23 of them for getting the memory started. A block of 16 words would be about
@@ -57,12 +57,12 @@ takes 87 clocks, 23 of them for getting the memory started. A block of 16 words 
 
 ## What changed
 
-**The size register.** `TEX_SIZE` was one logarithm and a bit for "has smaller copies". It is
+**The size register.** `TEX_SIZE` was one logarithm and a bit for "has mip levels". It is
 now the width's logarithm (bits 3..0), the height's (bits 7..4), and the bit has moved to
 bit 8. Everything that writes it goes through the library, which takes a size as one number
 (a square, as before) or as (width, height).
 
-**The smaller copies.** Each is half as wide and half as high as the one before, but not less
+**The mip levels.** Each is half as wide and half as high as the one before, but not less
 than one texel: 64×16, 32×8, 16×4, 8×2, 4×1, 2×1, 1×1. The last level is the longer side's
 logarithm. The choice of level did not change at all (`rast_persp.sv` is untouched): it goes
 by how many texels a pixel covers, and u and v are in texels.
@@ -93,10 +93,10 @@ A second case turned up while I worked that out: the last level, one texel, can 
 address whose bit 1 is set. In a 2×1 texture, level 0 is words 0 and 1, and level 1 is word 2.
 For a square texture a level never begins at such an address.
 
-**Drawing into one.** A surface "in a texture's order" has the same rule: x and y take turns
+**Drawing into one.** A surface in Morton order has the same rule: x and y take turns
 for as many bits as the surface's shorter side has (its logarithm, rounded down, worked out
 from the size register), and the rest follows. `Raster.target(texture)` and `make_levels` work
-for any shape; where the copies are down to one row, each texel is the mean of two.
+for any shape; where the levels are down to one row, each texel is the mean of two.
 
 ## What it costs
 
@@ -135,7 +135,7 @@ tests.
 
 - **A random triangle out of range.** My test for thin surfaces asked the tests' random
   triangle maker for one on a surface 1024 high; it adds a margin that goes beyond the 2047
-  pixels a corner may be at.
+  pixels a vertex may be at.
 - **Two thresholds.** I had put thin textures into the pool that the random tests draw from.
   Thin textures are few blocks, so tests that say "more than ten different blocks were fetched"
   fell short. I took most of them out of the pool again (the new test has every shape) and
@@ -165,7 +165,7 @@ LUTs less), and what is left to say about a row of texels is a comment.
 
 One of the seven did point at a real gap, though: nothing drew a thin texture between its
 texels across the border between two blocks of 64 words with only the first block fetched. The
-new test now does, along both sides of every shape, with the cache emptied before. Ten more
+new test now does, along both sides of every shape, with the cache flushed before. Ten more
 faults in the lines that replaced the special case: all caught.
 
 ## Checks
@@ -176,16 +176,16 @@ faults in the lines that replaced the special case: all caught.
   ("a row of squares"): pixel for texel for nine shapes, filtered and not, in perspective and
   not; repeating across and down at different lengths, also from far out in the texture; half
   a texel off, the mean of four (of two, in a single row); every level of every shape by name;
-  the level by size; a mix of two levels; the library's words and their smaller copies; a
-  drawn texture and its copies for five shapes; surfaces in a texture's order of ten shapes.
+  the level by size; trilinear filtering; the library's words and their mip levels; a drawn
+  texture and its mip levels for five shapes; surfaces in Morton order of ten shapes.
 - The rasteriser against the model, write for write and fetch for fetch: a new test with every
   shape up to the build's largest (58 of them on the larger build), each level drawn, the
-  texture enlarged and repeated, a triangle through the levels, a mix of two; thin surfaces
+  texture enlarged and repeated, a triangle through the levels, trilinear filtering; thin surfaces
   (1024×4, 2×1024, 512×1, 1×256); drawn textures of 32×8 and 2×16; shapes among the random
   tests. Both hardware builds.
 - `make check`: lint, 82 tests, 42 proofs.
 - On the board: link, memory and 2D checks; `raster.py check` with seeds 1, 2 and 3, where the
-  textures are now of any shape and the surfaces in a texture's order of any two powers of two
+  textures are now of any shape and the surfaces in Morton order of any two powers of two
   (128×32, 8×2 and 32×16 came up), with drawn textures of 64×16 and 4×32; the same on screen.
 
 ## What is not built

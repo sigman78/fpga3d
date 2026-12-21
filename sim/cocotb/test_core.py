@@ -442,7 +442,7 @@ async def triangles_and_rectangles(dut):
     comes out in the wrong order.
 
     This test bench's input buffer holds 64 bytes, a sixteenth of the
-    board's, and a triangle is 55 bytes, or 91 with a colour per corner. So
+    board's, and a triangle is 55 bytes, or 91 with a colour per vertex. So
     the test waits for the drawing
     (sync) after most commands, where on the board the library would send a
     few hundred triangles first."""
@@ -473,9 +473,9 @@ async def triangles_and_rectangles(dut):
     r.triangle((-20, 0, 3000), (200, 0, 3000), (30, 150, 3000), color=0xF800)
     r.sync()
 
-    # From here on a triangle is sent as its three corners, and the
-    # rasteriser works its rows and edges out (rtl/rast/rast_setup.sv).
-    r.corners()
+    # From here on a triangle is sent as its three vertex positions, and the
+    # rasteriser works its edge parameters out (rtl/rast/rast_edge_setup.sv).
+    r.edge_setup()
 
     # A second triangle through the first: nearer at its right end, further
     # away at its left.
@@ -497,11 +497,11 @@ async def triangles_and_rectangles(dut):
     g.fill(160, 170, 50, 25, 0xFFFF)
     g.sync()
 
-    # From here on each stepped value is sent as it is at the corners too,
-    # and the rasteriser works its steps out (rtl/rast/rast_values.sv).
-    r.values()
+    # From here on each attribute is sent as it is at the vertices too,
+    # and the rasteriser works its gradients out (rtl/rast/rast_attr_setup.sv).
+    r.attr_setup()
 
-    # A triangle with a colour per corner, dithered.
+    # A triangle with a colour per vertex, dithered.
     r.dither()
     r.triangle((200, 5, 10), (315, 5, 10), (315, 60, 10), colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)])
     r.dither(False)
@@ -509,12 +509,12 @@ async def triangles_and_rectangles(dut):
 
     # A texture: 16 x 16 words put into the memory beyond the framebuffer
     # (in the order the rasteriser wants them), and drawn enlarged and
-    # filtered, lit by a colour per corner. The rasteriser fetches the
+    # filtered, lit by a colour per vertex. The rasteriser fetches the
     # texture's four blocks of 64 words when the first pixels need them.
-    # (As rows and edges each triangle was 89 bytes, more than this test
-    # bench's input buffer of 64 holds; with the values at the corners it is
-    # 59. Each still finds the rasteriser idle, so that its words are taken
-    # as they come.)
+    # (As edge parameters and gradients each triangle was 89 bytes, more
+    # than this test bench's input buffer of 64 holds; as vertices with
+    # their attributes it is 59. Each still finds the rasteriser idle, so
+    # that its words are taken as they come.)
     await link.send(pc)
     rng = random.Random(11)
     texture_at = 0x030000
@@ -525,14 +525,14 @@ async def triangles_and_rectangles(dut):
     r.textures_changed()
     r.texture(texture_at, 16, filter=True)
     r.sync()
-    # The rectangle's four corners are written into the rasteriser's memory
-    # of corners once, and its two triangles are drawn by their numbers, as
-    # a fan (rtl/rast/rast_gather.sv; docs/corners-kept.md).
+    # The rectangle's four vertices are written into the rasteriser's vertex
+    # buffer once, and its two triangles are drawn by their indices, as a
+    # fan (rtl/rast/rast_prim_assembly.sv; docs/vertex-buffer.md).
     lights = [(255, 255, 255), (255, 128, 0), (255, 255, 255), (0, 128, 255)]
-    r.keep(254, [(262, 182, 5), (318, 182, 5), (318, 234, 5), (262, 234, 5)],          # numbers 254, 255, 0, 1
+    r.load_vertices(254, [(262, 182, 5), (318, 182, 5), (318, 234, 5), (262, 234, 5)],          # indices 254, 255, 0, 1
            colors=lights, uvs=[(0, 0), (16, 0), (16, 16), (0, 16)])
     r.sync()
-    assert r.draw([254, 255, 0, 1], "fan") == 2
+    assert r.draw_indexed([254, 255, 0, 1], "fan") == 2
     r.sync()
 
     await link.send(pc)
@@ -570,9 +570,9 @@ async def triangles_and_rectangles(dut):
     assert await pc.read(raster.RAST_PARAM) == 3
     await pc.write(raster.RAST_CTRL, 0)
     assert await pc.read(raster.RAST_PARAM) == 0
-    assert await pc.read(raster.RAST_MODE) == raster.MODE_FILTER | raster.MODE_CORNERS | raster.MODE_VALUES
+    assert await pc.read(raster.RAST_MODE) == raster.MODE_FILTER | raster.MODE_EDGE_SETUP | raster.MODE_ATTR_SETUP
     assert await pc.read(raster.RAST_COLOR) == 0x2104
-    assert await pc.read(raster.RAST_KIND) == raster.KINDS["fan"] and await pc.read(raster.RAST_CORNER_AT) == 2
+    assert await pc.read(raster.RAST_PRIM) == raster.PRIMS["fan"] and await pc.read(raster.RAST_VTX_ADDR) == 2
     assert await pc.read(raster.RAST_TEX_BASE) == texture_at and await pc.read(raster.RAST_TEX_SIZE) == 0x44
     assert await pc.read(raster.RAST_TEX_FETCHES) == 4
     assert await pc.read(raster.RAST_CTRL) == 0
@@ -619,9 +619,9 @@ def test_core():
             rtl / "blit" / "blit_clip.sv",
             rtl / "rast" / "rasteriser.sv",
             rtl / "rast" / "rast_regs.sv",
-            rtl / "rast" / "rast_setup.sv",
-            rtl / "rast" / "rast_values.sv",
-            rtl / "rast" / "rast_gather.sv",
+            rtl / "rast" / "rast_edge_setup.sv",
+            rtl / "rast" / "rast_attr_setup.sv",
+            rtl / "rast" / "rast_prim_assembly.sv",
             rtl / "common" / "div_serial.sv",
             rtl / "rast" / "rast_engine.sv",
             rtl / "rast" / "rast_edge.sv",

@@ -18,9 +18,9 @@ where I had made another one in its place.
 
 ## The mix, split over the pixel's two visits
 
-With two levels a pixel goes through the pipeline twice, a clock apart: first with its own
-level's texels, then with the next level's. Stage 33 kept the first colour and, on the second
-visit, worked out
+With trilinear filtering a pixel goes through the pipeline twice, a clock apart: first with
+its own level's texels, then with the next level's. Stage 33 kept the first colour and, on
+the second visit, worked out
 
 ```
 (16 × own + (next − own) × f) / 16        f: sixteenths of the way to the next level

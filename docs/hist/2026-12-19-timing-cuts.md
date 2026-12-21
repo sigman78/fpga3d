@@ -97,12 +97,12 @@ PRECHARGE, and in all others it is not. The 12 proofs of the controller hold as 
 
 | After | Seeds that meet | MHz | Worst paths |
 | --- | --- | --- | --- |
-| item 7 (baseline) | 4 of 8 | 82.1 to 87.1 | logarithm ×3, display fetch ×2, cache, refresh, texture mix |
+| item 7 (baseline) | 4 of 8 | 82.1 to 87.1 | logarithm ×3, display fetch ×2, cache, refresh, trilinear filter |
 | cut 1 | 4 of 8 | 79.6 to 87.7 | display fetch ×5, cache ×2, self-test → arbiter |
-| cut 2 | 6 of 8 | 79.5 to 87.9 | → arbiter's note ×4 (display fetch, self-test), cache ×2, texture mix ×2 |
-| cuts 3, 4 | 5 of 8 | 76.0 to 87.7 | controller's decision → pins ×5, texture mix ×2, shading sum |
-| cut 5 | 7 of 8 | 76.1 to 95.2 | controller's decision ×4 (one fails, at 76.1), texture mix ×2, perspective setting ×2 |
-| cut 6 | **8 of 8** | **88.9 to 91.4** | texture mix ×5, controller's decision → pipe ×2, shading sum |
+| cut 2 | 6 of 8 | 79.5 to 87.9 | → arbiter's note ×4 (display fetch, self-test), cache ×2, trilinear filter ×2 |
+| cuts 3, 4 | 5 of 8 | 76.0 to 87.7 | controller's decision → pins ×5, trilinear filter ×2, shading sum |
+| cut 5 | 7 of 8 | 76.1 to 95.2 | controller's decision ×4 (one fails, at 76.1), trilinear filter ×2, perspective setting ×2 |
+| cut 6 | **8 of 8** | **88.9 to 91.4** | trilinear filter ×5, controller's decision → pipe ×2, shading sum |
 
 Cuts 3 and 4 share a run: I synthesised them together to save one.
 
@@ -150,7 +150,7 @@ Cuts 3 and 4 share a run: I synthesised them together to save one.
 
 ## What is not done
 
-- **The texture mix between two levels** (stage 33, family C of the review) is now the
+- **The trilinear filter** (stage 33, family C of the review) is now the
   slowest path on five of eight seeds, at 88.9 to 91.4 MHz. The review has a cut for it
   (keep own × (16 − f) from the first visit).
 - "Same row as the request before" worked out before the pipe (the review's A2): the

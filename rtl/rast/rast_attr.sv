@@ -1,18 +1,19 @@
-// One value that changes evenly across a triangle (depth, red, green, blue):
-// its value at the pixel the walk is at, fixed point with 16 fraction bits.
+// One interpolant, an attribute that changes evenly across a triangle
+// (depth, red, green, blue): its value at the pixel the walk is at, fixed
+// point with 16 fraction bits.
 //
 // Two registers. `at_row` is the value at the row's first pixel, the one at
-// the long edge; from row to row it takes `per_row`, and `per_px` as well
-// when the edge took its extra pixel (the first pixel is then one further to
-// the right). Those are two additions in two clocks of a row's preparation,
-// `row_add` and then `row_next`: by the first it is not yet known whether
-// the edge takes the extra pixel. `value` starts each row from `at_row` and
-// takes `per_px` per pixel walked: added when walking to the right,
-// subtracted to the left.
+// the long edge; from row to row it takes the gradient per row (`per_row`),
+// and the gradient per pixel (`per_px`) as well when the edge took its extra
+// pixel (the first pixel is then one further to the right). Those are two
+// additions in two clocks of a row's preparation, `row_add` and then
+// `row_next`: by the first it is not yet known whether the edge takes the
+// extra pixel. `value` starts each row from `at_row` and takes `per_px` per
+// pixel walked: added when walking to the right, subtracted to the left.
 //
 // All arithmetic wraps around at W bits, which does no harm as long as the
 // true values fit: the lower bits of a sum do not depend on the upper ones.
-// So a value of which only 8 whole bits are used needs W = 24 only.
+// So an attribute of which only 8 whole bits are used needs W = 24 only.
 module rast_attr #(
     parameter int unsigned W = 32
 ) (

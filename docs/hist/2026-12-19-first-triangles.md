@@ -14,10 +14,10 @@ A triangle needs divisions (slopes, gradients) and then a great many additions. 
 follows that line:
 
 - **The PC** does the divisions, once per triangle, in exact arithmetic
-  (`sw/host/raster.py`). It cuts the triangle at its middle corner into at most two
+  (`sw/host/raster.py`). It cuts the triangle at its middle vertex into at most two
   **trapezoids**: flat top, flat bottom, one straight edge on each side.
 - **The FPGA** gets 19 sixteen-bit numbers per trapezoid and only ever adds
-  (`rtl/rast/`): step two edges per row, step a depth per pixel.
+  (`rtl/rast/`): step two edges per row, interpolate a depth per pixel.
 
 A trapezoid rather than a triangle as the hardware's unit, because it is the simplest thing
 with two edges that never change, and a triangle is at most two of them.
@@ -33,10 +33,11 @@ everywhere, as sparkling seams.
 "Slightly wrong" is what fixed-point slopes give you: add a rounded slope 200 times and the edge
 is somewhere near where it should be. So the edges here do not use a rounded slope at all.
 
-Corners are rounded once, to sixteenths of a pixel. From then on everything is whole numbers.
-For a row with centre `yc`, the first pixel right of an edge is `ceil(x_edge(yc) - 0.5)`, and
-`x_edge` is a fraction with the edge's height as denominator. So the edge's state is a whole
-pixel `x` and a remainder `e` in units of `1/d` pixel, and one row further down is
+Vertex positions are rounded once, to sixteenths of a pixel. From then on everything is whole
+numbers. For a row with centre `yc`, the first pixel right of an edge is
+`ceil(x_edge(yc) - 0.5)`, and `x_edge` is a fraction with the edge's height as denominator. So
+the edge's state is a whole pixel `x` and a remainder `e` in units of `1/d` pixel, and one row
+further down is
 
 ```
 e += n;  x += step;  if (e >= d) { e -= d; x += 1; }
@@ -67,9 +68,9 @@ definition of division with remainder, so it says the position has moved by exac
 One 16-bit depth per pixel, 76,800 of them, in block RAM. Three things worth noting:
 
 - **What is interpolated.** Across a triangle on the screen, `z` does not change evenly, but
-  `1/z` does. The PC derives the depth value from `1/z`, and then a constant step per pixel is
-  not an approximation.
-- **Half a unit.** Depth is 16.16 fixed point, and the steps are rounded, so after 300 pixels a
+  `1/z` does. The PC derives the depth value from `1/z`, and then a constant gradient per pixel
+  is not an approximation.
+- **Half a unit.** Depth is 16.16 fixed point, and the gradients are rounded, so after 300 pixels a
   depth that should be 0 could be a hair below 0, which wraps to 65535: the nearest pixel
   becomes the farthest. Starting half a unit up fixes that, and makes cutting the fraction off
   round to nearest as well.
@@ -165,7 +166,7 @@ and about 4,700 flip-flops.
   and on the models; memory read back and compared. 18 rounds, about 100 triangles each, no
   difference.
 - `python sw/host/raster.py demo`: 600 frames in 10.1 s, 600 displayed. Eight triangles a frame
-  (the faces turned away are dropped on the PC).
+  (the back faces are culled on the PC).
 - With a third solid, 16 triangles a frame, it drops to 44 frames a second. The FPGA is idle
   most of that time. **The serial line is the limit**: 43 bytes per trapezoid at 1 Mbaud is
   about a thousand triangles a second.

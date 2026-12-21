@@ -1,7 +1,7 @@
 // Registers of the rasteriser, a target on the register bus.
 //
 //   +0x00 RAST_CTRL      write  [0] set the whole depth buffer to "far";
-//                               [1] forget the texture words that are kept
+//                               [1] flush the texture cache
 //                               (rtl/rast/rast_cache.sv): after writing to
 //                               where a texture is;
 //                               [2] set the counters at +0x24 to +0x38 to 0;
@@ -16,14 +16,14 @@
 //                            triangle (else every pixel has RAST_COLOR)
 //                        [3] dithering
 //                        [4] texture: the colour is multiplied by the texture's
-//                        [5] filtering: a mix of the four texels around, not the nearest
-//                        [6] perspective: with texture, the place in the texture
-//                            is divided out per pixel (rtl/rast/rast_persp.sv)
-//                        [7] MIP levels: with texture, each pixel is drawn from
-//                            the smaller copy of the texture that fits its
+//                        [5] bilinear filtering of the four texels around, not the nearest
+//                        [6] perspective: with texture, the texture coordinates
+//                            are divided out per pixel (rtl/rast/rast_persp.sv)
+//                        [7] mip levels: with texture, each pixel is drawn from
+//                            the mip level of the texture that fits its
 //                            size on the screen (if the texture has them)
-//                        [8] the surface is in a texture's order ("Morton
-//                            order"): pixel (x, y) is at RAST_DST_BASE + the
+//                        [8] the surface is in Morton order, as textures
+//                            are: pixel (x, y) is at RAST_DST_BASE + the
 //                            bits of x and y in turn, and not at + y * width
 //                            + x. They take turns for as many bits as the
 //                            shorter side's logarithm (rounded up) says,
@@ -35,16 +35,18 @@
 //                        [9] fog: the colour is moved towards RAST_FOG_COLOR,
 //                            as far as the fog table says for the pixel's
 //                            depth (rtl/rast/rast_fog.sv)
-//                        [10] with MIP levels: each pixel is a mix of two
-//                            levels, its own and the next ("trilinear");
+//                        [10] with mip levels: trilinear filtering, each
+//                            pixel from two levels, its own and the next;
 //                            such pixels take two clocks each
-//                        [11] the parameter list begins with the triangle's
-//                            three corners, and the rows and edges (words 0
-//                            to 18) are worked out here: see below
-//                        [12] with bit 11: the list has each stepped value
-//                            (depth, colour, the place in the texture) as it
-//                            is at the three corners, and what the drawing
-//                            steps with is worked out here: see below
+//                        [11] edge setup: the parameter list begins with the
+//                            triangle's three vertex positions, and the edge
+//                            parameters (words 0 to 18) are worked out here:
+//                            see below
+//                        [12] attribute setup, with bit 11: the list has each
+//                            vertex attribute (depth, colour, texture
+//                            coordinates) as it is at the three vertices,
+//                            and its start value and gradients are worked
+//                            out here: see below
 //   +0x10 RAST_PARAM     write  [15:0] the next parameter word of a triangle;
 //                               the last one starts the drawing
 //                        read   [5:0] how many words of the list are there
@@ -55,13 +57,13 @@
 //   +0x1C RAST_TEX_SIZE  [3:0] its width is 2**this, [7:4] its height
 //                              2**this (each: above the largest there is, is
 //                              taken as the largest)
-//                        [8] and has its smaller copies ("MIP levels"), which
-//                            follow it in the memory: each half as wide and
-//                            half as high as the one before, but not less
-//                            than 1, down to one word
+//                        [8] and has its mip levels, which follow it in the
+//                            memory: each half as wide and half as high as
+//                            the one before, but not less than 1, down to
+//                            one word
 //   +0x20 RAST_TEX_FETCHES read  how many blocks of 64 texture words have been
 //                               fetched from the memory since the last
-//                               "forget" (or reset)
+//                               flush of the texture cache (or reset)
 //
 // Counters, for finding out where the time goes. Read only; 32 bits, and
 // they wrap around; all six are set to 0 by reset and by CTRL bit 2:
@@ -72,9 +74,9 @@
 //                          others failed the depth test)
 //   +0x30 RAST_FETCHED     blocks of texture fetched from the memory
 //   +0x34 RAST_CLOCKS      clocks in which the rasteriser was busy: drawing,
-//                          clearing the depth buffer, fetching or forgetting
+//                          clearing the depth buffer, fetching or flushing
 //   +0x38 RAST_CACHE_CLOCKS  of those, the clocks in which the texture cache
-//                          was fetching or forgetting, and no pixel moved
+//                          was fetching or flushing, and no pixel moved
 //                          past it
 //
 //   +0x3C RAST_FOG_COLOR [15:0] the colour of the fog
@@ -84,27 +86,30 @@
 //                               not clear the table
 //
 //
-// Corners kept here, and triangles by their numbers (docs/corners-kept.md):
-//   +0x44 RAST_CORNER_AT write  [7:0] the number of the kept corner whose
-//                               first word is written next
-//                        read   [7:0] that number, [11:8] the word within it
-//   +0x48 RAST_CORNER    write  [15:0] the next word of that corner; after
-//                               its last the next corner's first
-//   +0x4C RAST_KIND      [1:0] how the numbers written to RAST_DRAW make
-//                              triangles: 0 (and 3) every three are one; 1
-//                              each with the two before it (a strip); 2 each
-//                              with the first and the one before it (a fan)
-//                        [2]   triangles are left out by the way their
-//                              corners go round on the screen, in the order
-//                              their numbers came (a strip's every second
-//                              triangle counts the other way round)
+// The vertex buffer, and indexed triangles (docs/vertex-buffer.md):
+//   +0x44 RAST_VTX_ADDR  write  [7:0] the index of the vertex whose first
+//                               word is written next
+//                        read   [7:0] that index, [11:8] the word within it
+//   +0x48 RAST_VTX_DATA  write  [15:0] the next word of that vertex; after
+//                               its last the next vertex's first
+//   +0x4C RAST_PRIM      [1:0] primitive topology, how the indices written
+//                              to RAST_INDEX make triangles: 0 (and 3) every
+//                              three are one (a triangle list); 1 each with
+//                              the two before it (a triangle strip); 2 each
+//                              with the first and the one before it (a
+//                              triangle fan)
+//                        [2]   back-face culling: triangles are culled by
+//                              their winding on the screen, in index order
+//                              (a strip's every second triangle counts the
+//                              other way round)
 //                        [3]   which: 0 those that go clockwise, 1 the others
-//                        A write begins anew: numbers before it are forgotten.
-//   +0x50 RAST_DRAW      write  [7:0] the number of a kept corner; [15] begin
-//                               anew with this one. The number that completes
+//                        A write is a primitive restart: indices before it
+//                        are dropped.
+//   +0x50 RAST_INDEX     write  [7:0] the index of a vertex; [15] primitive
+//                               restart with this one. The index that completes
 //                               a triangle starts it; or, with texture and MIP
 //                               levels on, the word written here after it
-//                               does: the level's base for that triangle.
+//                               does: the LOD base for that triangle.
 //                               (Any write here is followed by a busy clock or
 //                               two, in which the word is looked at.)
 //
@@ -116,13 +121,13 @@
 //    4..8    the long edge:         x in the first row, step, remainder, n, d
 //    9..13   the first short edge:  the same
 //   14..18   the second short edge: the same, in its own first row
-//   19..24   depth: at the first pixel; added per row; added per pixel
+//   19..24   depth: at the first pixel; gradient per row; gradient per pixel
 //            (two words each, low half first: 16.16 fixed point)
 //   25..42   with shading only: red, green, blue, six words each like depth
 //   43..54   with texture only: u, v, six words each like depth, in texels;
 //            with perspective they are S and T (u/w and v/w), 32 bits each
 //   55..60   with texture and perspective only: Q (1/w), six words, 32 bits
-//   61       with texture and MIP levels only: the level's base (signed, in
+//   61       with texture and mip levels only: the LOD base (signed, in
 //            sixteenths of a level)
 // Words that the mode leaves out are not sent: after word 24 comes word 43 if
 // shading is off, and after word 54 comes word 61 if perspective is off. The
@@ -130,59 +135,60 @@
 // word after that one (if the mode was changed within a list).
 // RAST_PARAM reads as the number of the word that comes next.
 //
-// With mode bit 11 the list begins with the three corners in place of words
-// 0 to 18: x and y of the top corner, of the middle one and of the bottom
-// one, in sixteenths of a pixel, signed (top to bottom by y; two with the
-// same y in either order). They are kept in places 0 to 5, and after word 5
-// comes word 19. When the list is complete, rtl/rast/rast_setup.sv makes
-// words 0 to 18 from them, in about 150 clocks, and then the drawing starts.
-// Nothing is drawn, and no triangle counted, if the corners are not in
-// order, if no row's centre on the surface is between the top and the bottom
-// one, or if the three are on one line.
+// With mode bit 11 (edge setup) the list begins with the three vertex
+// positions in place of words 0 to 18: x and y of the top vertex, of the
+// middle one and of the bottom one, in sixteenths of a pixel, signed (top to
+// bottom by y; two with the same y in either order). They are kept in places
+// 0 to 5, and after word 5 comes word 19. When the list is complete,
+// rtl/rast/rast_edge_setup.sv makes words 0 to 18 from them, in about 150
+// clocks, and then the drawing starts. The triangle is rejected (nothing is
+// drawn, and no triangle counted) if the vertices are not in order, if no
+// row's centre on the surface is between the top and the bottom one, or if
+// the three are on one line (a degenerate triangle).
 //
-// With mode bits 11 and 12 the stepped values follow the corners as they are
-// at the three corners (top, middle, bottom), in the places where a value's
-// six words begin:
-//   19..21   depth, a word a corner
-//   25..30   with shading: a corner's red in the upper half of a word and
+// With mode bits 11 and 12 (attribute setup) the vertex attributes follow the
+// positions as they are at the three vertices (top, middle, bottom), in the
+// places where an attribute's six words begin:
+//   19..21   depth, a word a vertex
+//   25..30   with shading: a vertex's red in the upper half of a word and
 //            green in the lower, then blue in the lower half of the next
-//   43..54   with texture: u (or S) at the three corners, 32 bits each, low
+//   43..54   with texture: u (or S) at the three vertices, 32 bits each, low
 //            half first, signed; then v (or T) the same
 //   55..60   with perspective: Q the same, not signed
-//   61       with MIP levels: the level's base, as ever
+//   61       with mip levels: the LOD base, as ever
 // After word 21 comes 25, or 43 without shading, or the end; after 30 comes
-// 43 or the end. When the list is complete and rast_setup has made words 0
-// to 18, rtl/rast/rast_values.sv makes each value's six words from its three
-// (250 clocks a value), and then the drawing starts. Bit 12 without bit 11
-// changes nothing.
+// 43 or the end. When the list is complete and rast_edge_setup has made words
+// 0 to 18, rtl/rast/rast_attr_setup.sv makes each attribute's six words from
+// its three (250 clocks an attribute), and then the drawing starts. Bit 12
+// without bit 11 changes nothing.
 //
-// A kept corner is 16 words in a memory of 256 corners (four block RAMs):
+// A vertex is 16 words in a vertex buffer of 256 vertices (four block RAMs):
 //    0, 1    x and y, sixteenths of a pixel, signed
 //    2       depth
 //    3, 4    with shading: red and green in one word, blue in the next
 //    5..8    with texture: u and v in texels, 32 bits each, low half first
-//    9, 10   with texture and perspective: w, how near, 32 bits, not signed
-// The words written to RAST_CORNER are those that the mode has at each
+//    9, 10   with texture and perspective: 1/w, 32 bits, not signed
+// The words written to RAST_VTX_DATA are those that the mode has at each
 // word, in this order: after word 2 comes word 5 if shading is off, and a
-// corner ends with the last word the mode has (2, 4, 8 or 10), or any word
-// after that one. What a corner holds before it is written is not defined:
-// reset does not clear the memory.
+// vertex ends with the last word the mode has (2, 4, 8 or 10), or any word
+// after that one. What a vertex holds before it is written is not defined:
+// reset does not clear the vertex buffer.
 //
-// A triangle by numbers is drawn as a list of values at the corners,
-// whatever mode bits 11 and 12 say: rtl/rast/rast_gather.sv makes that list
-// of the three kept corners (it sorts them from top to bottom, and in
-// perspective makes S, T and Q of u, v and w), in 25 to 120 clocks from the
-// write; then the two set-ups run and the drawing starts, as above. Between the two
-// set-ups a triangle that goes round the unwanted way is dropped: nothing
-// is drawn, no triangle counted. The parameter list is at its first word
-// afterwards.
+// An indexed triangle is drawn as a list of vertex attributes, whatever mode
+// bits 11 and 12 say: rtl/rast/rast_prim_assembly.sv (primitive assembly)
+// makes that list of the three vertices (it sorts them from top to bottom,
+// and in perspective makes S, T and Q of u, v and 1/w), in 25 to 120 clocks
+// from the write; then edge setup and attribute setup run and the drawing
+// starts, as above. Between the two a triangle with the unwanted winding is
+// culled: nothing is drawn, no triangle counted. The parameter list is at its
+// first word afterwards.
 //
 // Keep this in step with sw/host/raster.py and sim/models/raster_model.py.
 //
 // A write to any of these registers waits until the drawing, clearing or
-// forgetting before it has finished (bus_ready stays low meanwhile), so
-// triangles can be sent one after another without asking. Reads never wait. After reset: 320x240 at
-// address 0, depth test and depth write on.
+// flushing before it has finished (bus_ready stays low meanwhile), so
+// triangles can be sent one after another without asking. Reads never wait.
+// After reset: 320x240 at address 0, depth test and depth write on.
 module rast_regs #(
     parameter int unsigned WIDTH  = 320,   // of the surface after reset
     parameter int unsigned HEIGHT = 240,
@@ -190,7 +196,7 @@ module rast_regs #(
     parameter int unsigned TB     = 8,     // the largest texture is 2**TB texels a side
     parameter int unsigned BLOCK  = 6,     // a texture's address is a multiple of 2**BLOCK
     parameter int unsigned PARAMS = 62,
-    parameter int unsigned NW     = 8      // 2**NW corners are kept
+    parameter int unsigned IW     = 8      // the vertex buffer holds 2**IW vertices
 ) (
     input  logic                   clk,
     input  logic                   rst,        // synchronous, active high
@@ -204,24 +210,24 @@ module rast_regs #(
     output logic                   bus_ready,
     output logic [31:0]            bus_rdata,
 
-    input  logic                   working,    // drawing, clearing or forgetting
+    input  logic                   working,    // drawing, clearing or flushing
     input  logic [31:0]            fetches,    // blocks of texture fetched
     input  logic                   pixel_in,   // one clock each: a pixel has left the walk,
     input  logic                   pixel_out,  //   a pixel goes on to the memory,
     input  logic                   fetched,    //   a block of texture is fetched
-    input  logic                   cache_busy, // the texture cache is fetching or forgetting
+    input  logic                   cache_busy, // the texture cache is fetching or flushing
     output logic                   busy,       // from the clock after the write that started it,
                                                //   until the clock after `working` has ended
 
     output logic                   start,      // one clock: draw the triangle in `params`
     output logic                   clear,      // one clock: clear the depth buffer
-    output logic                   tex_flush,  // one clock: forget the texture words that are kept
+    output logic                   tex_flush,  // one clock: flush the texture cache
     output logic [16*PARAMS-1:0]   params,     // word k is params[16*k +: 16]
 
     output logic [AW-1:0]          dst_base,
     output logic [10:0]            dst_w,
     output logic [10:0]            dst_h,
-    output logic [3:0]             dst_turns,  // for a surface in a texture's order: the shorter
+    output logic [3:0]             dst_turns,  // for a surface in Morton order: the shorter
                                                //   side's logarithm, rounded up
     output logic                   depth_test,
     output logic                   depth_write,
@@ -233,7 +239,7 @@ module rast_regs #(
     output logic                   mip,
     output logic                   morton,     // the surface is in Morton order
     output logic                   fog,
-    output logic                   trilin,     // with MIP levels: a mix of two levels
+    output logic                   trilin,     // with mip levels: trilinear filtering
     output logic [15:0]            fog_color,
     output logic                   fog_we,     // one clock: write an entry of the fog table
     output logic [5:0]             fog_at,
@@ -242,7 +248,7 @@ module rast_regs #(
     output logic [AW-1:0]          tex_base,
     output logic [3:0]             tex_nu,     // the texture is 2**tex_nu texels wide
     output logic [3:0]             tex_nv,     //   and 2**tex_nv high,
-    output logic                   tex_levels  //   and its smaller copies follow it
+    output logic                   tex_levels  //   and its mip levels follow it
 );
     localparam logic [7:0] A_CTRL     = 8'h00;
     localparam logic [7:0] A_DST_BASE = 8'h04;
@@ -256,20 +262,20 @@ module rast_regs #(
     localparam logic [7:0] A_COUNTERS = 8'h24;   // the first of them
     localparam logic [7:0] A_FOG_COLOR = 8'h3C;
     localparam logic [7:0] A_FOG_TABLE = 8'h40;
-    localparam logic [7:0] A_CORNER_AT = 8'h44;
-    localparam logic [7:0] A_CORNER    = 8'h48;
-    localparam logic [7:0] A_KIND      = 8'h4C;
-    localparam logic [7:0] A_DRAW      = 8'h50;
+    localparam logic [7:0] A_VTX_ADDR = 8'h44;
+    localparam logic [7:0] A_VTX_DATA    = 8'h48;
+    localparam logic [7:0] A_PRIM      = 8'h4C;
+    localparam logic [7:0] A_INDEX      = 8'h50;
     localparam int unsigned COUNTERS  = 6;
 
     // The last word of the depth, of the colours, of the texture
     // coordinates and of Q, the first of the texture coordinates, and the
-    // word for the MIP level.
-    localparam logic [5:0] LAST_XY  = 6'd5;    // the last word of the corners, in a list from corners
+    // word for the LOD base.
+    localparam logic [5:0] LAST_XY  = 6'd5;    // the last word of the vertex positions, in a list for edge setup
     localparam logic [5:0] FIRST_Z  = 6'd19;
     localparam logic [5:0] LAST_Z   = 6'd24;
     localparam logic [5:0] LAST_RGB = 6'd42;
-    localparam logic [5:0] LAST_Z_AT   = 6'd21;   // the same two in a list of values at the corners
+    localparam logic [5:0] LAST_Z_AT   = 6'd21;   // the same two in a list of vertex attributes
     localparam logic [5:0] FIRST_RGB   = 6'd25;
     localparam logic [5:0] LAST_RGB_AT = 6'd30;
     localparam logic [5:0] FIRST_UV = 6'd43;
@@ -314,13 +320,13 @@ module rast_regs #(
         dst_turns <= log2(dst_short);
     end
 
-    logic       corners;      // mode bit 11
-    logic       values;       // mode bit 12
-    wire        at_corners = corners && values;   // the list has the stepped values as they are at the corners
+    logic       edge_on;     // mode bit 11
+    logic       attr_on;     // mode bit 12
+    wire        attr_list = edge_on && attr_on;   // the list has the attributes as they are at the vertices
 
     logic [5:0] count;   // the place in the list of the next parameter word
     wire  [5:0] last = texture    ? (mip ? LOD : persp ? LAST_Q : LAST_UV)
-                     : at_corners ? (shade ? LAST_RGB_AT : LAST_Z_AT)
+                     : attr_list ? (shade ? LAST_RGB_AT : LAST_Z_AT)
                      :              (shade ? LAST_RGB : LAST_Z);
 
     // A parameter word is not written into the list straight from the bus:
@@ -333,129 +339,129 @@ module rast_regs #(
     logic [15:0] param_word;
     logic        start_next;   // the last word has been taken: `start` in the next clock
 
-    // A list from corners: the last word starts the set-up, not the
-    // drawing. The set-up reads the corners from places 0 to 5 (it keeps
-    // them: its own words go to the same places) and the height, and writes
-    // words 0 to 18 by the way a word from the bus takes, through the
+    // A list for edge setup: the last word starts the setup, not the
+    // drawing. Edge setup reads the vertex positions from places 0 to 5 (it
+    // keeps them: its own words go to the same places) and the height, and
+    // writes words 0 to 18 by the way a word from the bus takes, through the
     // registers above. Its `done` comes after its last word, so that word
     // is in the list when `start` follows two clocks later.
     //
-    // With the values at the corners too, the values' set-up comes between:
-    // the edges' `done` starts it, and its own `done` starts the drawing. It
-    // reads its corner words from the list and writes its six words a value
-    // by the same way.
-    logic        setup_go;     // the last word of a list from corners has been taken
-    logic        setting_up;   // from that clock to the last set-up's `done`: one flip-flop for `busy`,
-                               //   which is in the way of every write (the set-up's own `busy`
+    // With the vertex attributes too, attribute setup comes between: edge
+    // setup's `done` starts it, and its own `done` starts the drawing. It
+    // reads its per-vertex words from the list and writes its six words an
+    // attribute by the same way.
+    logic        edge_go;      // the last word of a list for edge setup has been taken
+    logic        setting_up;   // from that clock to the last setup's `done`: one flip-flop for `busy`,
+                               //   which is in the way of every write (the setup's own `busy`
                                //   is a comparison of its state: 80.7 MHz in the worst of eight
                                //   placements when `busy` was made from that)
     /* verilator lint_off UNUSEDSIGNAL */
-    logic        setup_busy;
+    logic        edge_busy;
     /* verilator lint_on UNUSEDSIGNAL */
-    logic        setup_wr, setup_done, setup_none;
-    logic [4:0]  setup_at;
-    logic [15:0] setup_word;
+    logic        edge_wr, edge_done, edge_reject;
+    logic [4:0]  edge_at;
+    logic [15:0] edge_word;
 
-    // What the edges' set-up hands to the values'.
-    logic [95:0]        setup_kept;
-    logic [31:0]        setup_area;
-    logic               setup_left;
-    logic [10:0]        setup_top;
-    logic signed [15:0] setup_x;
-    logic signed [16:0] setup_step;
+    // What edge setup hands to attribute setup.
+    logic [95:0]        edge_verts;
+    logic [31:0]        edge_area;
+    logic               edge_left;
+    logic [10:0]        edge_top;
+    logic signed [15:0] edge_x;
+    logic signed [16:0] edge_step;
 
-    rast_setup u_setup (
+    rast_edge_setup u_edge_setup (
         .clk,
         .rst,
-        .go     (setup_go),
-        .corners(params[16*6-1:0]),
+        .go     (edge_go),
+        .verts(params[16*6-1:0]),
         .height (dst_h),
-        .busy   (setup_busy),
-        .wr     (setup_wr),
-        .wr_at  (setup_at),
-        .wr_data(setup_word),
-        .done   (setup_done),
-        .none   (setup_none),
-        .kept     (setup_kept),
-        .area     (setup_area),
-        .left     (setup_left),
-        .top_row  (setup_top),
-        .long_x   (setup_x),
-        .long_step(setup_step)
+        .busy   (edge_busy),
+        .wr     (edge_wr),
+        .wr_at  (edge_at),
+        .wr_data(edge_word),
+        .done   (edge_done),
+        .reject   (edge_reject),
+        .verts_q     (edge_verts),
+        .area     (edge_area),
+        .left     (edge_left),
+        .top_row  (edge_top),
+        .long_x   (edge_x),
+        .long_step(edge_step)
     );
 
-    logic        values_go;    // the edges' set-up is done and there is something to draw
+    logic        attr_go;    // edge setup is done and there is something to draw
     /* verilator lint_off UNUSEDSIGNAL */
-    logic        values_busy;
+    logic        attr_busy;
     /* verilator lint_on UNUSEDSIGNAL */
-    logic        values_wr, values_done;
-    logic [5:0]  values_rd_at, values_at;
-    logic [15:0] values_word;
+    logic        attr_wr, attr_done;
+    logic [5:0]  attr_rd_at, attr_at;
+    logic [15:0] attr_word;
 
     // (The list has 62 places and a place's number 6 bits.)
     wire [1023:0] params_and_more = {{(1024 - 16*PARAMS){1'b0}}, params};
 
-    rast_values u_values (
+    rast_attr_setup u_attr_setup (
         .clk,
         .rst,
-        .go       (values_go),
+        .go       (attr_go),
         .shade,
         .texture,
         .persp,
-        .corners  (setup_kept),
-        .area     (setup_area),
-        .left     (setup_left),
-        .top_row  (setup_top),
-        .long_x   (setup_x),
-        .long_step(setup_step),
-        .rd_at    (values_rd_at),
-        .rd_data  (params_and_more[16*values_rd_at +: 16]),
-        .wr       (values_wr),
-        .wr_at    (values_at),
-        .wr_data  (values_word),
-        .busy     (values_busy),
-        .done     (values_done)
+        .verts  (edge_verts),
+        .area     (edge_area),
+        .left     (edge_left),
+        .top_row  (edge_top),
+        .long_x   (edge_x),
+        .long_step(edge_step),
+        .rd_at    (attr_rd_at),
+        .rd_data  (params_and_more[16*attr_rd_at +: 16]),
+        .wr       (attr_wr),
+        .wr_at    (attr_at),
+        .wr_data  (attr_word),
+        .busy     (attr_busy),
+        .done     (attr_done)
     );
 
-    // ---- kept corners, and triangles by their numbers ------------------------------------
-    // The memory of corners is written through a register, like the list:
-    // a word is there two clocks after its write, which is before anything
-    // reads it (`gather` reads its first word four clocks after the write
-    // that starts it, and writes wait while it works).
-    logic [NW-1:0] corner_no;      // the corner that the next word written belongs to
-    logic [3:0]    corner_word;    //   and the word within it
-    wire  [3:0]    corner_last = texture ? (persp ? 4'd10 : 4'd8) : shade ? 4'd4 : 4'd2;
-    logic          keep_we;
-    logic [NW+3:0] keep_at;
-    logic [15:0]   keep_word;
+    // ---- the vertex buffer, and indexed triangles ----------------------------------------
+    // The vertex buffer is written through a register, like the list: a
+    // word is there two clocks after its write, which is before anything
+    // reads it (primitive assembly reads its first word four clocks after
+    // the write that starts it, and writes wait while it works).
+    logic [IW-1:0] vtx_index;   // the vertex that the next word written belongs to
+    logic [3:0]    vtx_word;    //   and the word within it
+    wire  [3:0]    vtx_last = texture ? (persp ? 4'd10 : 4'd8) : shade ? 4'd4 : 4'd2;
+    logic          vtx_we;
+    logic [IW+3:0] vtx_waddr;
+    logic [15:0]   vtx_wdata;
 
-    logic [NW+3:0] kept_at;
-    logic [15:0]   kept_word;
+    logic [IW+3:0] vtx_raddr;
+    logic [15:0]   vtx_rdata;
 
-    ram_dual_clock #(.WIDTH(16), .DEPTH(1 << (NW + 4))) u_kept (
+    ram_dual_clock #(.WIDTH(16), .DEPTH(1 << (IW + 4))) u_vtx_ram (
         .wr_clk (clk),
-        .wr_en  (keep_we),
-        .wr_addr(keep_at),
-        .wr_data(keep_word),
+        .wr_en  (vtx_we),
+        .wr_addr(vtx_waddr),
+        .wr_data(vtx_wdata),
         .rd_clk (clk),
-        .rd_addr(kept_at),
-        .rd_data(kept_word)
+        .rd_addr(vtx_raddr),
+        .rd_data(vtx_rdata)
     );
 
-    logic [1:0]      kind;         // RAST_KIND [1:0]: list, strip, fan
-    logic [1:0]      cull;         // RAST_KIND [3:2]: leave out, and which
-    logic [1:0]      seen;         // numbers there are for the next triangle: 0, 1 or 2
-    logic [NW-1:0]   first_no;     // those two
-    logic [NW-1:0]   second_no;
-    logic            odd;          // a strip's every second triangle
-    logic            waiting;      // a triangle has its numbers and waits for its level's word
-    logic [3*NW-1:0] three;        // the triangle that is being made: its numbers, the first that came lowest
-    logic            three_odd;    //   and whether it is a strip's every second one
-    logic [15:0]     level;        //   and its level's word
-    logic            by_numbers;   // the triangle in the set-ups came by numbers: set up from values at the corners
+    logic [1:0]      topology;      // RAST_PRIM [1:0]: list, strip, fan
+    logic [1:0]      cull;          // RAST_PRIM [3:2]: back-face culling, and which winding
+    logic [1:0]      idx_seen;      // indices there are for the next triangle: 0, 1 or 2
+    logic [IW-1:0]   idx_first;     // those two
+    logic [IW-1:0]   idx_prev;
+    logic            strip_odd;     // a strip's every second triangle
+    logic            lod_wait;      // a triangle has its indices and waits for its LOD base
+    logic [3*IW-1:0] tri_indices;   // the triangle that is being made: its indices, the first that came lowest
+    logic            tri_odd;       //   and whether it is a strip's every second one
+    logic [15:0]     lod_base;      //   and its LOD base
+    logic            indexed;       // the triangle in setup is an indexed one: set up from vertex attributes
 
     // For timing, three things wait in registers of their own here:
-    //  - A word written to RAST_DRAW: what it starts is worked out in the
+    //  - A word written to RAST_INDEX: what it starts is worked out in the
     //    clock after the write (the bus comes from far away and late), and
     //    `setting_up` keeps other writes away for that clock.
     //  - The mode that a triangle's list is made in: a copy taken when the
@@ -463,53 +469,54 @@ module rast_regs #(
     //    change while busy. (The mode's own bits go to the engine as well,
     //    which is not near.)
     //  - The made list's words on their way to the list: they come straight
-    //    out of the memory of corners, which is slow to give them.
-    logic            draw_we;
-    logic [15:0]     draw_word;
-    logic            g_shade, g_texture, g_persp, g_mip;
+    //    out of the vertex buffer, which is slow to give them.
+    logic            index_we;
+    logic [15:0]     index_word;
+    logic            asm_shade, asm_texture, asm_persp, asm_mip;
 
-    logic        gather_go, gather_wr, gather_done, gather_swapped;
-    logic [5:0]  gather_at;
-    logic [15:0] gather_word;
-    logic        gather_wr_q, gather_done_q;
-    logic [5:0]  gather_at_q;
-    logic [15:0] gather_word_q;
+    logic        asm_go, asm_wr, asm_done, asm_swapped;
+    logic [5:0]  asm_at;
+    logic [15:0] asm_word;
+    logic        asm_wr_q, asm_done_q;
+    logic [5:0]  asm_at_q;
+    logic [15:0] asm_word_q;
 
-    rast_gather #(.NW(NW)) u_gather (
+    rast_prim_assembly #(.IW(IW)) u_assembly (
         .clk,
         .rst,
-        .go      (gather_go),
-        .numbers (three),
-        .shade   (g_shade),
-        .texture (g_texture),
-        .persp   (g_persp),
-        .mip     (g_mip),
-        .level,
-        .rd_at   (kept_at),
-        .rd_data (kept_word),
-        .wr      (gather_wr),
-        .wr_at   (gather_at),
-        .wr_data (gather_word),
-        .done    (gather_done),
-        .swapped (gather_swapped)
+        .go      (asm_go),
+        .indices (tri_indices),
+        .shade   (asm_shade),
+        .texture (asm_texture),
+        .persp   (asm_persp),
+        .mip     (asm_mip),
+        .lod_base,
+        .rd_at   (vtx_raddr),
+        .rd_data (vtx_rdata),
+        .wr      (asm_wr),
+        .wr_at   (asm_at),
+        .wr_data (asm_word),
+        .done    (asm_done),
+        .swapped (asm_swapped)
     );
 
-    // Left out: the corners, as their numbers came, go round the way that
-    // RAST_KIND does not want. The edges' set-up has the way round of the
-    // sorted three (`left`: not clockwise); the sort and the strip each may
-    // have turned it over.
-    wire left_out = by_numbers && cull[0] && ((setup_left ^ gather_swapped ^ three_odd) == cull[1]);
+    // Culled: the triangle's winding, in index order, is the one that
+    // RAST_PRIM does not want. Edge setup has the winding of the sorted
+    // three (`left`: not clockwise); the sort and the strip each may have
+    // turned it over.
+    wire culled = indexed && cull[0] && ((edge_left ^ asm_swapped ^ tri_odd) == cull[1]);
 
     // `start`, `clear` and `tex_flush` are registers, so the rest sees them
-    // one clock after the write (`start` two); `busy` covers those clocks too. `working` is gathered
+    // one clock after the write (`start` two); `busy` covers those clocks too. `working` is assembled
     // from all over the rasteriser (the depth buffer's part of it sits among
     // 75 block RAMs), so it goes through a flip-flop of its own here before
     // it travels on to the bus and to the rest of the system.
     logic working_q;
 
-    // RAST_DRAW's word with bit 15: the numbers before it do not count.
-    wire [1:0] seen_now = draw_word[15] ? 2'd0 : seen;
-    wire       odd_now  = !draw_word[15] && odd;
+    // RAST_INDEX's word with bit 15 (primitive restart): the indices before
+    // it do not count.
+    wire [1:0] idx_seen_now = index_word[15] ? 2'd0 : idx_seen;
+    wire       strip_odd_now  = !index_word[15] && strip_odd;
 
     assign busy      = working_q || start_next || start || clear || tex_flush || setting_up;
     assign bus_ready = !(bus_write && busy);
@@ -539,15 +546,15 @@ module rast_regs #(
         zero       <= 1'b0;
         fog_we     <= 1'b0;
         param_we   <= 1'b0;
-        setup_go   <= 1'b0;
-        values_go  <= 1'b0;
-        gather_go  <= 1'b0;
-        keep_we    <= 1'b0;
-        draw_we    <= 1'b0;
-        gather_wr_q   <= gather_wr && !rst;
-        gather_at_q   <= gather_at;
-        gather_word_q <= gather_word;
-        gather_done_q <= gather_done && !rst;
+        edge_go   <= 1'b0;
+        attr_go  <= 1'b0;
+        asm_go  <= 1'b0;
+        vtx_we    <= 1'b0;
+        index_we    <= 1'b0;
+        asm_wr_q   <= asm_wr && !rst;
+        asm_at_q   <= asm_at;
+        asm_word_q <= asm_word;
+        asm_done_q <= asm_done && !rst;
         if (param_we) params[16*param_at +: 16] <= param_word;
         // A word on its way into the list: from one of the three that make
         // words here, or else from the bus (never both: `busy` keeps the
@@ -555,78 +562,78 @@ module rast_regs #(
         // other). What the word is and where it goes are taken in every
         // clock, word or no word: so they do not wait for the bus's write
         // to be decoded, which comes late, and `param_we` alone does.
-        // The same holds for a corner's word and for RAST_DRAW's.
-        param_at   <= setup_wr ? 6'(setup_at) : values_wr ? values_at : gather_wr_q ? gather_at_q : count;
-        param_word <= setup_wr ? setup_word : values_wr ? values_word : gather_wr_q ? gather_word_q : bus_wdata[15:0];
-        keep_at    <= {corner_no, corner_word};
-        keep_word  <= bus_wdata[15:0];
-        if (!draw_we) draw_word <= bus_wdata[15:0];     // (in the clock after its write it is looked at, below)
-        if (setup_wr || values_wr || gather_wr_q) param_we <= 1'b1;
-        // The list of a triangle by numbers is made: on to the edges' set-up.
-        if (gather_done_q && !rst) setup_go <= 1'b1;
-        // A word written to RAST_DRAW, in the clock after its write: a
-        // number, or the level's word of the triangle that has its numbers.
-        if (draw_we && !rst) begin
+        // The same holds for a vertex's word and for RAST_INDEX's.
+        param_at   <= edge_wr ? 6'(edge_at) : attr_wr ? attr_at : asm_wr_q ? asm_at_q : count;
+        param_word <= edge_wr ? edge_word : attr_wr ? attr_word : asm_wr_q ? asm_word_q : bus_wdata[15:0];
+        vtx_waddr    <= {vtx_index, vtx_word};
+        vtx_wdata  <= bus_wdata[15:0];
+        if (!index_we) index_word <= bus_wdata[15:0];     // (in the clock after its write it is looked at, below)
+        if (edge_wr || attr_wr || asm_wr_q) param_we <= 1'b1;
+        // The list of an indexed triangle is made: on to edge setup.
+        if (asm_done_q && !rst) edge_go <= 1'b1;
+        // A word written to RAST_INDEX, in the clock after its write: a
+        // index, or the LOD base of the triangle that has its indices.
+        if (index_we && !rst) begin
             setting_up <= 1'b0;                     // unless a triangle starts, below
-            if (waiting || seen_now == 2'd2) begin
-                if (waiting) level <= draw_word;
-                if (waiting || !(texture && mip)) begin
+            if (lod_wait || idx_seen_now == 2'd2) begin
+                if (lod_wait) lod_base <= index_word;
+                if (lod_wait || !(texture && mip)) begin
                     count      <= '0;
-                    by_numbers <= 1'b1;
-                    {g_shade, g_texture, g_persp, g_mip} <= {shade, texture, persp, mip};
-                    {gather_go, setting_up} <= 2'b11;
+                    indexed <= 1'b1;
+                    {asm_shade, asm_texture, asm_persp, asm_mip} <= {shade, texture, persp, mip};
+                    {asm_go, setting_up} <= 2'b11;
                 end
             end
-            if (waiting) begin
-                waiting <= 1'b0;
-            end else if (seen_now != 2'd2) begin
-                if (seen_now == 2'd0) first_no  <= draw_word[NW-1:0];
-                else                  second_no <= draw_word[NW-1:0];
-                seen <= seen_now + 2'd1;
-                odd  <= odd_now;
+            if (lod_wait) begin
+                lod_wait <= 1'b0;
+            end else if (idx_seen_now != 2'd2) begin
+                if (idx_seen_now == 2'd0) idx_first  <= index_word[IW-1:0];
+                else                  idx_prev <= index_word[IW-1:0];
+                idx_seen <= idx_seen_now + 2'd1;
+                strip_odd  <= strip_odd_now;
             end else begin                          // the third: a triangle
-                three     <= {draw_word[NW-1:0], second_no, first_no};
-                three_odd <= odd_now;
-                unique case (kind)
+                tri_indices     <= {index_word[IW-1:0], idx_prev, idx_first};
+                tri_odd <= strip_odd_now;
+                unique case (topology)
                     2'd1: begin                         // a strip: the last two go on, turned over
-                        first_no  <= second_no;
-                        second_no <= draw_word[NW-1:0];
-                        odd       <= !odd_now;
+                        idx_first  <= idx_prev;
+                        idx_prev <= index_word[IW-1:0];
+                        strip_odd       <= !strip_odd_now;
                     end
-                    2'd2: second_no <= draw_word[NW-1:0];       // a fan: the first and the last go on
-                    default: seen <= 2'd0;                      // a list: none does
+                    2'd2: idx_prev <= index_word[IW-1:0];       // a fan: the first and the last go on
+                    default: idx_seen <= 2'd0;                      // a list: none does
                 endcase
-                waiting <= texture && mip;
+                lod_wait <= texture && mip;
             end
         end
-        // The edges' set-up is done: nothing to draw, or on to the values'
-        // set-up, or to the drawing. The values' is done: the drawing.
-        if (setup_done && !rst) begin
-            if (setup_none || left_out)        setting_up <= 1'b0;
-            else if (at_corners || by_numbers) values_go  <= 1'b1;
+        // Edge setup is done: rejected or culled, or on to attribute setup,
+        // or to the drawing. Attribute setup is done: the drawing.
+        if (edge_done && !rst) begin
+            if (edge_reject || culled)        setting_up <= 1'b0;
+            else if (attr_list || indexed) attr_go  <= 1'b1;
             else begin
                 setting_up <= 1'b0;
                 start_next <= 1'b1;
             end
         end
-        if (values_done && !rst) begin
+        if (attr_done && !rst) begin
             setting_up <= 1'b0;
             start_next <= 1'b1;
         end
         if (rst) begin
             count       <= '0;
-            corners     <= 1'b0;
-            values      <= 1'b0;
+            edge_on     <= 1'b0;
+            attr_on      <= 1'b0;
             setting_up  <= 1'b0;
-            by_numbers  <= 1'b0;
-            draw_we     <= 1'b0;
-            corner_no   <= '0;
-            corner_word <= '0;
-            kind        <= '0;
+            indexed  <= 1'b0;
+            index_we     <= 1'b0;
+            vtx_index   <= '0;
+            vtx_word <= '0;
+            topology        <= '0;
             cull        <= '0;
-            seen        <= '0;
-            odd         <= 1'b0;
-            waiting     <= 1'b0;
+            idx_seen        <= '0;
+            strip_odd         <= 1'b0;
+            lod_wait     <= 1'b0;
             dst_base    <= '0;
             dst_w       <= 11'(WIDTH);
             dst_h       <= 11'(HEIGHT);
@@ -660,7 +667,7 @@ module rast_regs #(
                     dst_w <= size(bus_wdata[10:0]);
                     dst_h <= size(bus_wdata[26:16]);
                 end
-                A_MODE:  {values, corners, trilin, fog, morton, mip, persp, filter, texture, dither, shade, depth_write, depth_test}
+                A_MODE:  {attr_on, edge_on, trilin, fog, morton, mip, persp, filter, texture, dither, shade, depth_write, depth_test}
                              <= bus_wdata[12:0];
                 A_FOG_COLOR: fog_color <= bus_wdata[15:0];
                 A_FOG_TABLE: begin
@@ -679,14 +686,14 @@ module rast_regs #(
                     param_we   <= 1'b1;
                     if (count >= last) begin
                         count      <= '0;
-                        by_numbers <= 1'b0;
-                        if (corners) {setup_go, setting_up} <= 2'b11;
+                        indexed <= 1'b0;
+                        if (edge_on) {edge_go, setting_up} <= 2'b11;
                         else         start_next <= 1'b1;
-                    end else if (count == LAST_XY && corners) begin
+                    end else if (count == LAST_XY && edge_on) begin
                         count <= FIRST_Z;
-                    end else if (count == LAST_Z_AT && at_corners) begin
+                    end else if (count == LAST_Z_AT && attr_list) begin
                         count <= shade ? FIRST_RGB : FIRST_UV;
-                    end else if (count == LAST_RGB_AT && at_corners) begin
+                    end else if (count == LAST_RGB_AT && attr_list) begin
                         count <= FIRST_UV;
                     end else if (count == LAST_Z && !shade) begin
                         count <= FIRST_UV;
@@ -696,29 +703,29 @@ module rast_regs #(
                         count <= count + 6'd1;
                     end
                 end
-                A_CORNER_AT: begin
-                    corner_no   <= bus_wdata[NW-1:0];
-                    corner_word <= 4'd0;
+                A_VTX_ADDR: begin
+                    vtx_index   <= bus_wdata[IW-1:0];
+                    vtx_word <= 4'd0;
                 end
-                A_CORNER: begin
-                    keep_we   <= 1'b1;
-                    if (corner_word >= corner_last) begin
-                        corner_no   <= corner_no + NW'(1);
-                        corner_word <= 4'd0;
-                    end else if (corner_word == 4'd2 && !shade) begin
-                        corner_word <= 4'd5;
+                A_VTX_DATA: begin
+                    vtx_we   <= 1'b1;
+                    if (vtx_word >= vtx_last) begin
+                        vtx_index   <= vtx_index + IW'(1);
+                        vtx_word <= 4'd0;
+                    end else if (vtx_word == 4'd2 && !shade) begin
+                        vtx_word <= 4'd5;
                     end else begin
-                        corner_word <= corner_word + 4'd1;
+                        vtx_word <= vtx_word + 4'd1;
                     end
                 end
-                A_KIND: begin
-                    {cull, kind} <= bus_wdata[3:0];
-                    seen         <= 2'd0;
-                    odd          <= 1'b0;
-                    waiting      <= 1'b0;
+                A_PRIM: begin
+                    {cull, topology} <= bus_wdata[3:0];
+                    idx_seen         <= 2'd0;
+                    strip_odd          <= 1'b0;
+                    lod_wait      <= 1'b0;
                 end
-                A_DRAW: begin                       // (looked at in the next clock, above)
-                    draw_we    <= 1'b1;
+                A_INDEX: begin                       // (looked at in the next clock, above)
+                    index_we    <= 1'b1;
                     setting_up <= 1'b1;
                 end
                 default: ;
@@ -731,12 +738,12 @@ module rast_regs #(
             A_CTRL:     bus_rdata = {31'd0, busy};
             A_DST_BASE: bus_rdata = 32'(dst_base);
             A_DST_SIZE: bus_rdata = {5'd0, dst_h, 5'd0, dst_w};
-            A_MODE:     bus_rdata = {19'd0, values, corners, trilin, fog, morton, mip, persp, filter, texture, dither, shade,
+            A_MODE:     bus_rdata = {19'd0, attr_on, edge_on, trilin, fog, morton, mip, persp, filter, texture, dither, shade,
                                      depth_write, depth_test};
             A_FOG_COLOR: bus_rdata = {16'd0, fog_color};
             A_PARAM:    bus_rdata = {26'd0, count};
-            A_CORNER_AT: bus_rdata = {20'd0, corner_word, 8'(corner_no)};
-            A_KIND:     bus_rdata = {28'd0, cull, kind};
+            A_VTX_ADDR: bus_rdata = {20'd0, vtx_word, 8'(vtx_index)};
+            A_PRIM:     bus_rdata = {28'd0, cull, topology};
             A_COLOR:    bus_rdata = {16'd0, color};
             A_TEX_BASE: bus_rdata = 32'(tex_base);
             A_TEX_SIZE: bus_rdata = {23'd0, tex_levels, tex_nv, tex_nu};

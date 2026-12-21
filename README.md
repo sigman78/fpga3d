@@ -53,9 +53,9 @@ docs/             plan, design overview with block diagrams, worklog, board and 
 
 The FPGA fills rectangles, draws outlines and copies rectangles between pictures in its memory
 on its own; the PC only says where (`rtl/blit/`). It also fills triangles, in one colour or
-shaded smoothly between a colour at each corner, with a texture if wanted (filtered or not,
-in perspective or not, from smaller copies of itself where it is small on the screen, or from
-a mix of two of them), in fog
+shaded smoothly between a colour at each vertex, with a texture if wanted (filtered or not,
+in perspective or not, from its mip levels where it is small on the screen, or with
+trilinear filtering between two of them), in fog
 if wanted, and with a depth buffer that decides pixel by pixel which triangle is
 in front (`rtl/rast/`). Textures are in the SDRAM, each side a power of two up to 256 (they need
 not be square), and the rasteriser fetches the parts it needs when it needs them. A texture can also be drawn by the rasteriser itself.
@@ -65,9 +65,9 @@ Both are described in `docs/design.md`.
 python sw/host/gfx.py demo      # sprites bouncing over a background, Ctrl-C stops it
 python sw/host/gfx.py check     # random drawing, compared with the reference model
 python sw/host/raster.py demo   # lit, textured solids turning through each other over a tiled floor
-                                # (--affine: no perspective, --no-mip: no smaller copies of the textures,
+                                # (--affine: no perspective, --no-mip: no mip levels of the textures,
                                 #  --no-floor, --solids 1 to 3, --no-fog,
-                                #  --no-trilinear: one copy of the texture a pixel, lines across the floor,
+                                #  --no-trilinear: one mip level of the texture a pixel, lines across the floor,
                                 #  --live: one solid shows a picture that the FPGA draws anew every frame,
                                 #  --no-frieze: without the band at the back, a texture of 128 x 16,
                                 #  --slow: watch a frame being made, triangle by triangle,
@@ -95,22 +95,22 @@ from raster import Raster, Textures
 
     r = Raster(link)
     r.clear_depth()
-    # corners are (x, y, depth): x, y in pixels, depth 0 (near) to 65535 (far)
+    # vertices are (x, y, depth): x, y in pixels, depth 0 (near) to 65535 (far)
     r.triangle((160, 20, 100), (300, 200, 100), (20, 220, 100), rgb(255, 160, 0))
     r.dither()                                     # mix neighbouring 16-bit colours on slopes
     r.triangle((10, 10, 50), (90, 20, 50), (40, 90, 50),
-               colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)])   # a colour per corner
+               colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)])   # a colour per vertex
     textures = Textures(r, 0x40000)                # where textures go in the memory: one after the other
     crate = textures.add(picture, levels=False)    # rows of 16-bit colours, 64 x 64
     r.texture(crate, filter=True)                  # (the FPGA fetches the parts that the pixels need)
     r.triangle((200, 10, 50), (300, 10, 50), (200, 110, 50),
-               uvs=[(0, 0), (64, 0), (0, 64)])     # a place in the texture per corner
+               uvs=[(0, 0), (64, 0), (0, 64)])     # texture coordinates per vertex
     r.triangle((10, 120, 50), (150, 120, 50), (60, 230, 30),
                uvs=[(0, 0), (64, 0), (32, 64)],
                ws=[9, 9, 3])                       # and its distance from the eye: perspective
-    tiles = textures.add(picture)                  # the texture, then its smaller copies (MIP levels)
-    r.texture(tiles, filter=True)                  # triangles are drawn from the copy that fits
-    r.trilinear()                                  #   or from a mix of the two nearest: no line between copies
+    tiles = textures.add(picture)                  # the texture, then its mip levels
+    r.texture(tiles, filter=True)                  # triangles are drawn from the mip level that fits
+    r.trilinear()                                  #   or trilinear filtering of the two nearest: no line between levels
 
     banner = textures.add(wide_picture)            # 128 x 16: a texture need not be square (each side
     r.texture(banner, filter=True)                 #  a power of two); it takes 128 * 16 words, no more
@@ -118,7 +118,7 @@ from raster import Raster, Textures
     drawn = textures.room(64)                      # a texture that the FPGA draws: room for it,
     r.target(drawn)                                #   triangles go there,
     r.triangle((0, 0, 0), (64, 0, 0), (0, 64, 0), colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)])
-    r.make_levels(drawn)                           #   its smaller copies are drawn from it,
+    r.make_levels(drawn)                           #   its mip levels are drawn from it,
     r.target(0, 320, 240)                          #   and back to the screen
     r.texture(drawn, filter=True)
 

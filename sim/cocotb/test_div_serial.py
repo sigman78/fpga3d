@@ -3,11 +3,11 @@ for each bit of the quotient.
 
 The proof (formal/div_serial.sby) says what a result is, for any widths. This
 test runs the module at the two sizes the design uses or will use, 33 by 16
-bits with 17 bits of quotient (an edge of a triangle: docs/edges-in-fpga.md)
+bits with 17 bits of quotient (an edge of a triangle: docs/edge-setup.md)
 and 64 by 32 with 32, and looks at what a proof of the module cannot: that
 the numbers are Python's own quotient and remainder, and, at the edge's
 size, that the divisions an edge needs give the words the reference model
-(sim/models/raster_model.py, corner_edge) has for it.
+(sim/models/raster_model.py, edge_words) has for it.
 
 When things happen is checked in every division: busy for as many clocks as
 the quotient has bits, then `done` for one, and the result stays.
@@ -112,7 +112,7 @@ async def quotient_and_remainder(dut):
 async def the_divisions_of_an_edge(dut):
     """At the edge's size only: an edge's x and remainder, and its step and
     n, from two divisions of numbers made positive by adding dy * 65536, as
-    the set-up is to do it; against the model's words for that edge."""
+    edge setup is to do it; against the model's words for that edge."""
     qw, dw = widths(dut)
     if (qw, dw) != (17, 16):
         return
@@ -138,7 +138,7 @@ async def the_divisions_of_an_edge(dut):
         p = (a[0] - 8) * dy + dx * (16 * row + 8 - a[1]) + 16 * dy - 1
         x, e = await divide(dut, (p >> 4) + (dy << 16), dy)
         step, n = await divide(dut, dx + (dy << 16), dy)
-        assert [x & 0xFFFF, step & 0xFFFF, e, n, dy] == rm.corner_edge(a, b, row), (a, b, row)
+        assert [x & 0xFFFF, step & 0xFFFF, e, n, dy] == rm.edge_words(a, b, row), (a, b, row)
         edges += 1
 
 

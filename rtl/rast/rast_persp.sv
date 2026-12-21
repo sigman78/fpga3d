@@ -1,13 +1,13 @@
-// The division for perspective: a pixel's place in the texture, u = S / Q
+// The division for perspective: a pixel's texture coordinates, u = S / Q
 // and v = T / Q, for a new pixel in every clock; and which of the texture's
-// smaller copies the pixel is drawn from.
+// mip levels the pixel is drawn from.
 //
-// S, T and Q are what the rasteriser steps across a triangle: u/w, v/w and
-// 1/w, which change evenly on the screen where u and v themselves do not
-// (w is the distance from the eye). The result is 4096 * S / Q texels, in
-// sixteenths of a texel, of which the lowest 12 bits come out: 8 bits of
-// texel (the largest texture is 256 wide and repeats) and 4 of fraction.
-// sim/models/raster_model.py has the same steps as `perspective`.
+// S, T and Q are what the rasteriser interpolates across a triangle: u/w,
+// v/w and 1/w, which change evenly on the screen where u and v themselves
+// do not (w is the distance from the eye). The result is 4096 * S / Q
+// texels, in sixteenths of a texel, of which the lowest 12 bits come out: 8
+// bits of texel (the largest texture is 256 wide and repeats) and 4 of
+// fraction. sim/models/raster_model.py has the same steps as `perspective`.
 //
 // Dividing is slow and multiplying is not, so there is one division, for
 // 1 / Q, and two multiplications by it. And the division is kept small by
@@ -30,25 +30,26 @@
 // that is free. It is also what a floating point number does: n is the
 // exponent, the 16 bits are the mantissa.
 //
-// The level. A texture drawn small is drawn from a smaller copy of itself
-// ("MIP level": level 1 is half as wide, level 2 a quarter), the one whose
-// texels are about a pixel large on the screen. How many texels a pixel
-// covers goes with 1 / Q**2 across a triangle, so the level is minus twice
-// the log2 of Q, plus a number for the whole triangle that the PC works
-// out (`base`). And log2 of Q is nearly there: n is its whole part (31 - n
-// is), and the mantissa's bits below the first are close to its fraction.
-// In sixteenths of a level, while the reciprocal is being divided out:
+// The level (LOD). A texture drawn small is drawn from one of its MIP
+// levels (level 1 is half as wide, level 2 a quarter), the one whose texels
+// are about a pixel large on the screen. How many texels a pixel covers
+// goes with 1 / Q**2 across a triangle, so the level is minus twice the
+// log2 of Q, plus a number for the whole triangle that the PC works out
+// (`base`, the LOD base). And log2 of Q is nearly there: n is its whole
+// part (31 - n is), and the mantissa's bits below the first are close to
+// its fraction. In sixteenths of a level, while the reciprocal is being
+// divided out:
 //
 //   clock 3       32 * n less the 5 bits below the mantissa's first
 //   clock 4       plus `base`
 //   clock 5       the whole levels of that, but at least 0 and at most `last`
 //
-// For a pixel that is a mix of two levels, its own and the next, the
-// rasteriser sends it through here twice, the second time with `up`: that
-// gives the level after its own. Both times `frac` is how far the pixel is
-// from its own level towards the next, the sixteenths that the whole levels
-// leave over; 0 where there is no next level (at the last one, and below
-// level 0), and then `up` changes nothing.
+// For a pixel with trilinear filtering, which takes two levels, its own and
+// the next, the rasteriser sends it through here twice, the second time
+// with `up`: that gives the level after its own. Both times `frac` is how
+// far the pixel is from its own level towards the next, the sixteenths that
+// the whole levels leave over; 0 where there is no next level (at the last
+// one, and below level 0), and then `up` changes nothing.
 //
 // How good: exact when Q is a power of two (r is then 65536, everything
 // else is shifts), which is so for every triangle without perspective, as
@@ -61,8 +62,8 @@ module rast_persp (
     input  logic [31:0] s,        // signed
     input  logic [31:0] t,        // signed
     input  logic [31:0] q,        // not signed; 0 is taken as 1
-    input  logic [15:0] base,     // signed, sixteenths of a level: the level where Q is 2**31
-    input  logic [3:0]  last,     // the last level there is; 0: there are no smaller copies
+    input  logic [15:0] base,     // the LOD base: signed, sixteenths of a level, the level where Q is 2**31
+    input  logic [3:0]  last,     // the last level there is; 0: there are no mip levels
     input  logic        up,       // the level after the pixel's own, if there is one
 
     output logic [11:0] u,        // 20 clocks later: sixteenths of a texel of the level

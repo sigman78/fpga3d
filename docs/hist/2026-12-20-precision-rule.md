@@ -4,7 +4,7 @@
 
 Two things in one step. A rule that says how precise a triangle's parameter words have to be,
 whoever makes them. And a three-line change to the library's start value, found by comparing
-it with the C++ player's set-up, after which the library gives the exact words for every one
+it with the C++ player's setup, after which the library gives the exact words for every one
 of 200,000 triangles, the degenerate ones included.
 
 ## The decisions
@@ -24,21 +24,21 @@ within the rule's "1 in the last bit" in every word.
 
 ## The rule
 
-- The edges' words are exact, always. Which pixels a triangle has does not depend on how
-  anything was rounded.
-- A stepped value's words (start, per row, per pixel) are within 1 in the last bit of their
+- The edge parameter words are exact, always. Which pixels a triangle has does not depend on
+  how anything was rounded.
+- An interpolant's words (start, per row, per pixel) are within 1 in the last bit of their
   16.16 form of the exact ones.
-- For a triangle thinner than a pixel, nothing is promised about the stepped values.
+- For a triangle thinner than a pixel, nothing is promised about the interpolants.
 
 "Exact" is the arithmetic in whole numbers of any size (`sim/models/setup_study.py`, class
 `Whole`). The rule is in the library's header, in `docs/design.md`, and the test
-`test_set_up_keeps_to_the_rule_of_precision` holds the library to it.
+`test_setup_keeps_to_the_rule_of_precision` holds the library to it.
 
-Why the third line costs nothing: a value's step is a difference divided by the triangle's
-area. A sliver's area is next to nothing, so its steps are huge and turn on the last bit of
-the division; a quarter of the study's extreme values do not fit their 32 bits even when
-worked out exactly, and wrap around. But a sliver has a few pixels or none, and its step is
-applied over part of a pixel only.
+Why the third line costs nothing: an attribute's gradient is a difference divided by the
+triangle's area. A sliver's area is next to nothing, so its gradients are huge and turn on
+the last bit of the division; a quarter of the study's extreme values do not fit their 32
+bits even when worked out exactly, and wrap around. But a sliver has a few pixels or none,
+and its gradient is applied over part of a pixel only.
 
 What graphics hardware does (from general knowledge, not looked up for this): the same split.
 Which pixels is laid down to the last bit: positions in fixed point with a few bits below the
@@ -46,7 +46,7 @@ pixel, and a rule for centres on an edge, so that neighbours share no pixel and 
 out. The values in the pixels are held to a tolerance; two makers' chips do not give the same
 picture bit for bit.
 
-## The player's set-up, measured
+## The player's setup, measured
 
 The player's source, compiled as it is with a small harness, against the exact words:
 
@@ -57,13 +57,13 @@ The player's source, compiled as it is with a small harness, against the exact w
 | the Python library before this step | 40,000 of 40,000 | 39,993 of 40,000 |
 | the library with the player's start value | 40,000 of 40,000 | 40,000 of 40,000 |
 
-(Triangles with depth, colours, texture in perspective and levels. 5,000 more of each kind in
-each of five mixes of features: the player the same as exact in all 50,000.)
+(Triangles with depth, colours, texture in perspective and mip levels. 5,000 more of each
+kind in each of five mixes of features: the player the same as exact in all 50,000.)
 
 - The player does not do without 64-bit floating point: every number it works with is a
-  `double`; only the corners come in as `float`. With `float` throughout, stepped values are
+  `double`; only the vertices come in as `float`. With `float` throughout, interpolants are
   off by up to 1.9 million last bits, about 30 whole units. As the study had it: 24 bits of
-  mantissa are not enough for values of 32 bits that are stepped.
+  mantissa are not enough for interpolants of 32 bits.
 - It is precise to the bit, and more so than the library was. The one difference that counts
   is the value at the first pixel:
 
@@ -71,7 +71,7 @@ each of five mixes of features: the player the same as exact in all 50,000.)
       the player:    value + (across * way_x + down * way_y) / area
 
   The same thing on paper. In the first, what each division rounds off is multiplied by the
-  way from the corner to the first pixel, which for a triangle that is thousands of pixels
+  way from the vertex to the first pixel, which for a triangle that is thousands of pixels
   wide and two high is long. In the second the division comes last.
 
 ## What changed
@@ -81,16 +81,17 @@ weighs the way to the first pixel before dividing. The hunt of `setup_study.py`,
 triangles of each kind: before, 0 and 20 with a word that differs; now 0 and 0. The time is
 the same, 17.8 microseconds a triangle.
 
-Not taken from the player: its one loop over seven values (shorter than the library's object
-for each value, the same arithmetic), and its doing without a rule for a texture that stands
-still on a triangle. There its level word is about -930 where the library and the exact way
-have 0x8000; both come to the largest copy, since the level is held at 0 from below.
+Not taken from the player: its one loop over seven attributes (shorter than the library's
+object for each attribute, the same arithmetic), and its doing without a rule for a texture
+that stands still on a triangle. There its LOD base is about -930 where the library and the
+exact way have 0x8000; both come to the largest mip level, since the LOD is held at 0 from
+below.
 
 ## Checks
 
 - The test: 13,972 triangles held to the rule, 1,978 thin ones (edges only), none differs.
 - Eleven deliberate faults in the library, one at a time: all stopped by the rule's test,
-  two of them by nothing else (a step cut off instead of rounded; Q cut off).
+  two of them by nothing else (a gradient cut off instead of rounded; Q cut off).
 - `make check`: lint clean, the 57 tests that read the library pass, no proof reads it. The
   full run with `FRESH=1` has not been made.
 - The board (design unchanged, no reload): triangle check with seed 4 and on the screen, ok;
@@ -104,20 +105,20 @@ have 0x8000; both come to the largest copy, since the level is held at 0 from be
   seen to pass on the clean library, faults run again.
 - The test first fell over on triangles without pixels (no words at all, on both sides).
 
-## Asked alongside: weights for each pixel instead of steps?
+## Asked alongside: weights for each pixel instead of gradients?
 
-The user asked whether the values could be worked out for each pixel from the three corners
-with weights (barycentric), as graphics chips do now, instead of stepped. Not built; the
-answer given:
+The user asked whether the attributes could be worked out for each pixel from the three
+vertices with weights (barycentric), as graphics chips do now, instead of interpolated by
+gradients. Not built; the answer given:
 
-- It is not too heavy for this FPGA, but it is heavy for what it would buy. Stepping is one
-  addition a value a pixel. Weights are two multiplications a value a pixel: for depth,
-  three colours, S, T and Q, fourteen multipliers of about 32 by 20 bits working every
-  clock, some 40 to 56 of the chip's 156 multiplier blocks (the design uses 12 now), each
-  wanting two or three clocks of pipeline at 83 MHz.
+- It is not too heavy for this FPGA, but it is heavy for what it would buy. Interpolating by
+  gradients is one addition an attribute a pixel. Weights are two multiplications an
+  attribute a pixel: for depth, three colours, S, T and Q, fourteen multipliers of about 32
+  by 20 bits working every clock, some 40 to 56 of the chip's 156 multiplier blocks (the
+  design uses 12 now), each wanting two or three clocks of pipeline at 83 MHz.
 - What it buys: no error that adds up along a row, so narrower numbers would do (that is
-  why chips get by with 32-bit floating point), and a set-up with no steps to work out.
-  But the set-up is done once a triangle, where one multiplier used twenty times over is
+  why chips get by with 32-bit floating point), and a setup with no gradients to work out.
+  But the setup is done once a triangle, where one multiplier used twenty times over is
   cheap; the pixels are where the clock is.
 
 ## Angles for a write-up

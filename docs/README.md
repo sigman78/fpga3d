@@ -4,10 +4,12 @@
 | --- | --- |
 | `plan.md` | Scope, roadmap and current next steps |
 | `design.md` | Block diagrams: blocks, clock domains and crossings, the path from the PC to the SDRAM, a pixel's way through the rasteriser |
+| `glossary.md` | The rasteriser's terms (vertex, vertex buffer, index, setup, gradient, LOD...) and the names they replaced on 2026-12-20 |
+| `command-stream.md` | How the PC tells the FPGA what to draw, in one place: wire format, address map, the rasteriser's commands and formats, how it compares with other designs, known rough edges |
 | `diagrams/` | Mermaid sources of those diagrams and their rendered SVG (`make diagrams`) |
-| `edges-in-fpga.md` | Design, built and on the board: the FPGA works a triangle's rows and edges out from its corners; second of four steps towards sending triangles as corners |
-| `values-in-fpga.md` | Design, built and on the board: the FPGA works depth, colour and texture steps out from their values at the corners; third of the four steps |
-| `corners-kept.md` | Design, built and on the board: the FPGA keeps corners, and triangles are sent as lists, strips and fans of their numbers; last of the four steps |
+| `edge-setup.md` | Design, built and on the board: edge setup in the FPGA, which works a triangle's edge parameters out from its vertex positions; second of four steps towards sending triangles as vertices |
+| `attribute-setup.md` | Design, built and on the board: attribute setup in the FPGA, which works the gradients of depth, colour and texture coordinates out from their per-vertex values; third of the four steps |
+| `vertex-buffer.md` | Design, built and on the board: the FPGA has a vertex buffer, and indexed triangles are sent as lists, strips and fans of indices; last of the four steps |
 | `speedup-loop.md` | Where the time of a change-check-place round goes, and the plan to shorten it |
 | `worklog.md` | Append-only log, one line per completed step |
 | `hist/` | One longer entry per change or decision: what was built, what was found on the way, and why it went the way it did. Raw material for write-ups. Named `YYYY-MM-DD-topic.md` |

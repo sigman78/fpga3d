@@ -40,7 +40,7 @@ Each phase ends with something visible on the board and a set of tests that stay
 | 3 | SDRAM and framebuffer | Image uploaded from the PC is stored in SDRAM and scanned out tear-free; SDRAM timing rules proven |
 | 4 | 2D accelerator | The FPGA fills, outlines and copies rectangles on command; sprites move over a background at 60 frames a second; RTL makes the same memory accesses as the reference model |
 | 5 | First triangles | Turning flat-shaded, depth-buffered solids at 320×240; RTL makes the same memory writes as the reference model |
-| 6 | Voodoo-era features | Gouraud, perspective-correct textures, bilinear filter, MIP levels, alpha blend, fog, dithering |
+| 6 | Voodoo-era features | Gouraud, perspective-correct textures, bilinear filter, mip levels, alpha blend, fog, dithering |
 | 7 | Scale-up | 640×480 native, textures in SDRAM with a block-RAM cache, faster host link, more pixels per clock |
 
 ### Changes from the original outline
@@ -62,11 +62,11 @@ Each phase ends with something visible on the board and a set of tests that stay
    in registers, clipping, address arithmetic, runs of memory accesses, and a reference model
    that the hardware is compared with access by access.
 
-8. **MIP levels added to Phase 6, and an order for what is left of the textures** (decided with
-   perspective, 2026-12-19): perspective, then MIP levels in the texture store as it is, then a
+8. **Mip levels added to Phase 6, and an order for what is left of the textures** (decided with
+   perspective, 2026-12-19): perspective, then mip levels in the texture store as it is, then a
    faster serial line, then the cache that takes textures from the SDRAM on demand. The first two
    change what is drawn and the cache must not, so with the cache last it can be checked against a
-   model that no longer moves; and a cache needs MIP levels to work at all, since without them a
+   model that no longer moves; and a cache needs mip levels to work at all, since without them a
    texture seen small is read all over.
 
 ### Things to keep in mind
@@ -190,53 +190,54 @@ Phase 5:
 Phase 6:
 1. Done: whole triangles and smooth shading. The hardware's unit is now a triangle (a long edge
    and two short ones, walked from the long edge to the right or to the left) and no longer a
-   trapezoid, so every value that changes across a triangle is sent once: start, step per row,
-   step per pixel. With that, a colour per corner (`rtl/rast/rast_attr.sv` steps depth, red,
-   green and blue), and dithering from a 4x4 pattern on the way from 8 bits a part to the
-   memory's 5, 6 and 5. A triangle is 55 bytes in one colour and 91 shaded (two trapezoids with
-   depth only were 86). Same speed, 1.1 clocks per pixel; all eight seeds meet 83.3 MHz (88 to
-   105 MHz). On the board the demo's solids are lit by a lamp, the light worked out per corner.
-2. Done: textures. u and v are two more values stepped across the triangle. Textures are
+   trapezoid, so every attribute that is interpolated across a triangle is sent once: start,
+   gradient per row, gradient per pixel. With that, a colour per vertex (`rtl/rast/rast_attr.sv`
+   interpolates depth, red, green and blue), and dithering from a 4x4 pattern on the way from 8
+   bits a part to the memory's 5, 6 and 5. A triangle is 55 bytes in one colour and 91 shaded (two
+   trapezoids with depth only were 86). Same speed, 1.1 clocks per pixel; all eight seeds meet 83.3
+   MHz (88 to 105 MHz). On the board the demo's solids are lit by a lamp, the light worked out per
+   vertex.
+2. Done: textures. u and v are two more attributes interpolated across the triangle. Textures are
    pictures anywhere in the SDRAM; the one in use is copied on command into a texture store of
    64 block RAMs (`rtl/rast/rast_texload.sv`, `rast_tex.sv`), up to 256x256, repeating. Nearest
-   texel or bilinear filter (the store is four memories by even/odd u and v, so the four
-   texels of a mix come out in one clock), and the result times the triangle's colour. The
-   pixel pipeline is 12 stages now, still one pixel a clock. A parameter word now waits in a
-   register before it goes into the list (the write's enable was the slowest path). 7 of 8
-   seeds meet 83.3 MHz (88 to 92 MHz; the eighth misses by 0.3 MHz on a path in the 2D
-   accelerator, with 68% of the block RAM in use). On the board: textured, lit, filtered solids
-   at 60 frames a second; a shaded textured triangle is 115 bytes.
+   texel or bilinear filter (the store is four memories by even/odd u and v, so the four texels
+   that bilinear filtering needs come out in one clock), and the result times the triangle's
+   colour. The pixel pipeline is 12 stages now, still one pixel a clock. A parameter word now waits
+   in a register before it goes into the list (the write's enable was the slowest path). 7 of 8
+   seeds meet 83.3 MHz (88 to 92 MHz; the eighth misses by 0.3 MHz on a path in the 2D accelerator,
+   with 68% of the block RAM in use). On the board: textured, lit, filtered solids at 60 frames a
+   second; a shaded textured triangle is 115 bytes.
 
-3. Done: perspective. With a distance from the eye at each corner (`ws=` in `raster.py`), the
-   PC sends S = u/w, T = v/w and Q = 1/w, the FPGA steps them like every other value, and each
-   pixel gets u = S / Q, v = T / Q (`rtl/rast/rast_persp.sv`): Q is shifted left until its top
-   bit is 1, 2^31 is divided by its upper 16 bits (`rtl/rast/rast_recip.sv`, one digit per clock,
-   proven: result times divisor plus a remainder below the divisor is 2^31), and S and T are
+3. Done: perspective. With a distance from the eye at each vertex (`ws=` in `raster.py`), the
+   PC sends S = u/w, T = v/w and Q = 1/w, the FPGA interpolates them like every other attribute,
+   and each pixel gets u = S / Q, v = T / Q (`rtl/rast/rast_persp.sv`): Q is shifted left until its
+   top bit is 1, 2^31 is divided by its upper 16 bits (`rtl/rast/rast_recip.sv`, one digit per
+   clock, proven: result times divisor plus a remainder below the divisor is 2^31), and S and T are
    multiplied by the result. Without perspective the hardware sets Q to 2^28, which makes the
-   division one by 1 and exact, so there is one path and every earlier texture test goes
-   through the divider. The pixel pipeline is 31 stages now (the FIFO behind it 64 pixels), still
-   a pixel a clock: 1.15 clocks per pixel. Six more parameter words, 127 bytes for a shaded
-   textured triangle. All eight seeds meet 83.3 MHz (89 to 97 MHz); 11,400 flip-flops (8,000
-   before), 8 multiplier blocks, block RAM unchanged. On the board: `raster.py check` passes
-   with perspective in the mix, and the demo has a tiled floor running into the distance
-   (`--affine` shows it without perspective). With the floor the serial line is full: two
-   solids and the floor make about 50 frames a second, one solid and the floor 60.
+   division one by 1 and exact, so there is one path and every earlier texture test goes through
+   the divider. The pixel pipeline is 31 stages now (the FIFO behind it 64 pixels), still a pixel a
+   clock: 1.15 clocks per pixel. Six more parameter words, 127 bytes for a shaded textured
+   triangle. All eight seeds meet 83.3 MHz (89 to 97 MHz); 11,400 flip-flops (8,000 before), 8
+   multiplier blocks, block RAM unchanged. On the board: `raster.py check` passes with perspective
+   in the mix, and the demo has a tiled floor running into the distance (`--affine` shows it
+   without perspective). With the floor the serial line is full: two solids and the floor make
+   about 50 frames a second, one solid and the floor 60.
 
-4. Done: MIP levels. A texture can be loaded with its smaller copies (half the size, a
+4. Done: mip levels. A texture can be loaded with its mip levels (half the size, a
    quarter, ... one texel; `with_levels` in `raster.py` makes them, `TEX_LOAD` bit 4 loads
-   them), and with mode bit 7 each pixel is drawn from the copy whose texels are about a pixel
-   large: level = (a number per triangle from the PC, one more parameter word) + 2 x (Q's
-   leading zeros) - (the 5 bits below Q's first 1), in sixteenths of a level, worked out in
-   `rast_persp` next to the division. The store has a place for each size of picture, with
-   addresses that are wiring (`rtl/rast/rast_tex.sv`): 88 block RAMs, 24 more. The pipeline is
-   33 stages, 1.15 clocks per pixel as before; a shaded textured triangle is 129 bytes. On
-   the board `raster.py check` passes with levels in the mix; the demo's floor slides now, and
-   its far end is calm (`--no-mip` shows it sparkle; in the model the far rows change by 1.9
-   of 255 a frame with levels and 6.0 without). The two bytes more per triangle cost frames
-   on the full serial line: two solids and the floor are at 45 frames a second, from 49.
-   Timing has lost its margin: the build's seed is at 90.5 MHz, but of eight seeds six meet
-   83.3 MHz (80 to 93 MHz; 89 to 97 before), on paths in the display fetch, the memory arbiter
-   and the SDRAM controller that this step did not touch. Block RAM is at 166 of 208.
+   them), and with mode bit 7 each pixel is drawn from the level whose texels are about a pixel
+   large: LOD = (the LOD base, a number per triangle from the PC, one more parameter word) + 2 x
+   (Q's leading zeros) - (the 5 bits below Q's first 1), in sixteenths of a level, worked out in
+   `rast_persp` next to the division. The store has a place for each mip level, with addresses that
+   are wiring (`rtl/rast/rast_tex.sv`): 88 block RAMs, 24 more. The pipeline is 33 stages, 1.15
+   clocks per pixel as before; a shaded textured triangle is 129 bytes. On the board `raster.py
+   check` passes with levels in the mix; the demo's floor slides now, and its far end is calm
+   (`--no-mip` shows it sparkle; in the model the far rows change by 1.9 of 255 a frame with levels
+   and 6.0 without). The two bytes more per triangle cost frames on the full serial line: two
+   solids and the floor are at 45 frames a second, from 49. Timing has lost its margin: the build's
+   seed is at 90.5 MHz, but of eight seeds six meet 83.3 MHz (80 to 93 MHz; 89 to 97 before), on
+   paths in the display fetch, the memory arbiter and the SDRAM controller that this step did not
+   touch. Block RAM is at 166 of 208.
 
 5. Done: a faster serial line (`docs/hist/2026-12-19-serial-3-mbaud.md`). 3 Mbaud, the most the
    board's USB chip does, by a parameter that was there from the first step: the FPGA counts 28
@@ -257,23 +258,22 @@ Phase 6:
 6. Done: the texture cache (`docs/hist/2026-12-19-texture-cache.md`). Textures are in the
    SDRAM only, at any multiple of 64 words, in Morton order (u's and v's bits in turn, so that
    64 words in a row are an 8x8 square of texels; `texture_words` in `raster.py`), each
-   followed by its smaller copies. `rtl/rast/rast_cache.sv` keeps 512 blocks of 64 words in 36
+   followed by its mip levels. `rtl/rast/rast_cache.sv` keeps 512 blocks of 64 words in 36
    block RAMs, direct-mapped, in four memories by the address's lowest two bits (which are the
    parities of u and v, so the four texels of a filtered pixel come from the four), and
    fetches a block when a pixel needs one that is not there: 64 reads in one go, about 77
-   clocks. `TEX_LOAD` is gone (`TEX_SIZE` is a plain register); `CTRL` bit 1 makes the cache
-   forget, to be written after texture words have changed; `TEX_FETCHES` counts fetches.
-   Pixels wait for a fetch in a queue between the division and the cache
-   (`rtl/rast/rast_queue.sv`, proven) that gives a pixel out again when the cache did not have
-   its texels, so pixels stay in order and no reorder buffer is needed; the walk and the
-   division go on meanwhile. The pipeline is 37 stages, 1.155 clocks a pixel; a block's first
-   use costs 49 to 74 clocks in simulation, and nothing after that. The PC no longer estimates
-   drawing times to keep the input FIFO from overflowing: the link counts bytes sent since the
-   last reply and asks for one before 4000 (`sw/host/hostlink.py`). On the board every check
-   passes, and the demo is at 59.5 frames a second with every frame on time as before; in 900
-   frames it fetches 244 blocks (two solids and the floor: nearly each block of the three
-   textures once). Block RAM: 118 of 208, from 167. Timing: 97.5 MHz on the build's seed, and
-   all eight seeds meet 83.3 (85.4 to 97.5; seven of eight before).
+   clocks. `TEX_LOAD` is gone (`TEX_SIZE` is a plain register); `CTRL` bit 1 flushes the cache, to
+   be written after texture words have changed; `TEX_FETCHES` counts fetches. Pixels wait for a
+   fetch in a queue between the division and the cache (`rtl/rast/rast_queue.sv`, proven) that
+   gives a pixel out again when the cache did not have its texels, so pixels stay in order and no
+   reorder buffer is needed; the walk and the division go on meanwhile. The pipeline is 37 stages,
+   1.155 clocks a pixel; a block's first use costs 49 to 74 clocks in simulation, and nothing after
+   that. The PC no longer estimates drawing times to keep the input FIFO from overflowing: the link
+   counts bytes sent since the last reply and asks for one before 4000 (`sw/host/hostlink.py`). On
+   the board every check passes, and the demo is at 59.5 frames a second with every frame on time
+   as before; in 900 frames it fetches 244 blocks (two solids and the floor: nearly each block of
+   the three textures once). Block RAM: 118 of 208, from 167. Timing: 97.5 MHz on the build's seed,
+   and all eight seeds meet 83.3 (85.4 to 97.5; seven of eight before).
 7. Done: where textures go, textures that are drawn, and counters
    (`docs/hist/2026-12-19-texture-placement-and-drawn-textures.md`). The cache keeps 1024
    blocks (68 block RAMs). `Textures` in `raster.py` puts textures one right after the other,
@@ -282,7 +282,7 @@ Phase 6:
    of several sizes and kinds on the model: size and placement decide, a 2-way cache of the
    same size does not help. Mode bit 8 puts the surface in Morton order, so that the
    rasteriser can draw a texture (`Raster.target(texture)`; one choice at the pipeline's first
-   stage); `Raster.make_levels` draws its smaller copies from it, each as a filtered square of
+   stage); `Raster.make_levels` draws its mip levels from it, each as a filtered square of
    half the size; the library flushes the cache by itself when the drawing leaves such a
    surface. Six counters (triangles, pixels, pixels written, blocks fetched, clocks busy,
    clocks waiting for the cache; `Raster.stats()`), exact against the model. Measured with
@@ -301,31 +301,31 @@ Phase 6:
    (`--no-fog` for the hard edge). The table is spread by depth, so with depths from
    1/distance most of it covers what is near: the demo's fog has five entries.
 9. Done: trilinear filtering, as an option (`docs/hist/2026-12-19-trilinear.md`; asked for by
-   the user while the alpha blend was being built). Mode bit 10, with MIP levels: a pixel is a
-   mix of two copies of the texture, its own level and the next, by the sixteenths of a level
-   that the choice of level leaves over. Such a pixel goes through the pipeline twice (the
-   cache gives four texels a clock), and a new stage keeps the first visit's colour and mixes
-   the second with it: 40 stages, two clocks a pixel. `Raster.trilinear()`; on in the demo
-   (`--no-trilinear` shows the lines across the floor).
+   the user while the alpha blend was being built). Mode bit 10, with mip levels: a pixel is the
+   weighted mean of two levels of the texture, its own level and the next, by the sixteenths of a
+   level that the LOD leaves over. Such a pixel goes through the pipeline twice (the cache gives
+   four texels a clock), and a new stage keeps the first visit's colour and mixes the second with
+   it: 40 stages, two clocks a pixel. `Raster.trilinear()`; on in the demo (`--no-trilinear` shows
+   the lines across the floor).
 10. Done: textures that are not square (`docs/hist/2026-12-19-non-square-textures.md`). Asked
     for by the user with the trilinear filtering and ahead of anything more for alpha. `TEX_SIZE` has a width and a height, each a
-    power of two up to 256 (and the bit for the smaller copies has moved to bit 8). u and v take
+    power of two up to 256 (and the bit for the mip levels has moved to bit 8). u and v take
     turns for as many bits as the shorter side has, and the longer side's other bits follow: a
     texture of w × h is w × h words, and a block of 64 words is 8×8, 16×4, 32×2 or 64×1 texels by
     itself. The user had proposed smaller blocks (8×4 or 4×4) against padding in thin textures;
-    with this order there is no padding inside a texture, so the block stayed at 64 words. The
-    smaller copies stop at 1 on the shorter side while the longer goes on. A surface in a
-    texture's order can be any two powers of two, so such textures can be drawn and their copies
-    made. The demo has a 128×16 band at the back (`--no-frieze`).
+    with this order there is no padding inside a texture, so the block stayed at 64 words. The mip
+    levels stop at 1 on the shorter side while the longer goes on. A surface in Morton order can be
+    any two powers of two, so such textures can be drawn and their mip levels made. The demo has a
+    128×16 band at the back (`--no-frieze`).
 11. Done: a review of the whole design, asked for by the user, and six fixes from it
     (`docs/hist/2026-12-19-design-review.md`; every finding in `docs/review-2026-12-19.md`).
-    Six reviewers that only read. No fault in the main paths. Fixed: a surface in a texture's
-    order with a side that is no power of two (two pixels at one address; the shorter side's
-    logarithm is now rounded up); dithering that speckled colours the memory holds exactly
-    (now on the memory's scale); a read interrupted by Ctrl-C that left its reply on the line;
-    a new `Raster` that did not restart the parameter list; the SDRAM controller proven and
-    simulated at the board's 83.33 MHz; the rasteriser simulated at the board's sizes, and
-    256 × 256 textures in the board's check.
+    Six reviewers that only read. No fault in the main paths. Fixed: a surface in Morton order with
+    a side that is no power of two (two pixels at one address; the shorter side's logarithm is now
+    rounded up); dithering that speckled colours the memory holds exactly (now on the memory's
+    scale); a read interrupted by Ctrl-C that left its reply on the line; a new `Raster` that did
+    not restart the parameter list; the SDRAM controller proven and simulated at the board's 83.33
+    MHz; the rasteriser simulated at the board's sizes, and 256 × 256 textures in the board's
+    check.
 12. Done: the rules between modules are checked in simulation (item 7 of the review;
     `docs/hist/2026-12-19-promises.md`). A rule for a module's user is one line
     (`rtl/common/promise.sv`): assumed in the module's proof, checked in every simulation,
@@ -338,21 +338,21 @@ Phase 6:
     the registered miss (a clock more per fetch); the display fetch's request as a flip-flop;
     the arbiter's note written for every request; the controller's address and data pins
     loaded in every clock of an open row. 4 of 8 seeds (82.1 to 87.1 MHz) before, 8 of 8
-    (88.9 to 91.4) after. What limits now, on 5 of 8 seeds: the two-level texture mix at
-    stage 33 (family C of the review, not cut). `make seeds` prints the table.
+    (88.9 to 91.4) after. What limits now, on 5 of 8 seeds: the trilinear mix at stage 33 (family C
+    of the review, not cut). `make seeds` prints the table.
 14. Done: the simplification round's flip-flops that only carried values
-    (`docs/hist/2026-12-19-fewer-flip-flops.md`). The steppers add in two of a row's four
-    clocks and keep no sums (400); a pixel's depth, address and colour wait for the division
-    in a small memory, `rtl/common/delay_line.sv`, with a proof of its own (1,430 in the
-    review's count). 12,486 flip-flops to 10,727, no block RAM more, the same pixels;
-    8 of 8 seeds (84.9 to 91.7 MHz). Open from the review's list: the same 65 bits after the
-    queue, the block RAMs' own output registers, the reciprocal, the small ones.
-15. Done: two more timing cuts (`docs/hist/2026-12-19-two-more-cuts.md`). The two-level mix
-    split over the pixel's two visits (the first keeps its share already multiplied); and
-    "same row as the request before" worked out where requests enter the stage in front of
-    the controller (`rtl/mem/mem_same_row.sv`), a promise to the controller. 8 of 8 seeds,
-    88.8 to 96.4 MHz; the controller is the slowest path on none. With this every timing
-    cut of the review's list is made (A1, A2, A3, B, C, the display fetch).
+    (`docs/hist/2026-12-19-fewer-flip-flops.md`). The attribute interpolators add in two of a row's
+    four clocks and keep no sums (400); a pixel's depth, address and colour wait for the division
+    in a small memory, `rtl/common/delay_line.sv`, with a proof of its own (1,430 in the review's
+    count). 12,486 flip-flops to 10,727, no block RAM more, the same pixels; 8 of 8 seeds (84.9 to
+    91.7 MHz). Open from the review's list: the same 65 bits after the queue, the block RAMs' own
+    output registers, the reciprocal, the small ones.
+15. Done: two more timing cuts (`docs/hist/2026-12-19-two-more-cuts.md`). The trilinear mix split
+    over the pixel's two visits (the first keeps its share already multiplied); and "same row as
+    the request before" worked out where requests enter the stage in front of the controller
+    (`rtl/mem/mem_same_row.sv`), a promise to the controller. 8 of 8 seeds, 88.8 to 96.4 MHz; the
+    controller is the slowest path on none. With this every timing cut of the review's list is made
+    (A1, A2, A3, B, C, the display fetch).
 
 Next (see "Changes from the original outline", 8):
 
@@ -364,7 +364,7 @@ Next (see "Changes from the original outline", 8):
    was to postpone it if it does not fit the timing, with trilinear filtering and non-square
    textures ahead of it. The paths that fail are the old ones of item 7, not the new unit's:
    **bring it back after the simplification round has dealt with those.** Alpha is one value
-   per triangle; not built: alpha per corner, alpha in textures, an alpha test.
+   per triangle; not built: alpha per vertex, alpha in textures, an alpha test.
 2. Asked about by the user on 2026-12-19, not yet asked for: **the model as a stand-in for the
    board**, for trying out demos and for debugging without it. The model already draws what
    the FPGA draws, and the library already runs on it in the tests; missing are a `--sim`
@@ -383,58 +383,57 @@ them (`refresh_due` as a flip-flop; the cache's fetch started from the registere
 row as before" worked out where requests enter the pipe), eight seeds after each, with a rule
 set beforehand for what counts as met; then the flip-flops that only carry values (1,430 past the division, 400 of
 constants in `rast_attr`). Its word on the 2D accelerator: keep it (6.5% of the logic, on no
-slow path, and the clear of every frame). And ahead of anything for fill rate, the serial
-line: set-up in Python with whole numbers, then the edges worked out in the FPGA.
-Collected for it before the review: the three timing paths of Phase 6 item 7 (a register stage each);
-forgetting only an address range of the texture cache and not all of it (a texture drawn every
-frame costs 311 fetches a frame as it is); `TEX_FETCHES` and the `fetched` counter count the
-same thing with different resets; `Raster.target()` keeps the last size when none is given,
-which is a trap after drawing into a texture.
+slow path, and the clear of every frame). And ahead of anything for fill rate, the serial line:
+triangle setup in Python with whole numbers, then edge setup in the FPGA. Collected for it before
+the review: the three timing paths of Phase 6 item 7 (a register stage each); flushing only an
+address range of the texture cache and not all of it (a texture drawn every frame costs 311 fetches
+a frame as it is); `TEX_FETCHES` and the `fetched` counter count the same thing with different
+resets; `Raster.target()` keeps the last size when none is given, which is a trap after drawing
+into a texture.
 
-Asked for by the user on 2026-12-20, as a first step towards sending triangles as corners
-("x, y, z, colour, u, v, w" each, set-up in the FPGA; then strips): **a study of the set-up's
+Asked for by the user on 2026-12-20, as a first step towards sending triangles as vertices ("x, y,
+z, colour, u, v, w" each, triangle setup in the FPGA; then strips): **a study of the setup's
 arithmetic without exact fractions** (`sim/models/setup_study.py`,
-`docs/hist/2026-12-20-setup-without-fractions.md`). Done: 64-bit floating point gives the
-exact words (0 of 100,000 triangles around the screen differ; 7.7 times faster in Python);
-fixed point on corner values of 16.16, with a 64 by 32 bit division or a 32-bit reciprocal of
-the area and 32 × 32 multiplications, changes 2 or 3 pixels of 76,800 by one step of a colour;
-24 bits (32-bit floating point) are not enough. **The library's set-up in floating point**:
-done the same day (`docs/hist/2026-12-20-float-setup.md`), 17.7 against 156.6 microseconds a
-triangle; the fractions dropped from the library, a test compares its words with the study's
-whole-number arithmetic. **A rule for precision** (user, the same day): edges exact, stepped
-values within 1 in the last bit of the exact ones, nothing promised for triangles thinner than
-a pixel; in `docs/design.md`, held by a test (`docs/hist/2026-12-20-precision-rule.md`). The
-start value's one division, taken from the C++ player, makes the library exact on all 200,000
-triangles tried. **The values stay stepped** (user, the same day; not weights for each pixel:
-`docs/hist/2026-12-20-edges-in-fpga-plan.md`). **Next: the edges in the FPGA**, designed in
-`docs/edges-in-fpga.md` and not built: the PC sends the corners' x and y in place of nineteen
-words, five steps of work from the model to the board. Step 1 of the five is done (model and
-library, `docs/hist/2026-12-20-corners-in-the-model.md`), and step 2 (the serial divider with
-its proof, `docs/hist/2026-12-20-serial-divider.md`), step 3 (the set-up module, the
-model's words in simulation, `docs/hist/2026-12-20-setup-module.md`), and step 4 (wired into
-the register block, mode bit 11, the rasteriser's and the system's tests with corners,
+`docs/hist/2026-12-20-setup-without-fractions.md`). Done: 64-bit floating point gives the exact
+words (0 of 100,000 triangles around the screen differ; 7.7 times faster in Python); fixed point on
+per-vertex attributes of 16.16, with a 64 by 32 bit division or a 32-bit reciprocal of the area and
+32 × 32 multiplications, changes 2 or 3 pixels of 76,800 by one step of a colour; 24 bits (32-bit
+floating point) are not enough. **The library's setup in floating point**: done the same day
+(`docs/hist/2026-12-20-float-setup.md`), 17.7 against 156.6 microseconds a triangle; the fractions
+dropped from the library, a test compares its words with the study's whole-number arithmetic. **A
+rule for precision** (user, the same day): edge parameters exact, interpolated attributes within 1
+in the last bit of the exact ones, nothing promised for triangles thinner than a pixel; in
+`docs/design.md`, held by a test (`docs/hist/2026-12-20-precision-rule.md`). The start value's one
+division, taken from the C++ player, makes the library exact on all 200,000 triangles tried. **The
+attributes stay interpolated by gradients** (user, the same day; not weights for each pixel:
+`docs/hist/2026-12-20-edges-in-fpga-plan.md`). **Next: edge setup in the FPGA**, designed in
+`docs/edge-setup.md` and not built: the PC sends the vertices' x and y in place of nineteen words,
+five steps of work from the model to the board. Step 1 of the five is done (model and library,
+`docs/hist/2026-12-20-corners-in-the-model.md`), and step 2 (the serial divider with its proof,
+`docs/hist/2026-12-20-serial-divider.md`), step 3 (the edge setup module, the model's words in
+simulation, `docs/hist/2026-12-20-setup-module.md`), and step 4 (wired into the register block,
+mode bit 11, the rasteriser's and the system's tests in the `positions` format,
 `docs/hist/2026-12-20-corners-wired-in.md`), and step 5 (timing, the board, measurements,
-`docs/hist/2026-12-20-corners-on-the-board.md`): the edges are worked out in the FPGA. Next:
-the stepped values, designed in `docs/values-in-fpga.md` (2026-12-20; its four decisions
-taken by the user as recommended). Its step 1 of 4 is done: the list of values at the corners
-in the model and the library, no hardware (`docs/hist/2026-12-20-values-in-the-model.md`).
-Step 2 is done: the module `rast_values`, the model's words in simulation, not wired in
-(`docs/hist/2026-12-20-values-module.md`). Step 3 is done: wired into the register block
-behind mode bit 12, the rasteriser's tests a third way, 7 of 8 seeds at 83.33 MHz
-(`docs/hist/2026-12-20-values-wired-in.md`); not on the board yet. And the last of the four
-stages is designed (`docs/corners-kept.md`: the FPGA keeps 256 corners, and triangles are
-sent as lists, strips and fans of their numbers) and is in the model and the library
+`docs/hist/2026-12-20-corners-on-the-board.md`): edge setup is in the FPGA. Next: attribute setup,
+designed in `docs/attribute-setup.md` (2026-12-20; its four decisions taken by the user as
+recommended). Its step 1 of 4 is done: the list of per-vertex attributes in the model and the
+library, no hardware (`docs/hist/2026-12-20-values-in-the-model.md`). Step 2 is done: the module
+`rast_attr_setup`, the model's words in simulation, not wired in
+(`docs/hist/2026-12-20-values-module.md`). Step 3 is done: wired into the register block behind
+mode bit 12, the rasteriser's tests in a third format, 7 of 8 seeds at 83.33 MHz
+(`docs/hist/2026-12-20-values-wired-in.md`); not on the board yet. And the last of the four stages
+is designed (`docs/vertex-buffer.md`: the FPGA has a vertex buffer of 256 vertices, and triangles
+are sent as lists, strips and fans of indices) and is in the model and the library
 (`docs/hist/2026-12-20-corners-kept-in-the-model.md`), has its module
-(`docs/hist/2026-12-20-gather-module.md`) and is wired in: the rasteriser's tests a fourth
-way, 7 of 8 seeds at 83.33 MHz (`docs/hist/2026-12-20-corners-kept-wired-in.md`). Both
-stages are on the board (`docs/hist/2026-12-20-corners-kept-on-the-board.md`): its check
-passes all four ways, and a grid of small triangles with everything on is 3,858 triangles a
-second as corners with values and 14,481 as strips of kept corners' numbers. The four
-steps towards sending triangles as corners are done. The line is still what is slow for
-lists; for strips with colours or a texture neither the line nor the FPGA is full, and
-what holds them back is most likely the link's wait for a reply every 4,096 bytes (not
-measured by itself). Left out: strips found in a mesh, the level's word in the FPGA,
-clipping.
+(`docs/hist/2026-12-20-gather-module.md`) and is wired in: the rasteriser's tests in a fourth
+format, 7 of 8 seeds at 83.33 MHz (`docs/hist/2026-12-20-corners-kept-wired-in.md`). Both stages
+are on the board (`docs/hist/2026-12-20-corners-kept-on-the-board.md`): its check passes in all
+four formats, and a grid of small triangles with everything on is 3,858 triangles a second as
+vertices with their attributes and 14,481 as indexed strips. The four steps towards sending
+triangles as vertices are done. The line is still what is slow for lists; for strips with colours
+or a texture neither the line nor the FPGA is full, and what holds them back is most likely the
+link's wait for a reply every 4,096 bytes (not measured by itself). Left out: strips found in a
+mesh, the LOD base in the FPGA, clipping.
 
 Not built, noted on 2026-12-19 when the user asked whether an alpha test or mask could stand
 in for blending: **a stipple mask** ("screen door"). A pixel is thrown away when the alpha is
@@ -448,7 +447,7 @@ sampler unit or its a bandwidth/bus limitation?"*): **a second sampler, for tril
 clock a pixel.** The two clocks are not the memory's doing (texels come from the cache) but
 the cache's: four memories, each read once a clock. Each has a second port that is used only
 to fill it after a miss, when nothing is looked up anyway. A second sampler would read through
-that port, with a second tag lookup, address sum and four-texel mix beside the first
+that port, with a second tag lookup, address sum and bilinear filter beside the first
 (estimated, not built: 600 to 900 flip-flops and LUTs; the review of 2026-12-19 puts it
 nearer 2,000, since the second read port needs its own 1,024 output registers), and a miss of
 either would give both again. Worth it when the fill rate is what limits a frame; today the rasteriser is busy a
@@ -461,8 +460,8 @@ known: measured on the model before the 1024-block cache was built
 two places at the same total size bought almost nothing (1006 fetches a frame against 1097,
 529 against 583, and 562 against 545 at 1024 blocks): size and placement decided, and the
 library's `Textures` places textures so that up to 1024 blocks never share a place. What has
-changed since: with trilinear a pixel needs blocks of two copies of its texture at once. Placed
-back to back they do not share a place either, until a texture with its copies is more than
+changed since: with trilinear a pixel needs blocks of two mip levels of its texture at once. Placed
+back to back they do not share a place either, until a texture with its mip levels is more than
 1024 blocks (a 256 x 256 one is 1366) or textures are placed by hand. Then the two visits can
 throw each other's block out, pixel after pixel (the review of 2026-12-19 worked the case out
 on the model: a 256 x 256 texture's level 1 starts exactly 1024 blocks after level 0, and 64
@@ -483,11 +482,11 @@ borders when filtered. Wanted some day:
 
 - **Clamp to the edge**, per direction (two mode bits: a texture can repeat along u and stop
   along v). Not a mode bit alone: after the division the hardware keeps 8 whole bits of u and
-  v, enough to wrap and not enough to know that a place is outside a texture 256 wide. It
-  needs a few more bits kept from the multiplier's product (which has them), a comparison with
-  the level's size in stage 20, and the neighbour to the right and below stopped at the edge
-  and not wrapped (stage 25). The model first, as always; the library's moving of u and v by
-  whole textures towards 0 (for perspective) must then be off for a clamped direction.
+  v, enough to wrap and not enough to know that a texture coordinate is outside a texture 256 wide.
+  It needs a few more bits kept from the multiplier's product (which has them), a comparison with
+  the mip level's size in stage 20, and the neighbour to the right and below stopped at the edge
+  and not wrapped (stage 25). The model first, as always; the library's moving of u and v by whole
+  textures towards 0 (for perspective) must then be off for a clamped direction.
 - **Mirror** (every other repeat turned round): about as much again, one bit more of u and v
   and a subtraction.
 - A border colour: not planned.

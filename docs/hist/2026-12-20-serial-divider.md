@@ -1,15 +1,15 @@
-# Edges in the FPGA, step 2: a divider that takes a clock for each bit
+# Edge setup in the FPGA, step 2: a divider that takes a clock for each bit
 
 *2026-12-20 · a new module, not used by anything yet · `rtl/common/div_serial.sv`*
 
-The second of five steps of `docs/edges-in-fpga.md`. The set-up of a triangle's edges needs
+The second of five steps of `docs/edge-setup.md`. The edge setup of a triangle needs
 six divisions; this is the part that does one. Quotient and remainder of two numbers that are
 not negative, one bit of the quotient a clock: 17 clocks for an edge's division.
 
 ## The decision
 
 The user's: "merge it and go with step 2 - serial divider". The design document had set the
-kind: slow and small, because a triangle's set-up has thousands of clocks to spare and the
+kind: slow and small, because a triangle's setup has thousands of clocks to spare and the
 pixels' path has none. Mine, on the way:
 
 - **The widths are the quotient's and the divisor's**, and the dividend has both together.
@@ -45,16 +45,16 @@ Two rules for its user, as `promise` lines: no `start` while busy, and the divid
 divisor * 2^QW.
 
 Size, synthesised alone: 55 flip-flops and 57 lookup tables at 17 and 16 bits (the edges),
-103 and 104 at 32 and 32 (the stepped values, later).
+103 and 104 at 32 and 32 (the interpolants, later).
 
 ## What it is for, concretely
 
 `rast_edge` asks whoever loads it for n < d and e < d, and says "it is the PC's to keep". In
-the set-up both will be remainders of a division by d. The proof's line `remainder < by`,
+the edge setup both will be remainders of a division by d. The proof's line `remainder < by`,
 at the edge's size and for all time, is that promise kept by hardware.
 
-The test has the two divisions of an edge as the set-up will make them (numbers made
-positive by adding dy * 65536), for 1,500 edges, against the model's `corner_edge`: the same
+The test has the two divisions of an edge as the edge setup will make them (numbers made
+positive by adding dy * 65536), for 1,500 edges, against the model's `edge_words`: the same
 five words.
 
 ## What was checked
@@ -90,8 +90,8 @@ five words.
 
 ## What is not built
 
-Nothing uses the divider: the design on the board is as it was. Next is the set-up module
-(`rast_setup`): the sums of `docs/edges-in-fpga.md` in order, with this and one multiplier.
+Nothing uses the divider: the design on the board is as it was. Next is the edge setup module
+(`rast_edge_setup`): the sums of `docs/edge-setup.md` in order, with this and one multiplier.
 
 ## Angles for a write-up
 

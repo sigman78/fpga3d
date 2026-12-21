@@ -1,6 +1,6 @@
 # The serial line at 3 Mbaud: one number changed, and what had to stay true around it
 
-*2026-12-19 · Phase 6, part 5 · follows [MIP levels](2026-12-19-mip-levels.md)*
+*2026-12-19 · Phase 6, part 5 · follows [mip levels](2026-12-19-mip-levels.md)*
 
 The demo with two solids and the floor now puts every frame on the screen a sixtieth of a
 second after the one before. At 1 Mbaud one frame in nine was late, in runs of up to 0.9
@@ -18,7 +18,7 @@ seconds, and that was what "slowing down time to time" looked like.
 
 ## The decision
 
-The user set the order when MIP levels started: "go ahead with MIP levels, and later we will
+The user set the order when mip levels started: "go ahead with mip levels, and later we will
 deal with the serial speed". The levels then made every triangle two bytes longer, the user
 saw the result before I had named it ("visibly slowing down time to time - is that due serial
 speed?"), and after the measurement that said yes: "go ahead with faster serial line next".
@@ -145,7 +145,7 @@ before:
 
 | | Seeds 1 to 8, MHz (the build uses 5) | Meet 83.3 |
 | --- | --- | --- |
-| MIP levels | 86.4 80.0 83.2 92.7 90.5 86.1 84.1 84.3 | 6 of 8 |
+| mip levels | 86.4 80.0 83.2 92.7 90.5 86.1 84.1 84.3 | 6 of 8 |
 | This step | 92.2 88.6 81.0 84.5 89.3 86.0 86.8 88.1 | 7 of 8 |
 
 Not an improvement to believe in: nothing here made anything faster. It says the placements
@@ -197,10 +197,10 @@ one of them again with a pause, five off it, all ok.
 
 ## What is not built
 
-- **Shorter triangles.** The plan's other half. A triangle is 129 bytes because every value
-  is sent as start, step per pixel and step per row in 32 bits; most of the high halves are
-  sign bits. Now that the PC's arithmetic is as close a limit as the line, shorter triangles
-  alone would not double anything.
+- **Shorter triangles.** The plan's other half. A triangle is 129 bytes because every
+  attribute is sent as start, gradient per pixel and gradient per row in 32 bits; most of the
+  high halves are sign bits. Now that the PC's arithmetic is as close a limit as the line,
+  shorter triangles alone would not double anything.
 - **The rule that needs no estimates** (above): bytes sent since the last reply, against the
   FIFO's size.
 - **A faster transport.** The user asked, mid-step, how fast the board's ESP32 could push

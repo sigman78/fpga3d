@@ -1,9 +1,10 @@
-// A triangle's rows and edges from its three corners: parameter words 0 to
-// 18 of the rasteriser's list, worked out from the corners' x and y.
+// Edge setup, a triangle's edge parameters from its three vertex positions:
+// parameter words 0 to 18 of the rasteriser's list, worked out from the
+// vertices' x and y.
 //
-// What comes out is defined by `corner_words` in sim/models/raster_model.py,
-// word for word; docs/edges-in-fpga.md says why it is these sums. In short,
-// with a, b, c the corners from top to bottom, in sixteenths of a pixel:
+// What comes out is defined by `edge_setup_words` in sim/models/raster_model.py,
+// word for word; docs/edge-setup.md says why it is these sums. In short,
+// with a, b, c the vertices from top to bottom, in sixteenths of a pixel:
 //
 //   first row of a y   (y + 7) >> 4
 //   top, bottom        first row of a.y, not above row 0; of c.y, not below
@@ -17,18 +18,18 @@
 //       step, n  = quotient and remainder of dx by dy
 //       d        = dy
 //
-// Nothing to draw (`none`) if the corners are not in order (a.y <= b.y <=
-// c.y), if top >= bottom, or if the direction's sum is 0. Then no word is
+// Rejected (`reject`) if the vertices are not in order (a.y <= b.y <= c.y),
+// if top >= bottom, or if the direction's sum is 0. Then no word is
 // written.
 //
-// How. One thing after another, since a triangle's set-up has thousands of
+// How. One thing after another, since triangle setup has thousands of
 // clocks to spare (the serial line takes 555 for a word): one multiplier,
 // one divider (rtl/common/div_serial.sv), one sum. Four jobs, and each is
 // "two products added up": the direction's sum, then the three edges' p.
 //
 //   S_ROWS1..3   top, bottom, middle; in order? any rows?
 //   job 0        the direction's sum: S_MUL1, S_MUL2, S_ADD1, S_ADD2, then
-//                S_AREA (0: nothing to draw) and S_HEAD (words 0 to 3)
+//                S_AREA (0: degenerate, rejected) and S_HEAD (words 0 to 3)
 //   jobs 1..3    the long edge, the first short one, the second:
 //                S_JOB        the edge's ends, its dx and dy
 //                S_MUL1..ADD2 p
@@ -59,17 +60,17 @@
 // About 150 clocks for a triangle. A word is written in the clock in which
 // `wr` is high; `done` comes after the last one, never with it.
 //
-// For the stepped values' set-up (rtl/rast/rast_values.sv), which comes
-// after this one and needs the same triangle: the corners as kept here, and
+// For attribute setup (rtl/rast/rast_attr_setup.sv), which comes after this
+// one and needs the same triangle: the vertex positions as kept here, and
 // what was worked out on the way and is in no word of the list, or not all
 // of it (the direction's sum; the long edge's step, of which word 5 has the
 // lower 16 bits of 17).
-module rast_setup (
+module rast_edge_setup (
     input  logic        clk,
     input  logic        rst,       // synchronous, active high
 
-    input  logic        go,        // one clock: work these corners out
-    input  logic [95:0] corners,   // list words 0 to 5: a.x, a.y, b.x, b.y, c.x, c.y (a.x lowest)
+    input  logic        go,        // one clock: work these vertices out
+    input  logic [95:0] verts,     // list words 0 to 5: a.x, a.y, b.x, b.y, c.x, c.y (a.x lowest)
     input  logic [10:0] height,    // of the surface: at most 1024
 
     output logic        busy,      // from the clock after `go` to the clock before `done`
@@ -77,10 +78,10 @@ module rast_setup (
     output logic [4:0]  wr_at,     // its place, 0 to 18
     output logic [15:0] wr_data,
     output logic        done,      // one clock
-    output logic        none,      // with `done`, and until the next `go`: nothing to draw
+    output logic        reject,    // with `done`, and until the next `go`: the triangle is rejected
 
-    // With a `done` without `none`, and until the next `go`:
-    output logic [95:0]        kept,       // the corners as they were at `go`
+    // With a `done` without `reject`, and until the next `go`:
+    output logic [95:0]        verts_q,    // the vertex positions as they were at `go`
     output logic [31:0]        area,       // the direction's sum without its sign: above 0
     output logic               left,       // its sign: the long edge is the right one (word 0)
     output logic [10:0]        top_row,    // word 1
@@ -104,7 +105,7 @@ module rast_setup (
 
     assign busy = state != S_IDLE;
 
-    // ---- the corners, as they were at `go` ---------------------------------------------
+    // ---- the vertex positions, as they were at `go` ------------------------------------
     logic signed [15:0] ax, ay, bx, by, cx, cy;
     logic        [10:0] rows_max;
 
@@ -122,7 +123,7 @@ module rast_setup (
     logic signed [12:0] b_row;                 // b's first row, before it is held between top and bottom
     logic               in_order;
 
-    assign kept    = {cy, cx, by, bx, ay, ax};
+    assign verts_q    = {cy, cx, by, bx, ay, ax};
     assign top_row = top[10:0];
 
     wire signed [12:0] last_row = 13'({2'b00, rows_max});
@@ -142,7 +143,7 @@ module rast_setup (
     wire               has_rows = job == 2'd2 ? middle != top : job == 2'd3 ? bottom != middle : 1'b1;
 
     /* verilator lint_off UNUSEDSIGNAL */
-    wire signed [16:0] to_y_less = 17'(to_y) - 17'(from_y);   // not negative for corners in order: 16 bits
+    wire signed [16:0] to_y_less = 17'(to_y) - 17'(from_y);   // not negative for vertices in order: 16 bits
     /* verilator lint_on UNUSEDSIGNAL */
 
     // ---- the multiplier and the sum ------------------------------------------------------
@@ -212,7 +213,7 @@ module rast_setup (
 
         unique case (state)
             S_IDLE: if (go) begin
-                {cy, cx, by, bx, ay, ax} <= corners;
+                {cy, cx, by, bx, ay, ax} <= verts;
                 rows_max <= height;
                 state    <= S_ROWS1;
             end
@@ -230,7 +231,7 @@ module rast_setup (
                 state  <= S_ROWS3;
             end
             S_ROWS3: begin
-                none <= !in_order || top >= bottom;
+                reject <= !in_order || top >= bottom;
                 job  <= 2'd0;
                 state <= !in_order || top >= bottom ? S_END : S_MUL1;
             end
@@ -268,13 +269,13 @@ module rast_setup (
                 state <= job == 2'd0 ? S_AREA : S_DIV_X;
             end
 
-            // Job 0's sum: its sign is the direction; 0 is three corners on one line.
+            // Job 0's sum: its sign is the direction; 0 is three vertices on one line (degenerate).
             // (The sum is the long side c - a against b's distance from it:
             // at most 65535 * 65535 either way, so 32 bits without the sign.)
             S_AREA: begin
                 left  <= sum[35];
                 area  <= sum[35] ? 32'(36'sd0 - sum) : sum[31:0];
-                none  <= sum == 36'sd0;
+                reject  <= sum == 36'sd0;
                 k     <= 3'd0;
                 state <= sum == 36'sd0 ? S_END : S_HEAD;
             end

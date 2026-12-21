@@ -20,20 +20,21 @@ The user's: *"Go with simplification round"*; the plan had these two next after 
 cuts. Mine: how (below), and that a change is kept only if every simulation gives the same
 result as before and the eight seeds still meet the rule of the timing step (7 of 8).
 
-## The steppers: two sums that were kept (400)
+## The interpolators: two sums that were kept (400)
 
-A value that changes evenly across a triangle (depth, the colours, the texture's three) is
-stepped by `rast_attr`, seven times over. From one row to the next the value at the row's
-first pixel takes "per row", and "per pixel" as well if the edge moved one pixel further.
-The module kept `per_row + per_px` in a register, to add either that or `per_row` in one
-clock; and `per_px` or its negative in another, for the walk to the left or right.
+An attribute that is interpolated across a triangle (depth, the colours, the texture's
+three) is carried by `rast_attr`, seven times over. From one row to the next the value at
+the row's first pixel takes the gradient per row, and the gradient per pixel as well if the
+edge moved one pixel further. The module kept `per_row + per_px` in a register, to add
+either that or `per_row` in one clock; and `per_px` or its negative in another, for the walk
+to the left or right.
 
-A row has four clocks of preparation and the stepper used one. It now uses two: in the
+A row has four clocks of preparation and the interpolator used one. It now uses two: in the
 second it adds `per_row`, in the third `per_px` if the edge took its extra pixel (by the
 second that is not yet known: the edge's own step takes three clocks). And the walk adds or
-subtracts `per_px` directly. Two registers of the value's width less in each of the seven:
-2 × (4 × 32 + 3 × 24) = 400. The module also lost a rule ("the parameters must be there a
-clock before they are first used").
+subtracts `per_px` directly. Two registers of the attribute's width less in each of the
+seven: 2 × (4 × 32 + 3 × 24) = 400. The module also lost a rule ("the parameters must be
+there a clock before they are first used").
 
 Synthesis made two adders and a choice out of "add or subtract" (159 multiplexer cells more,
 the carry cells the same in number as before, the sum's adder gone). I did not try for one
@@ -76,10 +77,10 @@ The synthesis did not take a block RAM for it but the FPGA's small memories in l
 - The simulations compare every memory write with the model, in three builds of the
   rasteriser and in the whole system: the same after the first change and after both.
 - `make check`: 89 tests, 49 proofs (four more: the delay line's).
-- Timing, eight seeds: after the steppers 8 of 8 (85.8 to 92.3 MHz); after both: 8 of 8
+- Timing, eight seeds: after the interpolators 8 of 8 (85.8 to 92.3 MHz); after both: 8 of 8
   (84.9 to 91.7). Not faster: the slowest seed is 4 MHz lower than after the timing step,
   in the SDRAM controller's decision, which neither change touches. The slowest path on
-  five seeds is still the texture mix.
+  five seeds is still the trilinear filter.
 - Bitstream with seed 7: 90.15 MHz. On the board: link test, the self-test of 32 MB,
   `memtest`, `gfx.py check`, `raster.py check --rounds 8` with seeds 1 to 3 and `--screen
   --rounds 3`: all ok, `STATUS` 0. The demo: 300 frames at 59.5 a second, 1.74 ms of

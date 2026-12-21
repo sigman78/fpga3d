@@ -14,8 +14,8 @@
 //            stops (at the short edge, or the surface's side). Start the
 //            multiplication row * width, and the edges' step.
 //   S_ADDR   row * width is there: add the x, for the first pixel's number
-//            on the surface. How many pixels the walk has to go. The values
-//            (depth, colour) go a row down,
+//            on the surface. How many pixels the walk has to go. The
+//            interpolants (depth, colour) go a row down,
 //   S_STEP   and a pixel to the right if the long edge took its extra one:
 //            they are at the next row's first pixel.
 //   S_SPAN   walk along the row, one pixel a clock: to the right if the long
@@ -23,22 +23,23 @@
 //
 // The walk. It starts at the long edge even if that is outside the surface:
 // pixels outside are stepped through without drawing, they only move the
-// values along. Every other pixel goes into the pipeline below. The walk
-// waits when too many pixels are on their way. Whether there is a pixel left
-// to do is kept in a flip-flop (`more`), next to a count of them, and so is
-// whether the pixel is outside: each clock's decisions start from flip-flops
-// and not from a comparison of two 16-bit numbers.
+// interpolants along. Every other pixel goes into the pipeline below. The
+// walk waits when too many pixels are on their way. Whether there is a pixel
+// left to do is kept in a flip-flop (`more`), next to a count of them, and so
+// is whether the pixel is outside: each clock's decisions start from
+// flip-flops and not from a comparison of two 16-bit numbers.
 //
 // The pixel pipeline. Its stages never stop, which keeps them simple; there
 // is one place in it where pixels can wait, a queue. A pixel is in each
 // stage for one clock:
 //
 //   0       from the walk: its number on the surface (row * width + x, or
-//           for a surface in a texture's order the bits of x and y in
-//           turn), depth, colour with 8 bits per part. Its S, T and Q (u/w, v/w and 1/w, what is
-//           stepped for the texture) go into the division
+//           for a surface in Morton order the bits of x and y in turn),
+//           depth, colour with 8 bits per part. Its S, T and Q (u/w, v/w and
+//           1/w, the interpolants for the texture coordinates) go into the
+//           division
 //   1..19   ... which takes 20 clocks (rtl/rast/rast_persp.sv), and also
-//           chooses among the texture's smaller copies ("MIP levels").
+//           chooses among the texture's mip levels.
 //           Everything else about the pixel waits alongside, in a
 //           small memory (rtl/common/delay_line.sv)
 //   20      u = S / Q and v = T / Q are there, in sixteenths of a texel of
@@ -59,10 +60,11 @@
 //   29      the four texels are there, or the cache says that it does not
 //           have them all: see below
 //   30      the four in order: upper left, upper right, lower left, lower right
-//   31      upper two mixed by the fraction of u, lower two the same
+//   31      bilinear filtering: the upper two mixed by the fraction of u,
+//           the lower two the same
 //   32      those two mixed by the fraction of v: the texture's colour
-//   33      with two levels: mixed with the colour from the other level
-//           (see below)
+//   33      with trilinear filtering: mixed with the colour from the other
+//           level (see below)
 //   34      the pixel's colour times the texture's
 //   35      how far it is from the fog's colour, and how much fog there is
 //           at the pixel's depth (rtl/rast/rast_fog.sv, which was given the
@@ -76,20 +78,20 @@
 //
 // A pixel without texture goes the same way: it asks the cache for nothing,
 // and stage 34 passes its colour on as it is. Without fog the amount of fog
-// is 0, and stage 36 passes the colour on as it is. Without filtering only the
-// upper left texel is asked for, the fractions are zero, and the mix is that
-// texel. Without perspective Q is set to 2**28 for every pixel: the division
-// is then by 1, and what comes out is the u and v that were stepped. Without
-// MIP levels, or with a texture that has none, the level is 0: the texture
-// itself.
+// is 0, and stage 36 passes the colour on as it is. Without bilinear
+// filtering only the upper left texel is asked for, the fractions are zero,
+// and the result is that texel. Without perspective Q is set to 2**28 for
+// every pixel: the division is then by 1, and what comes out is the u and v
+// that were interpolated. Without mip levels, or with a texture that has
+// none, the level is 0: the texture itself.
 //
-// Two levels ("trilinear": mode bit 10, with MIP levels on and a texture
-// that has them). A pixel's texture colour is then a mix of two copies of
-// the texture, its own level and the next. The cache gives four texels a
-// clock, so such a pixel goes through the pipeline twice, one clock after
-// the other: the walk stays at it for two clocks. The first time it takes
-// the colour from its own level, and that is as far as it goes: stage 33
-// keeps the colour and drops the pixel. The second time it takes the next
+// Trilinear filtering (mode bit 10, with mip levels on and a texture that
+// has them). A pixel's texture colour is then the weighted mean of two MIP
+// levels of the texture, its own level and the next. The cache gives four
+// texels a clock, so such a pixel goes through the pipeline twice, one clock
+// after the other: the walk stays at it for two clocks. The first time it
+// takes the colour from its own level, and that is as far as it goes: stage
+// 33 keeps the colour and drops the pixel. The second time it takes the next
 // level's, stage 33 mixes the two by how far the pixel is between the
 // levels, and that one goes on. Pixels stay in order whatever the cache
 // does, so the colour kept is always the one that belongs to the pixel that
@@ -138,7 +140,7 @@ module rast_engine #(
     input  logic [AW-1:0]        dst_base,
     input  logic [10:0]          dst_w,
     input  logic [10:0]          dst_h,
-    input  logic [3:0]           dst_turns,  // in a texture's order: the bits that x and y take turns for
+    input  logic [3:0]           dst_turns,  // in Morton order: the bits that x and y take turns for
     input  logic                 depth_test,
     input  logic                 depth_write,
     input  logic                 shade,
@@ -147,7 +149,7 @@ module rast_engine #(
     input  logic                 filter,
     input  logic                 persp,
     input  logic                 mip,
-    input  logic                 trilin,     // with MIP levels: a mix of two levels
+    input  logic                 trilin,     // with mip levels: trilinear filtering
     input  logic                 morton,     // the surface is in Morton order
     input  logic                 fog,
     input  logic [15:0]          color,
@@ -160,7 +162,7 @@ module rast_engine #(
     /* verilator lint_on UNUSEDSIGNAL */
     input  logic [3:0]           tex_nu,     // the texture is 2**tex_nu texels wide
     input  logic [3:0]           tex_nv,     //   and 2**tex_nv high,
-    input  logic                 tex_levels, //   and its smaller copies follow it
+    input  logic                 tex_levels, //   and its mip levels follow it
     output logic                 working,
     output logic                 pixel_in,   // one clock: a pixel has left the walk, for the counters
     output logic                 pixel_out,  // one clock: a pixel goes on to the memory
@@ -200,14 +202,14 @@ module rast_engine #(
     wire [79:0] p_major = params[16*4  +: 80];  // x, step, e, n, d: 16 bits each, x lowest
     wire [79:0] p_min1  = params[16*9  +: 80];
     wire [79:0] p_min2  = params[16*14 +: 80];
-    wire [95:0] p_z     = params[16*19 +: 96];  // start, per row, per pixel: 32 bits each
+    wire [95:0] p_z     = params[16*19 +: 96];  // start value, gradient per row, gradient per pixel: 32 bits each
     wire [95:0] p_r     = params[16*25 +: 96];
     wire [95:0] p_g     = params[16*31 +: 96];
     wire [95:0] p_b     = params[16*37 +: 96];
     wire [95:0] p_s     = params[16*43 +: 96];  // u and v, or with perspective u/w and v/w
     wire [95:0] p_t     = params[16*49 +: 96];
     wire [95:0] p_q     = params[16*55 +: 96];  // with perspective only: 1/w
-    wire [15:0] p_lod   = params[16*61 +: 16];  // with MIP levels only: the level's base
+    wire [15:0] p_lod   = params[16*61 +: 16];  // with mip levels only: the LOD base
     /* verilator lint_on UNUSEDSIGNAL */
 
     // ---- rows -----------------------------------------------------------------
@@ -265,8 +267,9 @@ module rast_engine #(
 
     wire signed [15:0] width = $signed({5'd0, dst_w});
 
-    // With two levels every pixel goes into the pipeline twice: `again`
-    // says that it has gone in once, and the walk moves on after the second.
+    // With trilinear filtering every pixel goes into the pipeline twice:
+    // `again` says that it has gone in once, and the walk moves on after the
+    // second.
     wire  two = trilin && texture && mip && tex_levels;
     logic again;
 
@@ -342,7 +345,7 @@ module rast_engine #(
         else if (emit)    again <= two && !again;
     end
 
-    // ---- the values that change across the triangle ---------------------------------
+    // ---- the interpolants: the attributes across the triangle -----------------------
     // Depth has 16 whole bits. Of red, green and blue 8 whole bits are used,
     // so the upper byte of their parameters is left out. S, T and Q have all
     // 32 bits: unlike a sum, a quotient's lower bits do depend on the upper
@@ -387,7 +390,7 @@ module rast_engine #(
         .dir(p_dir), .row_begin(row_begin), .row_add(row_add), .row_next(row_next), .extra(extra), .advance(advance), .value(q)
     );
 
-    // ---- the place in the texture ---------------------------------------------------
+    // ---- the texture coordinates ----------------------------------------------------
     // What goes in while the walk is at a pixel comes out when that pixel
     // is in stage DIV - 1.
     localparam int unsigned DIV = 20;           // clocks the division takes: see rtl/rast/rast_persp.sv
@@ -458,10 +461,11 @@ module rast_engine #(
         return sum[11:0];
     endfunction
 
-    // The same for two levels, in two halves, as the two colours come one
-    // after the other: (16 - f)/16 of the first, in sixteenths (0..4080),
-    // and then that with f/16 of the second, as an 8-bit part rounded down.
-    // Together they are `across`, which is 16 * from + (to - from) * f.
+    // The same for the two levels of trilinear filtering, in two halves, as
+    // the two colours come one after the other: (16 - f)/16 of the first, in
+    // sixteenths (0..4080), and then that with f/16 of the second, as an
+    // 8-bit part rounded down. Together they are `across`, which is 16 *
+    // from + (to - from) * f.
     function automatic logic [11:0] rest(input logic [7:0] from, input logic [3:0] f);
         logic signed [17:0] share;
         share = times($signed({6'd0, from}), f);
@@ -504,7 +508,7 @@ module rast_engine #(
     endfunction
     /* verilator lint_on UNUSEDSIGNAL */
 
-    // A pixel's number on a surface in a texture's order (mode bit 8): the
+    // A pixel's number on a surface in Morton order (mode bit 8): the
     // bits of x and y in turn for `turns` bits of each, and above them what
     // is left of the two (which only the surface's longer side has, so
     // either will do: both are taken). It takes the place of row * width +
@@ -542,7 +546,7 @@ module rast_engine #(
     logic [20:0]    a_21;              // its number on the surface
     logic [23:0]    c_21;              // its own colour: red, green, blue
     logic [2:0]     t_21;              // half the dithering pattern's number here, or 0
-    logic           h_21;              // with two levels: it is here for the first time
+    logic           h_21;              // with trilinear filtering: it is here for the first time
     logic           h_0;               //   (and in stage 0, for the count of pixels)
 
     delay_line #(.WIDTH(16 + 21 + 24 + 3 + 1), .DELAY(QIN + 1)) u_wait (
@@ -591,7 +595,7 @@ module rast_engine #(
     logic [15:0]    sz [QO+1:CMP];     // its depth
     logic [20:0]    sa [QO+1:ASK];     // its number on the surface
     logic [23:0]    sc [QO+1:TEX];     // its own colour
-    logic           sh [QO+1:MIX];     // with two levels: it is here for the first time
+    logic           sh [QO+1:MIX];     // with trilinear filtering: it is here for the first time
     logic [3:0]     fl [QO+1:MIX];     // sixteenths of the way to the next level
     logic [2:0]     st [QO+1:CMP-2];   // the dithering pattern's
     logic [3:0]     fu [QO+1:HIT+1];   // the fraction of u,
@@ -611,7 +615,7 @@ module rast_engine #(
     logic [11:0]    upper_31 [3];      // the upper two texels mixed, for each part; in sixteenths
     logic [11:0]    lower_31 [3];
     logic [7:0]     tex_32 [3];        // the texture's colour, from one level
-    logic [11:0]    own_33 [3];        // with two levels: the colour from the pixel's own level
+    logic [11:0]    own_33 [3];        // with trilinear filtering: the colour from the pixel's own level
                                        //   (its share of the mix, in sixteenths),
     logic           merged;            //   kept while that pixel is dropped
     logic [7:0]     tex_33 [3];        // the texture's colour
@@ -671,9 +675,9 @@ module rast_engine #(
     // And where a level begins is a 1 for each level before it, which are
     // powers of two, each smaller than the one before: of this pattern for
     // the texture, the bits above the level's own size. (For a square
-    // texture the pattern is every other bit. A texture without smaller
-    // copies is drawn from level 0 only, which has nothing before it:
-    // whether there are copies need not be asked here.)
+    // texture the pattern is every other bit. A texture without mip levels
+    // is drawn from level 0 only, which has nothing before it: whether
+    // there are mip levels need not be asked here.)
     function automatic logic [2*TB+1:0] starts(input logic [3:0] nu, input logic [3:0] nv);
         logic [2*TB+1:0] out;
         logic [3:0]      apart;
@@ -758,7 +762,7 @@ module rast_engine #(
         h_0   <= two && !again;
         for (int i = 1; i <= QIN; i++) pv[i] <= pv[i-1] && !rst;
 
-        // 20: a filtered texel is the mix of those whose *centres* are around
+        // 20: bilinear filtering takes the texels whose *centres* are around
         // the pixel, and a texel's centre is half a texel in from its corner.
         // Half a texel is 8 in the fraction's 4 bits.
         uq_20   <= filter ? u_div - 12'd8 : u_div;
@@ -847,10 +851,10 @@ module rast_engine #(
             tex_32[part]   <= down(upper_31[part], lower_31[part], fv[HIT+2]);
         end
 
-        // 33: with two levels, the pixel that is here for the first time
-        // leaves its colour, and the one that is here again is mixed with
-        // it: so many sixteenths of the way from that one to its own. What
-        // is left is the first colour's share of the mix, already
+        // 33: with trilinear filtering, the pixel that is here for the
+        // first time leaves its colour, and the one that is here again is
+        // mixed with it: so many sixteenths of the way from that one to its
+        // own. What is left is the first colour's share of the mix, already
         // multiplied: the second time only its own share is added. (As
         // subtraction, multiplication and addition in the second clock,
         // this was the design's slowest path. Both times the pixel has
@@ -950,7 +954,7 @@ module rast_engine #(
             if (f_wrote[i] && f_wrote_at[i] == depth_raddr) f_on_its_way = 1'b1;
     end
 
-    // With two levels: the sixteenths the pixel had the first time.
+    // With trilinear filtering: the sixteenths the pixel had the first time.
     logic [3:0] f_first;
     always_ff @(posedge clk) if (sv[MIX] && sh[MIX]) f_first <= fl[MIX];
 
@@ -959,7 +963,7 @@ module rast_engine #(
             // "Both times the pixel is as far between its two levels": the
             // mix takes 16 - f from the first visit and f from the second.
             assert (!(two && sv[MIX] && !sh[MIX] && fl[MIX] != f_first))
-                else $error("with two levels, a pixel's second visit has another fraction than its first");
+                else $error("with trilinear filtering, a pixel's second visit has another fraction than its first");
 
             // "The FIFO must always have room for what is on its way": it
             // has no way to say no (fifo_sync drops what it is given when

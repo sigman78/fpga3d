@@ -6,8 +6,8 @@
 // It knows nothing of textures. A block is 2**BLOCK words of the memory from
 // an address that is a multiple of that (64 words: one row of the SDRAM
 // holds eight of them side by side, so a block is read in one go). Textures
-// are kept in the memory in such an order that a block is an 8 x 8 square
-// of texels, and that the four texels around any point have four different
+// are kept in the memory in Morton order, in which a block is an 8 x 8
+// square of texels, and the four texels around any point have four different
 // lowest two address bits (sim/models/raster_model.py, "The texture").
 //
 // So the store is four memories, one for each value of an address's lowest
@@ -159,11 +159,11 @@ module rast_cache #(
         block2  <= block1;
     end
 
-    // ---- fetching and forgetting ---------------------------------------------------
-    typedef enum logic [2:0] {C_FORGET, C_IDLE, C_FETCH, C_TAG, C_SETTLE} state_t;
+    // ---- fetching and flushing -----------------------------------------------------
+    typedef enum logic [2:0] {C_FLUSH, C_IDLE, C_FETCH, C_TAG, C_SETTLE} state_t;
     state_t state;
 
-    logic [SETS-1:0]  forget_at;   // forgetting: the place that is next
+    logic [SETS-1:0]  flush_at;   // flushing: the place that is next
     logic [BKW-1:0]   fetching;    // the block being fetched
     logic [BLOCK:0]   to_ask;      // reads still to ask for
     logic [BLOCK-1:0] word;        // the place in the block of the next answer
@@ -191,18 +191,18 @@ module rast_cache #(
         word_we <= 1'b0;
         fetched <= 1'b0;
         unique case (state)
-            C_FORGET: begin
+            C_FLUSH: begin
                 tag_we    <= 1'b1;
-                tag_at    <= forget_at;
+                tag_at    <= flush_at;
                 tag_new   <= '0;
-                forget_at <= forget_at + SETS'(1);
-                if (forget_at == '1) state <= C_SETTLE;
+                flush_at <= flush_at + SETS'(1);
+                if (flush_at == '1) state <= C_SETTLE;
             end
             C_IDLE: begin
                 if (flush) begin
-                    forget_at <= '0;
+                    flush_at <= '0;
                     fetches   <= '0;
-                    state     <= C_FORGET;
+                    state     <= C_FLUSH;
                 end else if (lk_miss) begin
                     fetching  <= wanted_q;
                     req_valid <= 1'b1;
@@ -238,12 +238,12 @@ module rast_cache #(
             // The last tag is written in this clock. A lookup in it would
             // read the tag as it was, so `busy` lasts one clock more.
             C_SETTLE: state <= C_IDLE;
-            default: state <= C_FORGET;
+            default: state <= C_FLUSH;
         endcase
 
         if (rst) begin
-            state     <= C_FORGET;
-            forget_at <= '0;
+            state     <= C_FLUSH;
+            flush_at <= '0;
             fetches   <= '0;
             fetched   <= 1'b0;
             req_valid <= 1'b0;

@@ -1,11 +1,12 @@
-// A triangle's stepped values from what they are at its three corners: for
-// each value the six words of the rasteriser's list (where it starts, what
-// is added per row, what per pixel; 32 bits each, low half first).
+// Attribute setup, a triangle's interpolants from its vertex attributes: for
+// each attribute the six words of the rasteriser's list (its start value,
+// its gradient per row, its gradient per pixel; 32 bits each, low half
+// first).
 //
-// What comes out is defined by `value_words` in sim/models/raster_model.py,
-// word for word; docs/values-in-fpga.md says why it is these sums. In short,
-// with a, b, c the corners from top to bottom (sixteenths of a pixel), and
-// va, vb, vc a value at them (a whole number of 1/65536):
+// What comes out is defined by `attr_setup_words` in sim/models/raster_model.py,
+// word for word; docs/attribute-setup.md says why it is these sums. In short,
+// with a, b, c the vertices from top to bottom (sixteenths of a pixel), and
+// va, vb, vc an attribute's values at them (a whole number of 1/65536):
 //
 //   across = (vb - va) * (c.y - a.y) - (vc - va) * (b.y - a.y)
 //   down   = (vc - va) * (b.x - a.x) - (vb - va) * (c.x - a.x)
@@ -17,34 +18,35 @@
 //   start     = va + round((across * dx + down * dy) / area)
 //               and half a unit (32768) more for depth and colour
 //
-// across / area is what the value changes by per sixteenth of a pixel to the
-// right, down / area the same downwards. `step` is the whole pixels that the
-// long edge moves per row; dx and dy are the way from corner a to the centre
-// of the first row's first pixel. Each of the three is kept as its low 32
-// bits: a quotient can be far larger, and the drawing counts on the words
-// wrapping around as the PC's did.
+// across / area is what the attribute changes by per sixteenth of a pixel to
+// the right, down / area the same downwards. `step` is the whole pixels that
+// the long edge moves per row; dx and dy are the way from vertex a to the
+// centre of the first row's first pixel. Each of the three is kept as its
+// low 32 bits: a quotient can be far larger, and the drawing counts on the
+// words wrapping around as the PC's did.
 //
-// The values, in the order they are worked out, where the list has them at
-// the corners (top, middle, bottom) and where their six words go:
+// The attributes, in the order they are worked out, where the list has them
+// at the vertices (top, middle, bottom) and where their six words go:
 //
 //   depth    words 19, 20, 21, a whole number each          to 19..24
 //   blue     the low bytes of words 26, 28, 30              to 37..42
 //   green    the low bytes of words 25, 27, 29              to 31..36
 //   red      their high bytes                               to 25..30
-//   S, T     words 43..48 and 49..54: 32 bits a corner,
+//   S, T     words 43..48 and 49..54: 32 bits a vertex,
 //            low half first, with a sign                    to the same places
 //   Q        words 55..60, the same without a sign          to 55..60
 //
-// Colour with `shade`, S and T with `texture`, Q with `persp` too. A value's
-// corner words are all read before its six words are written, and red comes
-// last of the colours, since its words go where the colours were.
+// Colour with `shade`, S and T with `texture`, Q with `persp` too. An
+// attribute's per-vertex words are all read before its six words are
+// written, and red comes last of the colours, since its words go where the
+// colours were.
 //
-// How. One value after another, one thing after another, as in the edges'
-// set-up (rtl/rast/rast_setup.sv), which has run before this and gives the
-// triangle: a multiplier of 50 by 18 bits, a divider of 68 by 32
+// How. One attribute after another, one thing after another, as in edge
+// setup (rtl/rast/rast_edge_setup.sv), which has run before this and gives
+// the triangle: a multiplier of 50 by 18 bits, a divider of 68 by 32
 // (rtl/common/div_serial.sv), one sum.
 //
-//   S_VALUE              where the value's corner words are
+//   S_VALUE              where the attribute's per-vertex words are
 //   S_GET, S_USE         a word from the list, three or six times: va, and
 //                        vb - va and vc - va
 //   S_MUL1..S_KEEP       two products added up; four jobs:
@@ -81,29 +83,29 @@
 //   across, down       below 2**49: two products with a number below 2**16
 //   dx                 at most 65567 either way: the first pixel is on the
 //                      long edge between a and c, or the one beside it
-//   dy                 at most 32776: the first row is the corner's own, or
-//                      row 0 with the corner up to 32768 above it
+//   dy                 at most 32776: the first row is the vertex's own, or
+//                      row 0 with the vertex up to 32768 above it
 //   the start's sum    below 2**49 * (65567 + 32776) + 2**31, about 2**65.6
 //   16 * across        below 2**53
 //
 // (The divider checks in simulation, with every division, that the quotient
 // fits its 68 bits. That holds for any sum that fits the 68 bits here.)
 //
-// About 250 clocks a value, 1,760 for all seven. A word is written in the
+// About 250 clocks an attribute, 1,760 for all seven. A word is written in the
 // clock in which `wr` is high; `done` comes after the last one, never with
 // it. A written word may take two clocks to be in the list: no place is read
 // after it has been written.
-module rast_values (
+module rast_attr_setup (
     input  logic        clk,
     input  logic        rst,       // synchronous, active high
 
-    input  logic        go,        // one clock: work the values out
+    input  logic        go,        // one clock: work the attributes out
 
     // All of these stay as they are from `go` to `done`.
     input  logic        shade,     // the list has colour,
     input  logic        texture,   //   S and T,
     input  logic        persp,     //   and with them Q
-    input  logic [95:0]        corners,    // a.x, a.y, b.x, b.y, c.x, c.y (a.x lowest), in order from the top
+    input  logic [95:0]        verts,      // a.x, a.y, b.x, b.y, c.x, c.y (a.x lowest), in order from the top
     input  logic [31:0]        area,       // the direction's sum without its sign: above 0
     input  logic               left,       // its sign: the long edge is the right one
     input  logic [10:0]        top_row,    // the first row
@@ -133,16 +135,16 @@ module rast_values (
     typedef enum logic [1:0] {J_ACROSS, J_DOWN, J_STEP, J_START} job_t;
 
     state_t      state;
-    value_t      value;    // the one in hand
+    value_t      value;    // the attribute in hand
     job_t        job;      // which two products
-    logic [1:0]  part;     // which of a value's three results: 0 per pixel, 1 per row, 2 the start
-    logic [2:0]  k;        // counts a value's corner words
+    logic [1:0]  part;     // which of an attribute's three results: 0 per pixel, 1 per row, 2 the start
+    logic [2:0]  k;        // counts an attribute's per-vertex words
 
-    // ---- the value in hand: where it is, where it goes ----------------------------------
-    wire wide = value == V_S || value == V_T || value == V_Q;   // 32 bits a corner, in two words
+    // ---- the attribute in hand: where it is, where it goes ------------------------------
+    wire wide = value == V_S || value == V_T || value == V_Q;   // 32 bits a vertex, in two words
     wire byte_each = value == V_B || value == V_G || value == V_R;
 
-    logic [5:0] first;     // the place of its first corner word,
+    logic [5:0] first;     // the place of its first per-vertex word,
     logic [5:0] base;      //   and of its six words
     always_comb unique case (value)
         V_Z:     {first, base} = {6'd19, 6'd19};
@@ -154,7 +156,7 @@ module rast_values (
         default: {first, base} = {6'd55, 6'd55};
     endcase
 
-    // The value after it, if there is one.
+    // The attribute after it, if there is one.
     value_t next;
     logic   last;
     always_comb begin
@@ -171,10 +173,10 @@ module rast_values (
         endcase
     end
 
-    // ---- a corner's number, from one word of the list or two -----------------------------
+    // ---- a per-vertex value, from one word of the list or two ----------------------------
     logic        [15:0] word;      // the word read,
     logic        [15:0] low;       //   and the one before it: a wide number's low half
-    logic signed [32:0] va;        // the value at corner a,
+    logic signed [32:0] va;        // the value at vertex a,
     logic signed [32:0] to_b;      //   and from there to b
     logic signed [32:0] to_c;      //   and to c: each below 2**32 either way
 
@@ -187,20 +189,20 @@ module rast_values (
     wire signed [33:0] from_a = 34'(whole) - 34'(va);   // fits 33 bits: see the top
     /* verilator lint_on UNUSEDSIGNAL */
 
-    // ---- the triangle, as the edges' set-up has it -------------------------------------
-    wire signed [15:0] ax = corners[15:0];
-    wire signed [15:0] ay = corners[31:16];
-    wire signed [15:0] bx = corners[47:32];
-    wire signed [15:0] by = corners[63:48];
-    wire signed [15:0] cx = corners[79:64];
-    wire signed [15:0] cy = corners[95:80];
+    // ---- the triangle, as edge setup has it --------------------------------------------
+    wire signed [15:0] ax = verts[15:0];
+    wire signed [15:0] ay = verts[31:16];
+    wire signed [15:0] bx = verts[47:32];
+    wire signed [15:0] by = verts[63:48];
+    wire signed [15:0] cx = verts[79:64];
+    wire signed [15:0] cy = verts[95:80];
 
     wire signed [17:0] b_right = 18'(bx) - 18'(ax);     // b.x - a.x
     wire signed [17:0] c_right = 18'(cx) - 18'(ax);
     wire signed [17:0] b_down  = 18'(by) - 18'(ay);     // b.y - a.y: not below 0
     wire signed [17:0] c_down  = 18'(cy) - 18'(ay);
 
-    // From corner a to the centre of the first pixel: the long edge's in the
+    // From vertex a to the centre of the first pixel: the long edge's in the
     // top row, or the one before it where the row is walked to the left.
     /* verilator lint_off UNUSEDSIGNAL */
     wire signed [20:0] dx_wide = 21'(signed'({long_x, 4'b1000})) - 21'(ax) - (left ? 21'sd16 : 21'sd0);
@@ -288,7 +290,7 @@ module rast_values (
                 state <= S_VALUE;
             end
 
-            // A value's corner words: three, or six for a wide one.
+            // An attribute's per-vertex words: three, or six for a wide one.
             S_VALUE: begin
                 rd_at <= first;
                 k     <= 3'd0;

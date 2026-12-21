@@ -1,52 +1,52 @@
-// A triangle's list from three kept corners: what the rasteriser's parameter
-// list has for a triangle whose stepped values are sent as they are at the
-// corners (rtl/rast/rast_regs.sv, mode bits 11 and 12), made of three
-// corners that are in the memory of corners.
+// Primitive assembly, a triangle's list from three vertices of the vertex
+// buffer: what the rasteriser's parameter list has for a triangle whose
+// attributes are sent as they are at the vertices (rtl/rast/rast_regs.sv,
+// mode bits 11 and 12), made of three vertices that are in the vertex buffer.
 //
-// What comes out is defined by `gather` in sim/models/raster_model.py, word
-// for word; docs/corners-kept.md says what it is for. A kept corner is 16
-// words in the memory, of which these are in use:
+// What comes out is defined by `assemble` in sim/models/raster_model.py, word
+// for word; docs/vertex-buffer.md says what it is for. A vertex is 16 words
+// in the vertex buffer, of which these are in use:
 //
 //   0, 1     x and y, sixteenths of a pixel, signed
 //   2        depth
 //   3, 4     red and green; blue
 //   5..8     u and v in texels, 32 bits each, low half first, signed, 16.16
-//   9, 10    w, how near: 32 bits, not signed
+//   9, 10    1/w: 32 bits, not signed
 //
 // and the list's places are:
 //
-//   0..5     x and y of the top corner, the middle one, the bottom one
+//   0..5     x and y of the top vertex, the middle one, the bottom one
 //   19..21   their depths
 //   25..30   with shading: their two colour words
 //   43..48   with texture: u at the three, two words each (in perspective: S)
 //   49..54   v the same (in perspective: T)
 //   55..60   in perspective: Q the same
-//   61       with texture and MIP levels: the level's base, `level`
+//   61       with texture and mip levels: the LOD base, `lod_base`
 //
 // The steps:
 //
-//   S_KEYS     x and y of the three corners, in the order their numbers came
+//   S_KEYS     x and y of the three vertices, in index order
 //   S_COMPARE  top to bottom by y, then left to right by x: each pair
 //   S_ORDER    compared (two at the same place stay in the order they came
 //              in); who is first, second, third; and whether that order
-//              turns the triangle over (`swapped`: an odd number of pairs
-//              changed places)
-//   S_COPY     for the top corner, the middle one, the bottom one: its words
+//              reverses the triangle's winding (`swapped`: an odd number of
+//              pairs changed places)
+//   S_COPY     for the top vertex, the middle one, the bottom one: its words
 //              0 to 8 that the mode has, each to its place in the list.
 //              Without texture, or in perspective, not words 5 to 8.
 //   in perspective only:
-//   S_W        w of the three
+//   S_W        1/w of the three
 //   S_SCALE    all three moved left a bit at a time, as long as none has
 //              bit 30 or 31 set (30 times at most): they are Q now. The
-//              nearest corner's Q is then between 2**30 and 2**31 wherever
-//              the triangle is, and what is stepped across it keeps its
-//              bits (it is what a floating point number does with its
+//              nearest vertex's Q is then between 2**30 and 2**31 wherever
+//              the triangle is, and what is interpolated across it keeps
+//              its bits (it is what a floating point number does with its
 //              exponent, once for the three)
 //   S_Q        Q's six words
-//   S_UV       for each corner, u and then v: its two words, times the
-//              corner's Q, and bits 59 to 28 of the product plus 2**27 are
+//   S_UV       for each vertex, u and then v: its two words, times the
+//              vertex's Q, and bits 59 to 28 of the product plus 2**27 are
 //              S (or T): u * Q / 2**28 rounded to the nearest, halves up
-//   S_LEVEL    the level's word
+//   S_LOD    the LOD base
 //   S_END      `done`
 //
 // The product is 32 bits (signed) by 32 (not signed), in four multiplier
@@ -60,28 +60,29 @@
 //   sum        |         |          |           |          | sum |          |
 //   the list   |         |          |           |          |     | <- low   | <- high
 //
-// A word read from the memory is there in the clock after its address, and
-// a word for the list is written in the clock in which `wr` is high. `done`
-// comes after the last one, never with it. 23 clocks with depth only, 6
-// more with colours, 13 more with u and v; in perspective 46 more than that
-// and one for each bit that w is moved: 118 at most.
+// A word read from the vertex buffer (`memory` above) is there in the clock
+// after its address, and a word for the list is written in the clock in
+// which `wr` is high. `done` comes after the last one, never with it. 23
+// clocks with depth only, 6 more with colours, 13 more with u and v; in
+// perspective 46 more than that and one for each bit that 1/w is moved: 118
+// at most.
 //
-// `numbers`, the mode's four bits and `level` are held from `go` to `done`.
-module rast_gather #(
-    parameter int unsigned NW = 8          // a kept corner's number has this many bits
+// `indices`, the mode's four bits and `lod_base` are held from `go` to `done`.
+module rast_prim_assembly #(
+    parameter int unsigned IW = 8          // an index has this many bits
 ) (
     input  logic            clk,
     input  logic            rst,           // synchronous, active high
 
-    input  logic            go,            // one clock: make the list of these three corners
-    input  logic [3*NW-1:0] numbers,       // their numbers, the first that came lowest
+    input  logic            go,            // one clock: make the list of these three vertices
+    input  logic [3*IW-1:0] indices,       // their indices, the first that came lowest
     input  logic            shade,
     input  logic            texture,
     input  logic            persp,
     input  logic            mip,
-    input  logic [15:0]     level,         // the level's base, for place 61
+    input  logic [15:0]     lod_base,      // the LOD base, for place 61
 
-    output logic [NW+3:0]   rd_at,         // the memory of corners: a corner's number, and the word within it
+    output logic [IW+3:0]   rd_at,         // the vertex buffer: a vertex's index, and the word within it
     input  logic [15:0]     rd_data,       // that word, a clock later
 
     output logic            wr,            // a word for the list
@@ -89,34 +90,34 @@ module rast_gather #(
     output logic [15:0]     wr_data,
     output logic            done,          // one clock
     output logic            swapped        // with `done`, and until the next `go`: the three from top
-                                           //   to bottom go round the other way than as they came
+                                           //   to bottom have the other winding than in index order
 );
     localparam logic [5:0] P_Z = 6'd19, P_RGB = 6'd25, P_U = 6'd43, P_V = 6'd49, P_Q = 6'd55, P_LOD = 6'd61;
-    localparam logic [3:0] K_Z = 4'd2, K_B = 4'd4, K_U = 4'd5, K_V = 4'd7, K_LAST = 4'd8, K_W = 4'd9;
+    localparam logic [3:0] V_Z = 4'd2, V_B = 4'd4, V_U = 4'd5, V_V = 4'd7, V_LAST = 4'd8, V_W = 4'd9;
 
     typedef enum logic [3:0] {
-        S_IDLE, S_KEYS, S_COMPARE, S_ORDER, S_COPY, S_W, S_SCALE, S_Q, S_UV, S_LEVEL, S_END
+        S_IDLE, S_KEYS, S_COMPARE, S_ORDER, S_COPY, S_W, S_SCALE, S_Q, S_UV, S_LOD, S_END
     } state_t;
 
     state_t     state;
-    logic [1:0] k;        // which corner: in S_KEYS as they came, afterwards from the top
-    logic [3:0] t;        // the step within a state; in S_COPY the word of the corner
+    logic [1:0] k;        // which vertex: in S_KEYS as they came, afterwards from the top
+    logic [3:0] t;        // the step within a state; in S_COPY the word of the vertex
     logic       second;   // S_UV: v, after u
-    logic [4:0] n;        // S_SCALE: how many bits w has been moved
+    logic [4:0] n;        // S_SCALE: how many bits 1/w has been moved
 
-    // A corner's place in the order: y above x, both with their sign bit
+    // A vertex's place in the order: y above x, both with their sign bit
     // turned over, so that comparing them as numbers without a sign gives
     // the order of the signed ones.
     logic [2:0][31:0] key;
     logic             lt10, lt20, lt21;     // the second is before the first, the third before the first, ...
     logic [2:0][1:0]  order;                // which of the three, as they came, is top, middle, bottom
 
-    logic [2:0][31:0]   q;                  // w, then Q, top to bottom
-    logic signed [31:0] mu;                 // u or v of the corner at hand
+    logic [2:0][31:0]   q;                  // 1/w, then Q, top to bottom
+    logic signed [31:0] mu;                 // u or v of the vertex at hand
 
     // A word for the list is made ready in registers a clock before it is
-    // written: its place, and either the word or "it is what the memory
-    // gives then".
+    // written: its place, and either the word or "it is what the vertex
+    // buffer gives then".
     logic        put;
     logic        from_memory;
     logic [5:0]  put_at;
@@ -126,7 +127,7 @@ module rast_gather #(
     assign wr_at   = put_at;
     assign wr_data = from_memory ? rd_data : put_word;
 
-    // The memory's address: the corner at hand, and its word.
+    // The vertex buffer's address: the vertex at hand, and its word.
     wire [1:0] which = (state == S_KEYS) ? k : order[k];
     logic [3:0] word;
 
@@ -134,14 +135,14 @@ module rast_gather #(
         unique case (state)
             S_KEYS:  word = {3'd0, t[0]};
             S_COPY:  word = t;
-            S_W:     word = K_W + {3'd0, t[0]};
-            default: word = (second ? K_V : K_U) + {3'd0, t[0]};
+            S_W:     word = V_W + {3'd0, t[0]};
+            default: word = (second ? V_V : V_U) + {3'd0, t[0]};
         endcase
     end
 
-    assign rd_at = {numbers[NW*which +: NW], word};
+    assign rd_at = {indices[IW*which +: IW], word};
 
-    // The product: mu (signed) times the corner's Q (not signed), and the
+    // The product: mu (signed) times the vertex's Q (not signed), and the
     // half for rounding.
     wire [31:0] mq = q[k];
     logic signed [35:0] p_ll, p_lh, p_hl, p_hh;   // mu's low or high half times Q's low or high half
@@ -157,7 +158,7 @@ module rast_gather #(
         sum  <= 64'(p_ll) + (64'(p_lh) <<< 16) + (64'(p_hl) <<< 16) + (64'(p_hh) <<< 32) + (64'sd1 <<< 27);
     end
 
-    // Which word of a corner S_COPY takes after word `t`, or that there is
+    // Which word of a vertex S_COPY takes after word `t`, or that there is
     // none: 0, 1, 2; with shading 3, 4; with texture and no perspective 5
     // to 8.
     wire copy_uv = texture && !persp;
@@ -167,17 +168,17 @@ module rast_gather #(
     always_comb begin
         last_word = 1'b0;
         next_word = t + 4'd1;
-        if (t == K_Z && !shade) begin
-            next_word = K_U;
+        if (t == V_Z && !shade) begin
+            next_word = V_U;
             last_word = !copy_uv;
         end
-        if (t == K_B && !copy_uv) last_word = 1'b1;
-        if (t == K_LAST)          last_word = 1'b1;
+        if (t == V_B && !copy_uv) last_word = 1'b1;
+        if (t == V_LAST)          last_word = 1'b1;
     end
 
-    // The place in the list of the corner's word `t`.
+    // The place in the list of the vertex's word `t`.
     logic [5:0] place;
-    wire  [5:0] k2 = {3'd0, k, 1'b0};   // two words a corner
+    wire  [5:0] k2 = {3'd0, k, 1'b0};   // two words a vertex
 
     always_comb begin
         unique case (t)
@@ -208,7 +209,7 @@ module rast_gather #(
                 end
             end
 
-            // x's address, y's address and x, y; the next corner.
+            // x's address, y's address and x, y; the next vertex.
             S_KEYS: begin
                 t <= t + 4'd1;
                 if (t == 4'd1) key[k][15:0]  <= {!rd_data[15], rd_data[14:0]};
@@ -248,13 +249,13 @@ module rast_gather #(
                     k <= k + 2'd1;
                     if (k == 2'd2) begin
                         k     <= 2'd0;
-                        state <= !texture ? S_END : persp ? S_W : S_LEVEL;
+                        state <= !texture ? S_END : persp ? S_W : S_LOD;
                     end
                 end
             end
 
             // The low half's address, the high half's and the low half, the
-            // high half; the next corner.
+            // high half; the next vertex.
             S_W: begin
                 t <= t + 4'd1;
                 if (t == 4'd1) q[k][15:0] <= rd_data;
@@ -311,17 +312,17 @@ module rast_gather #(
                     second <= !second;
                     if (second) begin
                         k <= k + 2'd1;
-                        if (k == 2'd2) state <= S_LEVEL;
+                        if (k == 2'd2) state <= S_LOD;
                     end
                 end
             end
 
-            S_LEVEL: begin
+            S_LOD: begin
                 if (mip) begin
                     put         <= 1'b1;
                     from_memory <= 1'b0;
                     put_at      <= P_LOD;
-                    put_word    <= level;
+                    put_word    <= lod_base;
                 end
                 state <= S_END;
             end

@@ -4,7 +4,7 @@ The module is a pipeline: three numbers in, three out 20 clocks later, a new
 set in every clock. The test feeds it a new set every clock and compares what
 comes out with `perspective`, `mip_level` and `mip_levels` in the reference model
 (sim/models/raster_model.py), which sim/cocotb/test_raster_model.py in turn
-compares with exact fractions. The triangle's two numbers for the MIP level
+compares with exact fractions. The triangle's LOD base and last mip level
 (`base` and `last`) change with every set here, which they never do in the
 rasteriser: each pixel must come out with those it went in with.
 
@@ -32,7 +32,7 @@ M32 = 0xFFFFFFFF
 
 
 def expected(s, t, q, base, last, up=0):
-    """u, v, the level and how far it is to the next, as the model has
+    """u, v, the mip level and how far it is to the next, as the model has
     them; with `up`, for the level after the pixel's own."""
     own, after, frac = rm.mip_levels(q, base, last)
     assert own == rm.mip_level(q, base, last)
@@ -42,8 +42,8 @@ def expected(s, t, q, base, last, up=0):
 
 async def run(dut, inputs, levels=None):
     """Give the module one (s, t, q) per clock and check every result.
-    `levels` gives (base, last, up) for a q; without it there are no smaller
-    copies. Returns the number of results checked, and the levels seen.
+    `levels` gives (base, last, up) for a q; without it there are no mip
+    levels. Returns the number of results checked, and the levels seen.
     run.fractions and run.raised are the fractions seen and the number of
     results where `up` made the level another."""
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
@@ -116,7 +116,7 @@ async def any_numbers(dut):
 
 @cocotb.test()
 async def levels(dut):
-    """The MIP level: any Q with any number for the triangle, and numbers
+    """The mip level: any Q with any LOD base for the triangle, and LOD bases
     that put the pixel just at the border between two levels, where one
     sixteenth more or less decides; levels below 0 and above the last.
     Half the pixels ask for the level after their own: that is one more,
@@ -129,7 +129,7 @@ async def levels(dut):
         up = rng.getrandbits(1)
         if rng.random() < 0.1:
             return rng.getrandbits(16), last, up
-        # A base that brings this q to a whole level, or just beside it.
+        # An LOD base that brings this q to a whole level, or just beside it.
         level = rng.randint(-2, 10)
         return (16 * level - rm.mip_lod(q, 0) + rng.choice([-1, 0, 0, 1, rng.randint(-20, 20)])) & 0xFFFF, last, up
 
@@ -143,7 +143,7 @@ async def levels(dut):
     checked, seen = await run(dut, inputs(), near_a_border)
     assert checked > 30000 and seen >= set(range(11)) | {15}
     assert run.fractions == set(range(16)) and run.raised > 3000
-    # The model's own corners: nothing to mix below level 0 and from the last level on.
+    # The model's own corners: no trilinear filtering below level 0 and from the last level on.
     assert rm.mip_levels(rm.Q_ONE, (-96 - 1) & 0xFFFF, 8) == (0, 0, 0)
     assert rm.mip_levels(rm.Q_ONE, (-96 + 16 * 3 + 5) & 0xFFFF, 8) == (3, 4, 5)
     assert rm.mip_levels(rm.Q_ONE, (-96 + 16 * 7 + 15) & 0xFFFF, 8) == (7, 8, 15)

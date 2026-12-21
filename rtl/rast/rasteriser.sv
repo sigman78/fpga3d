@@ -1,8 +1,8 @@
 // The rasteriser: draws triangles with a depth buffer, on parameters written
 // to its registers: in one colour or with the colour changing evenly from
-// corner to corner, and with a texture if wanted, which can be drawn in
-// perspective, and from smaller copies of itself where it is small on the
-// screen. The PC works the parameters out (sw/host/raster.py).
+// vertex to vertex, and with a texture if wanted, which can be drawn in
+// perspective, and from its mip levels where it is small on the screen. The
+// PC works the parameters out (sw/host/raster.py).
 //
 //   register bus --> rast_regs --> rast_engine --> pipe_reg --> memory
 //                                    |  ^   | ^       ^           |
@@ -15,9 +15,9 @@
 // asks rast_cache for the words it needs: that keeps 2**CACHE_SETS blocks
 // of 64 words in block RAM and reads a block from the memory when a pixel
 // needs one that it does not have. Inside the engine, rast_edge follows a
-// triangle's edges, a rast_attr steps each value that changes across it,
-// rast_persp (with rast_recip) divides for the place in the texture and
-// chooses among the copies, and rast_queue is where pixels wait when the
+// triangle's edges, a rast_attr interpolates each attribute across it,
+// rast_persp (with rast_recip) divides for the texture coordinates and
+// chooses among the mip levels, and rast_queue is where pixels wait when the
 // cache has to fetch.
 //
 // The registers and the parameter list are in rtl/rast/rast_regs.sv, how a
@@ -103,8 +103,8 @@ module rasteriser #(
 
     // The engine gets the mode's bit for perspective a clock late, from a
     // flip-flop of its own. The bit has users at both ends of the
-    // rasteriser (the register block's set-ups and its kept corners; the
-    // engine's division, which has ten levels of logic after it), and one
+    // rasteriser (the register block's triangle setup and its vertex buffer;
+    // the engine's division, which has ten levels of logic after it), and one
     // flip-flop cannot be near both. A clock late is safe: the mode is
     // written while nothing is drawn, and the engine starts two clocks
     // after the write that starts it, at the earliest.
