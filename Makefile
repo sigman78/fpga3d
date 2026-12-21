@@ -169,11 +169,14 @@ $(BUILD)/$(TOP).json: $(BOARD_RTL) $(RTL)
 # all the seeds (scripts/seed_table.py): how much of the timing is the design
 # and how much the luck of one placement.
 #   make seeds            make seeds SEEDS="1 2 3"
-# A placement takes 6 to 25 minutes. Now and then one's routing does not come
-# to an end: it is stopped after SEED_MINUTES and counted as not meeting the
-# clock. Each takes about 1 GB of memory, and they run side by side.
+# Most placements take 4 to 10 minutes, a few 15 to 25, and now and then
+# one's routing does not come to an end. A placement is stopped after
+# SEED_MINUTES and counted as not meeting the clock, so that a round of work
+# does not wait for the slowest; for a verdict that counts, give them longer:
+#   make seeds SEEDS="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16" SEED_MINUTES=40
+# Each takes about 1 GB of memory, and they run side by side.
 SEEDS ?= 1 2 3 4 5 6 7 8
-SEED_MINUTES ?= 40
+SEED_MINUTES ?= 15
 
 seeds: $(BUILD)/$(TOP).json $(LPF)
 	@mkdir -p $(BUILD)/seeds
