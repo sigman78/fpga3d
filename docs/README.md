@@ -13,6 +13,7 @@
 | `attribute-reciprocal.md` | Design, built and on the board (branch `attr-recip`): attribute setup with one reciprocal of the area a triangle in place of 21 divisions, as a pipeline of four multipliers; 64 clocks for seven attributes where there were 1,048; the arithmetic, the rule of precision as it is now, what was measured |
 | `vertex-buffer.md` | Design, built and on the board: the FPGA has a vertex buffer, and indexed triangles are sent as lists, strips and fans of indices; last of the four steps |
 | `alpha.md` | Reference, built and on the board: a pixel's alpha, the texel formats (RGB565, ARGB1555, ARGB4444), the alpha test and alpha blending; registers, arithmetic, how to use them from the library, how they are built, what they cost |
+| `timing-notes.md` | Reference, all measured: how to find the path to fix, which RTL changes raised the clock, memories of many block RAMs and the placement hook for them, running place and route, measuring congestion, and what was tried and did not work |
 | `speedup-loop.md` | Where the time of a change-check-place round goes, and the plan to shorten it |
 | `worklog.md` | Append-only log, one line per completed step |
 | `hist/` | One longer entry per change or decision: what was built, what was found on the way, and why it went the way it did. Raw material for write-ups. Named `YYYY-MM-DD-topic.md` |
