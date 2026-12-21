@@ -635,6 +635,8 @@ module rast_engine #(
     logic           merged;            //   kept while that pixel is dropped
     logic [7:0]     tex_33 [4];        // the texture's colour and alpha
     logic [23:0]       c_34, c_35;     // the pixel's colour, lit
+    logic [7:0]        alpha_34;       // the constant alpha and the mode's `texture`, as they were a clock ago
+    logic              texture_34;
     logic [7:0]        a_34;           // the pixel's alpha,
     logic [7:0]        al [35:CMP];    //   on its way to the FIFO,
     logic              ak [35:CMP];    //   and whether it passed the alpha test
@@ -896,10 +898,17 @@ module rast_engine #(
         end
         merged <= sv[MIX] && sh[MIX] && !rst;
 
-        // 34
-        c_34 <= texture ? {lit(tex_33[2], sc[TEX][23:16]), lit(tex_33[1], sc[TEX][15:8]), lit(tex_33[0], sc[TEX][7:0])}
-                        : sc[TEX];
-        a_34 <= lit(alpha, texture ? tex_33[3] : 8'hFF);
+        // 34. The constant alpha and "there is a texture" come from the
+        // register block, which is not near: copies of them are taken here
+        // in every clock (neither changes while a pixel is on its way), and
+        // the texture's alpha is chosen after the product, not before it
+        // (a part times 255 is the part). With `texture` chosen before the
+        // product, this was the design's slowest path.
+        alpha_34   <= alpha;
+        texture_34 <= texture;
+        c_34 <= texture_34 ? {lit(tex_33[2], sc[TEX][23:16]), lit(tex_33[1], sc[TEX][15:8]), lit(tex_33[0], sc[TEX][7:0])}
+                           : sc[TEX];
+        a_34 <= texture_34 ? lit(alpha_34, tex_33[3]) : alpha_34;
 
         // 35 .. 38: the alpha test's result and the alpha, alongside.
         al[35] <= a_34;

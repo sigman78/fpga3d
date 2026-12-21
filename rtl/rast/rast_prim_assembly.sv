@@ -143,8 +143,15 @@ module rast_prim_assembly #(
     assign rd_at = {indices[IW*which +: IW], word};
 
     // The product: mu (signed) times the vertex's Q (not signed), and the
-    // half for rounding.
-    wire [31:0] mq = q[k];
+    // half for rounding. The vertex's Q waits in a register of its own, so
+    // that the multiplier blocks take both numbers straight from registers:
+    // picked out of the three by `k` on its way in, it was the slowest path
+    // of the design in one placement of eight. It is there from the clock
+    // after `k` is: three clocks before the products are taken (the table at
+    // the top), and Q does not change in S_UV.
+    logic [31:0] mq;
+
+    always_ff @(posedge clk) mq <= q[k];
     logic signed [35:0] p_ll, p_lh, p_hl, p_hh;   // mu's low or high half times Q's low or high half
     /* verilator lint_off UNUSEDSIGNAL */
     logic signed [63:0] sum;                      // (of which bits 59 to 28 are the result)
