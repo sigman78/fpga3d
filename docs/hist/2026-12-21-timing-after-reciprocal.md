@@ -101,7 +101,7 @@ late), not around it. Not done.
 `rd_at` is a register now too, so the RAM has one on either side and neither way to it
 passes through logic. A word is in `rd_q` three clocks after it is asked for. The first key
 is asked for in the clock of `go`, so the keys take no longer; copying waits one clock more
-before the end, and so does 1/w: 24 clocks with depth only (was 23), 97 with everything
+before the end, and so does 1/w: 24 clocks with depth only (was 23), 96 with everything
 (103 before the day's work), 111 at most.
 
 Seeds, sixteen: every placement that finished meets the clock, 84.65 to 90.54 MHz, middle
