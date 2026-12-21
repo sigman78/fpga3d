@@ -58,9 +58,23 @@ module fb_fetch #(
     // arbiter's choice among all users of the memory starts from here, so it
     // should not start behind a comparison. (In simulation the two are
     // compared in every clock: below.)
-    assign buf_we    = busy && rsp_valid;
+    //
+    // An answer waits one clock in flip-flops here before it is used. Whose
+    // answer it is the arbiter says late in the clock (it looks that up),
+    // and the arbiter is not near: with the line buffer's write and this
+    // unit's counters behind it, that was the design's slowest path. A line
+    // is ready one clock later for it, of the thousands there are.
+    logic        answer;
+    logic [15:0] answer_data;
+
+    always_ff @(posedge clk) begin
+        answer      <= rsp_valid && !rst;
+        answer_data <= rsp_rdata;
+    end
+
+    assign buf_we    = busy && answer;
     assign buf_addr  = {half, column};
-    assign buf_data  = rsp_rdata;
+    assign buf_data  = answer_data;
 
     always_ff @(posedge clk) begin
         if (rst) begin
