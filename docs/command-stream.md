@@ -160,7 +160,7 @@ What follows from that:
 - **Reads queue behind writes.** A read of a counter or of the busy bit is answered at once by
   the register, but the bridge only gets to it after every write before it. Status read that way
   is the status after the queue has drained, never during.
-- **The buffer is counted in the wrong unit.** 4,096 bytes of bridge commands are 54 triangles
+- **The buffer is counted in the wrong unit.** 4,096 bytes of bridge commands are 56 triangles
   in the `vertices` format with everything on, or about 240 as strips.
 - **What is good about it and must survive:** order. A state change applies to exactly the
   triangles sent after it, a texture upload is finished before the triangle that samples it, a
