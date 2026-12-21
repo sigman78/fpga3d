@@ -189,13 +189,18 @@ equations in exact arithmetic for every pixel, and draw sheets of triangles in w
 the surface must be written exactly once (`sim/cocotb/test_raster_model.py`).
 
 **How precise.** One rule for whatever makes a triangle's parameter words (the Python library,
-the C++ player, later the FPGA): the edge parameters are exact, always; the words of an
-interpolated attribute (depth, colour, texture) are within 1 in the last bit of their 16.16 form of
-the exact ones; for a triangle thinner than a pixel nothing is promised about the interpolated
-attributes. Such a triangle's gradients are a difference divided by next to nothing, it has a few
+the C++ player, the FPGA): the edge parameters are exact, always; each of the three quotients
+by the triangle's area that the words of an interpolated attribute (depth, colour, texture) are
+made of is within 1 in the last bit of its 16.16 form of the exact quotient; for a triangle
+thinner than a pixel nothing is promised about the interpolated attributes. (Until 2026-12-21
+the rule was "the words within 1 of the exact ones". The start word and the gradient per pixel
+still are. The gradient per row is a quotient plus the long edge's whole step times the gradient
+per pixel, so it is as far off as those two make it: `attribute-reciprocal.md`.) Such a triangle's gradients are a difference divided by next to nothing, it has a few
 pixels or none, and a gradient is applied over part of a pixel only. "Exact" is the same arithmetic
 in whole numbers of any size (`sim/models/setup_study.py`); the library works in 64-bit floating
-point and a test holds it to the rule (today it gives the exact words in every case tried). This is
+point and a test holds it to the rule (today it gives the exact words in every case tried); the
+FPGA divides by multiplying with a 34-bit reciprocal of the area, and a quotient of its is the
+exact one or the whole number next to it towards 0. This is
 the split that graphics hardware in general makes: which pixels is laid down to the last bit, the
 values in them to a tolerance.
 

@@ -16,9 +16,12 @@ see `command-stream.md`), what does it take to draw 10,000 triangles a frame?
 | The same at 30 frames a second | 278 clocks a triangle |
 | A triangle at 320x240 with an overdraw of 3 | about 23 pixels over about 6 rows |
 
-*(Since this was written: the bounded division of 2026-12-21, `attribute-setup.md`, took
-attribute setup from 1,762 clocks to 1,048 and setup of such a triangle from about 2,000 to
-about 1,300. The figures below are as they were on 2026-12-20; the conclusion does not change.)*
+*(Since this was written, both on 2026-12-21: the bounded division, `attribute-setup.md`, took
+attribute setup from 1,762 clocks to 1,048; then the reciprocal and the pipeline of
+`attribute-reciprocal.md` took it to 64, and setup of such a triangle from about 2,000 to about
+320. That is the first of this proposal's front-end steps, done for attribute setup alone:
+primitive assembly (about 100 clocks) and edge setup (about 150) are now the larger part, and
+nothing overlaps yet. The figures below are as they were on 2026-12-20.)*
 
 Today a triangle with every attribute on costs about 2,000 clocks of setup alone (primitive
 assembly 25 to 120, edge setup about 150, attribute setup 1,760), and setup does not overlap

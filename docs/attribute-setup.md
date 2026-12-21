@@ -370,5 +370,8 @@ strips are 15 % faster. `hist/2026-12-21-bounded-division.md` has the numbers.
 - The whole check, the eight seeds, the board's check in the four formats, and triangles a
   second before and after.
 
-*What comes after this: `attribute-reciprocal.md`, a design (not built) that takes the
-divisions out of attribute setup altogether.*
+*What came after this, the same day: `attribute-reciprocal.md`, which takes the divisions out
+of attribute setup altogether: one reciprocal of the area a triangle, and the attributes
+through a pipeline of multipliers, 64 clocks for all seven. The module described above is no
+longer in the design, and neither is the bounded division: `div_serial` keeps its short start,
+with no user. The list, its places and the order of the attributes are as described here.*

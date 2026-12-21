@@ -1,9 +1,14 @@
 # Attribute setup with a reciprocal: design
 
 *2026-12-21. A design, written before any model or hardware ("go with the reciprocal, write the
-design first"). Nothing in it is built. The clock counts and sizes are estimates; the
-arithmetic's numbers are measured (`sim/models/recip_study.py`, way `design`). Three things in
-it are the user's to decide; they are at the end, each with a recommendation.*
+design first"). Three things in it were the user's to decide; each had a recommendation, and
+the user took all three the same day ("agreed on all of that, lets do it on a branch").*
+
+*Built the same day, on branch `attr-recip`: the model, the two modules, their wiring into the
+rasteriser, and on the board. What was measured, and where the build differs from the text, is
+in "As built" at the end; the clock counts and sizes in the text itself are the design's
+estimates, left as they were written. The arithmetic's numbers were measured before the design
+was written (`sim/models/recip_study.py`, way `design`).*
 
 ## Why
 
@@ -163,7 +168,9 @@ grown out of it.
 
 Each step is committed and measured before the next.
 
-## For the user to decide
+## Decided
+
+(User, 2026-12-21: all three as recommended.)
 
 1. **The pipeline or the one multiplier.** Recommended: the pipeline. It is the larger piece
    of work (four multipliers, a module written anew) and gives about 70 clocks; the other
@@ -173,3 +180,80 @@ Each step is committed and measured before the next.
    than a pixel". Measured: holds for 1.2 million values.
 3. **The divider's short start.** Recommended: keep it in `div_serial`. It is proved and
    costs nothing where it is not used; taking it out again is more change than leaving it.
+
+## As built *(2026-12-21, branch `attr-recip`)*
+
+**What there is.** `rtl/rast/rast_attr_recip.sv`, the reciprocal; `rtl/rast/rast_attr_setup.sv`,
+written anew as the pipeline (its header has the clock of every register); one more output of
+`rast_edge_setup`, `area_known`; `attr_reciprocal`, `attr_quotient` and `attr_setup_words` in
+the model. The module that divided is gone.
+
+**Clocks, measured in simulation:** 28 from `go` to `done` with depth only and 6 for each
+attribute more, 64 with all seven, for every triangle (the design: about 30 and 70; before:
+148 and 1,048). The reciprocal is ready 38 to 69 clocks after `area_known`, which is at least
+100 clocks before attribute setup is started, so no triangle waits for it. Setup of an indexed
+triangle with everything on is now about 320 clocks (primitive assembly 103, edge setup 149,
+attribute setup 64), where it was about 1,300 this morning and 2,014 yesterday.
+
+**Where the build differs from the text above:**
+
+- The reciprocal takes 38 to 69 clocks, not "66": 1 to 32 for moving the area, 36 for the
+  division.
+- Multiplier 4 has no registers for its two numbers: "per pixel" goes from its own register
+  into the multiplier, which is what puts the step's product beside the second quotient in the
+  right clock.
+- The value at the top vertex waits for its quotient in a small memory (8 by 32 bits), with
+  the half unit of depth and colour already in it.
+- Multiplier 2 is 68 by 17 bits, and the sum of its two products keeps bits 33 to 96 of the
+  102: a result is 33 bits from bit 64 - n on, so the rest is never looked at.
+- If the reciprocal is not ready at `go`, the pipeline waits for it. This cannot happen with
+  edge setup as it is; the test bench makes it happen, and it is there for the day edge setup
+  is faster.
+
+**The rule, as it came out.** A quotient is the exact one, rounded to the nearest, or the
+whole number next to that towards 0: never further, never away from 0, for every quotient
+below 2**32 either way (the reciprocal is too small by less than one part in 2**33). That is
+the wording agreed, with the direction added. In `design.md` and in the library's text.
+
+**Size:** 32 multiplier blocks in the design (were 24), 14,579 flip-flops (892 more), 21,226
+LUTs (124 more). The estimate was 11 blocks in place of 3 and 700 to 1,200 flip-flops more.
+
+**Checks:**
+
+| | |
+| --- | --- |
+| The model's arithmetic | 41,589 values: every quotient below 2**32 is the exact one or the next towards 0 (1,050 of them the latter); the words are those of the arithmetic measured in the study |
+| The reciprocal alone, in simulation | 3,102 areas, every power of two and its neighbours among them; a reset at every clock |
+| The pipeline, in simulation | the model's words for 20,000 triangles (8,683 drawn with 32,669 values, 1,341 of them outside 32 bits; 11,317 rejected: no word written); 847 with the reciprocal made late on purpose; one triangle started in the clock the one before is done; a reset at every clock of three kinds of triangle |
+| The divider's proof at 34 by 32 bits | passes (13 tasks in all) |
+| The whole check | 278 tests in the four formats, the video simulation, 15 proof files: pass |
+| On the board | the check against the model in the four formats, 20 rounds each: all ok |
+
+**Timing: 6 of 8 seeds meet 83.33 MHz** (81.36 to 88.26, middle 84.77, mean 84.51), where the
+build before had 7 of 8 (79.67 to 87.34, middle 85.28, mean 84.80). The project's rule is 7 of
+8, and this build does not keep it. The two seeds that fail do so in paths that were the
+design's slowest before and are not in attribute setup: primitive assembly's multiplier (seed
+1, which failed before too) and the pixel engine's alpha product, reached from the mode
+register's `texture` bit (seed 2). Attribute setup's own slowest path, the list's word into
+its register, allows 90.6 MHz in the worst placement. The bitstream on the board is seed 7:
+85.08 MHz. Not chased in this step: the two paths want a register each, and primitive
+assembly is to be reworked next anyway.
+
+**On the board,** the grid of small triangles, before (the bounded division, this morning)
+and after:
+
+| Everything on | Triangles a second | FPGA busy |
+| --- | --- | --- |
+| As vertices | 3,858, as before | 6 % to 2 % |
+| Indexed list | 13,205 to 13,207 | 22 % to 7 % |
+| Indexed strips | 16,623 to 17,202 | 28 % to 9 % |
+
+| Shading only | Triangles a second | FPGA busy |
+| --- | --- | --- |
+| Indexed list | 23,590 to 23,584 | 24 % to 9 % |
+| Indexed strips | 32,144 to 34,623 | 33 % to 13 % |
+
+Every row is now held back by the serial line, the strips too (17 bytes a triangle at
+300,000 bytes a second is 17,750 triangles). The FPGA's busy time for an indexed triangle
+with everything on, pixels included, is about 440 clocks, where it was about 1,390 this
+morning and 2,100 yesterday. The demo: 2.80 ms busy a frame, where it was 3.47 and 3.96.

@@ -10,7 +10,7 @@
 | `diagrams/` | Mermaid sources of those diagrams and their rendered SVG (`make diagrams`) |
 | `edge-setup.md` | Design, built and on the board: edge setup in the FPGA, which works a triangle's edge parameters out from its vertex positions; second of four steps towards sending triangles as vertices |
 | `attribute-setup.md` | Design, built and on the board: attribute setup in the FPGA, which works the gradients of depth, colour and texture coordinates out from their per-vertex values; third of the four steps |
-| `attribute-reciprocal.md` | Design, not built, three decisions open: attribute setup with one reciprocal of the area a triangle in place of 21 divisions, as a pipeline of multipliers; about 70 clocks for seven attributes where there are 1,048; the arithmetic measured against today's words |
+| `attribute-reciprocal.md` | Design, built and on the board (branch `attr-recip`): attribute setup with one reciprocal of the area a triangle in place of 21 divisions, as a pipeline of four multipliers; 64 clocks for seven attributes where there were 1,048; the arithmetic, the rule of precision as it is now, what was measured |
 | `vertex-buffer.md` | Design, built and on the board: the FPGA has a vertex buffer, and indexed triangles are sent as lists, strips and fans of indices; last of the four steps |
 | `alpha.md` | Reference, built and on the board: a pixel's alpha, the texel formats (RGB565, ARGB1555, ARGB4444), the alpha test and alpha blending; registers, arithmetic, how to use them from the library, how they are built, what they cost |
 | `speedup-loop.md` | Where the time of a change-check-place round goes, and the plan to shorten it |
