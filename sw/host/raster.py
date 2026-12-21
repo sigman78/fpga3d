@@ -1244,8 +1244,9 @@ class Raster:
         added to what is there, which only ever makes it brighter: for
         light. The alpha stays as it is when not given.
 
-        The FPGA reads each such pixel's place before it writes it, which
-        about doubles the time the pixel takes. What is seen through
+        The FPGA reads each such pixel's place before it writes it: a
+        blended pixel takes 2.3 times as long as an opaque one (2.59 clocks
+        against 1.11, measured). What is seen through
         something must be drawn before it: draw what is opaque first, then
         the translucent things from far to near, with depth(write=False)
         so that they do not hide each other. For a design that has the
@@ -1767,7 +1768,7 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     fmt = fmt or format_of(link)                    # None: the last that the design has
     r.send_as(fmt)
     glass = glass and has_blend(link)
-    glass_ball = icosahedron()
+    glass_ball = ball(1)                            # 80 faces: round enough at its size
     r.dither(smooth or textured)
     r.filter(filtered)
     sky = rgb(16, 24, 56)
@@ -1849,9 +1850,9 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
                           6.5 + 2.3 * math.sin(2.0 - tick * 0.017))
                 r.depth(write=False)
                 r.blend(True, 115)
-                for back in (True, False):
-                    triangles += draw_solid(r, glass_ball, (150, 225, 255), 1.0, centre,
-                                            (tick * 0.011, tick * 0.007, 0.0), smooth, True, back=back)
+                for far_side in (True, False):
+                    triangles += draw_solid(r, glass_ball, (150, 225, 255), 0.7, centre,
+                                            (tick * 0.011, tick * 0.007, 0.0), smooth, True, back=far_side)
                 r.blend(False)
                 r.depth()
             drawn += 1

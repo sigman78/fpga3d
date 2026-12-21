@@ -1,10 +1,11 @@
 # Alpha blending, brought back
 
-*2026-12-20 · simulation, and placed and routed: 8 of 8 seeds meet 83.33 MHz · `rtl/rast/rast_blend.sv`, `rtl/rast/rasteriser.sv` · follows
+*2026-12-20 · on the board; 8 of 8 seeds meet 83.33 MHz · `rtl/rast/rast_blend.sv`, `rtl/rast/rasteriser.sv` · follows
 [parked](2026-12-19-alpha-blend-parked.md)*
 
 Alpha blending was built on 2026-12-19 and parked the same day: it worked in simulation, and
-three of eight placements met the clock. It is in the design now.
+three of eight placements met the clock. It is in the design now, and on the board: 32 million
+blended pixels a second against 75 million opaque ones.
 
 ## The decision
 
@@ -137,13 +138,69 @@ afternoon), which is what made the unit's own show.
   old logs first: the removal ran after the other had created its log. The seed table was
   made again from the placements' own logs.
 
+## Faults put in
+
+Ten, one at a time, each against the unit's test and five of the rasteriser's tests:
+
+| Fault | Caught by |
+| --- | --- |
+| The weight is alpha, not alpha + alpha[7] | unit test; `blended`, `any_parameters` |
+| Additive blending does not stop at 255 | the same |
+| Green is dithered without its 64th taken off | the same, and `textured_triangles` |
+| "Over" with the difference the wrong way round | unit test; `blended`, `any_parameters` |
+| The texture cache is given the blending's answers as well | `blended`, `any_parameters` |
+| A blending read may go out while the cache is fetching | the same |
+| `busy` does not cover the pixel register | the same, and `indexed_triangles` |
+| `busy` does not cover the blend unit | 10 of the 11 tests |
+| The dithering number is the next pixel's | `blended`, `any_parameters`, `textured_triangles` |
+| A run of writes may start while answers are still due | **no simulation; the proof** (bounded check, with a trace) |
+
+The last one is a fault that leaves every pixel right: answers that arrive during the writes
+are mixed and written all the same. It only breaks the rule that reads and writes do not
+alternate, which is the unit's reason for being, and which the proof states and the
+simulations do not measure tightly enough to see.
+
+## On the board
+
+Loaded into the FPGA's SRAM (88.08 MHz at the default seed; 13,466 flip-flops).
+
+- **The board against the model**, `raster.py check`: 5 rounds with seed 1, then 40 rounds in
+  each of the four submission formats with seeds drawn at random (283, 588, 808, 71), and 20
+  more with seed 77: every round and every drawn-texture test "ok". In those 20 rounds
+  blending was switched on 59 times and a depth compare function set 83 times.
+- **What a blended pixel costs**, two triangles that fill 320x240, ten times, setup on the PC:
+
+  | | Clocks a pixel | Million pixels a second |
+  | --- | --- | --- |
+  | Opaque, one colour | 1.11 | 75.2 |
+  | Opaque, shaded and dithered | 1.11 | 74.9 |
+  | Alpha blending | 2.59 | 32.1 |
+  | Additive blending | 2.59 | 32.2 |
+
+  A blended pixel is a read and a write, and the changes between runs of reads and runs of
+  writes: 2.3 times an opaque one. The opaque pixel did not get slower for going through the
+  unit.
+- **The demo** with its ball of glass (80 faces, drawn twice: far side, near side): 59.5 frames
+  a second, 91.7 triangles a frame, the FPGA busy 3.5 ms a frame (21 %), against 11.8
+  triangles and 1.96 ms without the ball. Most of the difference is triangle setup for 80 small
+  triangles, not blending. Frames read back from the board's memory show the crate through the
+  ball.
+
+## A bug of mine in the demo, found on the board
+
+The loop that draws the ball's two sides was written `for back in (True, False)`, and `back` is
+also the demo's name for the page being drawn. After the loop it was 0 every time: the first
+frame went to page 0 and was shown, and every frame after it was drawn into page 1 while page
+0 stayed on the screen. The frame rate and the counters looked right. I found it because I
+could not see the monitor and read the two pages back from the memory to look at them: one of
+them was the first frame. No test runs the demo's loop. The loop's variable has another name
+now.
+
 ## Not done
 
-- **Not on the board.** Loading it blanks the monitor for a moment; it waits for the user's
-  word. Until then the demo's glass ball and the check's blending stay off by themselves.
-- **No fault-injection round on the unit**, as on the branch.
 - Alpha per vertex, alpha in textures, an alpha test.
 - What blending costs in the 10,000-triangle proposal: a triangle's pixels now have to be in
   the memory before the next triangle starts, which is the wait that proposal wants to remove.
   Removing it needs the same answer for blending as for the depth buffer: a second pixel at an
   address that is still on its way has to wait.
+- The branch `alpha-blend-2` is local: not merged into main, not pushed.
