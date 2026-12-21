@@ -45,7 +45,7 @@ sim/cocotb/       Python testbenches, run by pytest
 sim/models/       simulation model of the SDRAM, reference models of the drawing units
 formal/           SymbiYosys jobs
 sw/host/          PC-side Python tools: host link, drawing libraries and demos
-scripts/          bootstrap, docs fetch, worklog helper, SDRAM timing scan
+scripts/          bootstrap, docs fetch, worklog helper, SDRAM timing scan, block RAM placement
 docs/             plan, design overview with block diagrams, worklog, board and vendor reference
 ```
 

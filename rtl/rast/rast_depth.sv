@@ -4,10 +4,12 @@
 // 320x240), for two reasons:
 //
 //   - Speed. A block RAM's output arrives late in the clock, and choosing one
-//     word out of 75 RAMs' outputs takes time as well. So each bank's output
-//     goes into a register of its own, and the choice among those registers
-//     into another. A read takes three clocks: rd_data shows the word of the
-//     rd_addr of three clocks before. A read can start in every clock.
+//     word out of 75 RAMs' outputs takes time as well. So the choice is made
+//     in two steps with a register after each: among the four banks of a
+//     group, and among the groups. A read takes three clocks: rd_data shows
+//     the word of the rd_addr of three clocks before. A read can start in
+//     every clock. A group's four block RAMs have to stand side by side, or
+//     the first step is too slow: scripts/ram_floorplan.py places them.
 //   - Clearing. `clear` writes the same address of all banks at once, so the
 //     whole buffer is set to `clear_value` in 1024 clocks instead of one
 //     clock per word. `clearing` is high meanwhile; no writes then, and
@@ -42,13 +44,18 @@ module rast_depth #(
     wire  [9:0]    wr_index = clearing ? clear_at : wr_addr[9:0];
     wire  [15:0]   wr_word  = clearing ? clear_value : wr_data;
 
-    logic [15:0]   bank_q [2**BW];     // each bank's register (zero for banks that do not exist)
-    logic [BW-1:0] bank_1, bank_2;     // the bank a read is for, one and two clocks later
+    // The choice among the banks in two steps, as in rtl/rast/rast_texram.sv
+    // (which says why): among the four banks of a group, next to them, and
+    // then among the groups.
+    localparam int unsigned GB = (BW >= 2) ? 2 : BW;   // bits of a bank's number within its group
+    localparam int unsigned GROUPS = 2**(BW - GB);
+
+    logic [15:0]   bank_d [2**BW];     // each bank's word (zero for banks that do not exist)
+    logic [15:0]   group_q [GROUPS];   // each group's register
+    logic [BW-1:0] bank_1;             // the bank a read is for, a clock later
 
     for (genvar b = 0; b < 2**BW; b++) begin : g_bank
         if (b < BANKS) begin : g_ram
-            logic [15:0] q;
-
             ram_dual_clock #(.WIDTH(16), .DEPTH(1024)) u_ram (
                 .wr_clk (clk),
                 .wr_en  (clearing || (wr_en && wr_addr[AW-1:10] == BW'(b))),
@@ -56,19 +63,28 @@ module rast_depth #(
                 .wr_data(wr_word),
                 .rd_clk (clk),
                 .rd_addr(rd_addr[9:0]),
-                .rd_data(q)
+                .rd_data(bank_d[b])
             );
-
-            always_ff @(posedge clk) bank_q[b] <= q;
         end else begin : g_none
-            assign bank_q[b] = '0;
+            assign bank_d[b] = '0;
         end
     end
 
-    always_ff @(posedge clk) begin
-        bank_1  <= rd_addr[AW-1:10];
-        bank_2  <= bank_1;
-        rd_data <= bank_q[bank_2];
+    for (genvar g = 0; g < GROUPS; g++) begin : g_group
+        always_ff @(posedge clk) group_q[g] <= bank_d[BW'(g * 2**GB) | BW'(bank_1[GB-1:0])];
+    end
+
+    always_ff @(posedge clk) bank_1 <= rd_addr[AW-1:10];
+
+    if (GROUPS > 1) begin : g_many
+        logic [BW-GB-1:0] group_2;     // its group, two clocks later
+
+        always_ff @(posedge clk) begin
+            group_2 <= bank_1[BW-1:GB];
+            rd_data <= group_q[group_2];
+        end
+    end else begin : g_one
+        always_ff @(posedge clk) rd_data <= group_q[0];
     end
 
     always_ff @(posedge clk) begin
