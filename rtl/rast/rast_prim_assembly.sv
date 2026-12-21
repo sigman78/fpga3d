@@ -53,22 +53,24 @@
 // blocks of 18 by 18: each number's halves, the four products in registers,
 // then their sum.
 //
-// The vertex buffer is a block RAM, and its word is there in the clock after
-// its address, late in that clock. It is taken into a register here, `rd_q`,
-// before anything is done with it (straight from the RAM into the registers
-// below, it was the design's slowest path in two placements of eight). So a
-// word is in `rd_q` two clocks after its address. What it is for goes along
-// in two registers, `a1` and `a2`: when a word is in `rd_q`, `a2` says whose
-// it is. Addresses can so follow one another with nothing in between, and
-// the words for one step are asked for while the step before is still at
-// work.
+// The vertex buffer is a block RAM, with a register on either side of it
+// here: its address comes from one, `rd_at`, and its word, which is there
+// late in the clock after the address, is taken into one, `rd_q`, before
+// anything is done with it. (Without them, the way into the RAM's address
+// and the way out of the RAM into the registers below were the design's
+// slowest paths in several placements: the RAM is seldom near.) So a word
+// is in `rd_q` three clocks after it is asked for. What it is for goes
+// along in three registers, `a1` to `a3`: when a word is in `rd_q`, `a3`
+// says whose it is. Words can so be asked for one after another with
+// nothing in between, and those for one step while the step before is
+// still at work.
 //
-// S_UV, six clocks for each of u and v of a vertex (its two addresses are
-// given in the last two clocks before: of S_Q for the first, of the value
-// before for the others):
+// S_UV, six clocks for each of u and v of a vertex (its two words are asked
+// for three clocks before they are needed: in S_Q for the first, in the
+// value before for the others):
 //
-//   t          | 4, 5 before | 0        | 1         | 2        | 3   | 4      | 5
-//   address    | low, high   |          |           |          |     | (the next value's)
+//   t          | 3, 4 before | 0        | 1         | 2        | 3   | 4      | 5
+//   asked for  | low, high   |          |           |          | (the next value's)
 //   rd_q       |             | low      | high      |          |     |        |
 //   mu         |             |          | low half  | all      |     |        |
 //   p_..       |             |          |           |          | products     |
@@ -76,9 +78,9 @@
 //   the list   |             |          |           |          |     |        | <- low, and high a clock later
 //
 // A word for the list is written in the clock in which `wr` is high. `done`
-// comes after the last one, never with it. 23 clocks with depth only, 6
+// comes after the last one, never with it. 24 clocks with depth only, 6
 // more with colours, 13 more with u and v; in perspective 38 more than that
-// and one for each bit that 1/w is moved: 110 at most.
+// and one for each bit that 1/w is moved: 111 at most.
 //
 // `indices`, the mode's four bits and `lod_base` are held from `go` to `done`.
 module rast_prim_assembly #(
@@ -96,6 +98,7 @@ module rast_prim_assembly #(
     input  logic [15:0]     lod_base,      // the LOD base, for place 61
 
     output logic [IW+3:0]   rd_at,         // the vertex buffer: a vertex's index, and the word within it
+                                           //   (from a register)
     input  logic [15:0]     rd_data,       // that word, a clock later
 
     output logic            wr,            // a word for the list
@@ -176,19 +179,29 @@ module rast_prim_assembly #(
         logic [5:0] place;    // A_COPY: where in the list
     } ask_t;
 
-    ask_t        ask;         // with the address,
-    ask_t        a1, a2;      //   a clock later, and with the word in `rd_q`
+    ask_t        ask;         // what is asked for in this clock;
+    ask_t        a1, a2, a3;  //   with its address, a clock later, and with the word in `rd_q`
     logic [3:0]  ask_word;    // the word of the vertex
     logic [15:0] rd_q;
+
+    wire [2:0] next_key = t[2:0] + 3'd1;    // S_KEYS: the half of a key after this clock's
 
     always_comb begin
         ask      = '{what: A_NONE, k: 2'd0, high: t[0], place: place};
         ask_word = {3'd0, t[0]};
         unique case (state)
-            // Six addresses, one after another; two clocks more for the last word.
-            S_KEYS: if (t < 4'd6) begin
-                ask.what = A_KEY;
-                ask.k    = t[2:1];
+            // Six halves, one after another, the first with `go`; three
+            // clocks more for the last of them.
+            S_IDLE: begin
+                ask.high = 1'b0;
+                ask_word = 4'd0;
+                if (go) ask.what = A_KEY;
+            end
+            S_KEYS: begin
+                ask.k    = next_key[2:1];
+                ask.high = next_key[0];
+                ask_word = {3'd0, next_key[0]};
+                if (t < 4'd5) ask.what = A_KEY;
             end
             S_COPY: begin
                 ask.what = A_COPY;
@@ -202,25 +215,27 @@ module rast_prim_assembly #(
                     ask.k    = t[2:1];
                 end
             end
-            // While the bottom vertex's Q is written: the top vertex's u.
+            // While the middle and the bottom vertex's Q are written: the
+            // top vertex's u, three clocks before S_UV begins.
             S_Q: begin
-                ask_word = V_U + {3'd0, t[0]};
-                if (k == 2'd2) ask.what = A_MU;
+                ask.high = (k == 2'd2);
+                ask_word = V_U + {3'd0, k == 2'd2};
+                if ((k == 2'd1 && t[0]) || (k == 2'd2 && !t[0])) ask.what = A_MU;
             end
-            // In a value's last two clocks: the value after it, v after u
+            // In a value's clocks 3 and 4: the value after it, v after u
             // and the next vertex's u after v.
             S_UV: begin
-                ask_word = (second ? V_U : V_V) + {3'd0, t[0]};
+                ask.high = (t == 4'd4);
+                ask_word = (second ? V_U : V_V) + {3'd0, t == 4'd4};
                 ask.k    = second ? k + 2'd1 : k;
-                if ((t == 4'd4 || t == 4'd5) && !(second && k == 2'd2)) ask.what = A_MU;
+                if ((t == 4'd3 || t == 4'd4) && !(second && k == 2'd2)) ask.what = A_MU;
             end
             default: ;
         endcase
     end
 
-    wire [1:0] which = (state == S_KEYS) ? ask.k : order[ask.k];
-
-    assign rd_at = {indices[IW*which +: IW], ask_word};
+    wire       as_came = (state == S_IDLE || state == S_KEYS);
+    wire [1:0] which   = as_came ? ask.k : order[ask.k];
 
     // A word for the list: one of the vertex buffer's as it is, or one made
     // here, which is ready in registers a clock before it is written.
@@ -228,10 +243,10 @@ module rast_prim_assembly #(
     logic [5:0]  put_at;
     logic [15:0] put_word;
 
-    wire copy = (a2.what == A_COPY);
+    wire copy = (a3.what == A_COPY);
 
     assign wr      = put || copy;
-    assign wr_at   = copy ? a2.place : put_at;
+    assign wr_at   = copy ? a3.place : put_at;
     assign wr_data = copy ? rd_q : put_word;
 
     // ---- the product -----------------------------------------------------------------
@@ -264,9 +279,11 @@ module rast_prim_assembly #(
     always_ff @(posedge clk) begin
         done <= 1'b0;
         put  <= 1'b0;
-        rd_q <= rd_data;
-        a1   <= ask;
-        a2   <= a1;
+        rd_at <= {indices[IW*which +: IW], ask_word};
+        rd_q  <= rd_data;
+        a1    <= ask;
+        a2    <= a1;
+        a3    <= a2;
         unique case (state)
             S_IDLE: begin
                 if (go) begin
@@ -298,9 +315,9 @@ module rast_prim_assembly #(
                 state   <= S_COPY;
             end
 
-            // A word's address in every clock; it is written two clocks
+            // A word asked for in every clock; it is written three clocks
             // later. 1/w can be asked for meanwhile; anything that writes or
-            // ends has to wait a clock (S_DRAIN).
+            // ends has to wait two clocks (S_DRAIN).
             S_COPY: begin
                 t <= next_word;
                 if (last_word) begin
@@ -313,12 +330,15 @@ module rast_prim_assembly #(
                 end
             end
 
-            S_DRAIN: state <= texture ? S_LOD : S_END;
+            S_DRAIN: begin
+                t <= 4'd1;
+                if (t[0]) state <= texture ? S_LOD : S_END;
+            end
 
-            // As S_KEYS.
+            // Six halves, and three clocks more for the last of them.
             S_W: begin
                 t <= t + 4'd1;
-                if (t == 4'd7) begin
+                if (t == 4'd8) begin
                     t     <= 4'd0;
                     n     <= 5'd0;
                     state <= S_SCALE;
@@ -385,17 +405,17 @@ module rast_prim_assembly #(
         endcase
 
         // The word in `rd_q`, to whom it belongs.
-        unique case (a2.what)
+        unique case (a3.what)
             A_KEY: begin
-                if (a2.high) key[a2.k][31:16] <= {!rd_q[15], rd_q[14:0]};
-                else         key[a2.k][15:0]  <= {!rd_q[15], rd_q[14:0]};
+                if (a3.high) key[a3.k][31:16] <= {!rd_q[15], rd_q[14:0]};
+                else         key[a3.k][15:0]  <= {!rd_q[15], rd_q[14:0]};
             end
             A_Q: begin
-                if (a2.high) q[a2.k][31:16] <= rd_q;
-                else         q[a2.k][15:0]  <= rd_q;
+                if (a3.high) q[a3.k][31:16] <= rd_q;
+                else         q[a3.k][15:0]  <= rd_q;
             end
             A_MU: begin
-                if (a2.high) mu[31:16] <= rd_q;
+                if (a3.high) mu[31:16] <= rd_q;
                 else         mu[15:0]  <= rd_q;
             end
             default: ;
@@ -407,6 +427,7 @@ module rast_prim_assembly #(
             put     <= 1'b0;
             a1.what <= A_NONE;
             a2.what <= A_NONE;
+            a3.what <= A_NONE;
         end
     end
 

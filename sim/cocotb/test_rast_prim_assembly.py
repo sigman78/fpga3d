@@ -37,7 +37,7 @@ sys.path.insert(0, str(ROOT / "sim" / "models"))
 import raster_model as rm  # noqa: E402
 
 M16, M32 = 0xFFFF, 0xFFFFFFFF
-MOST_CLOCKS = 110                  # a triangle does not take longer: see the_model_s_words
+MOST_CLOCKS = 111                  # a triangle does not take longer: see the_model_s_words
 ENDS_16 = [0, 1, M16, 0x7FFF, 0x8000, 0x8001, 0x7FFE]
 ENDS_32 = [0, 1, M32, 0x7FFFFFFF, 0x80000000, 0x80000001, 0x7FFFFFFE, 0x00010000, 0xFFFF0000, 0x3FFFFFFF, 0x40000000]
 MODES = [(shade, texture, persp, mip) for shade in (0, 1) for texture in (0, 1) for persp in (0, 1) for mip in (0, 1)]
@@ -190,12 +190,12 @@ async def the_model_s_words(dut):
     for flags in MODES:
         clocks = seen[flags]
         dut._log.info(f"shade/texture/perspective/levels {flags}: {len(clocks)} triangles, {min(clocks)} to {max(clocks)} clocks")
-    # Without perspective always the same: 23 clocks with depth only, 6 more for
+    # Without perspective always the same: 24 clocks with depth only, 6 more for
     # the colours, 13 more for u and v. In perspective 38 more than that, and a
     # clock for each bit that 1/w is moved: none and all 30 were among them.
     for flags, clocks in seen.items():
         shade, texture, persp, _mip = flags
-        least = 23 + 6 * shade + (13 + 38 * persp) * texture
+        least = 24 + 6 * shade + (13 + 38 * persp) * texture
         assert (min(clocks), max(clocks)) == (least, least + (30 if texture and persp else 0)), flags
 
 
