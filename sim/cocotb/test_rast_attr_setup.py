@@ -200,7 +200,8 @@ async def the_model_s_words(dut):
             count = 1 + (3 if flags[0] else 0) + ((3 if flags[2] else 2) if flags[1] else 0)
             values += count
             far += outside
-            least[count], most[count] = min(least.get(count, clocks), clocks), max(most.get(count, clocks), clocks)
+            kind = (count, ((3 if flags[2] else 2) if flags[1] else 0))            # values, and those of two words a vertex
+            least[kind], most[kind] = min(least.get(kind, clocks), clocks), max(most.get(kind, clocks), clocks)
         else:
             nothing += 1
             assert clocks == 0, "attribute setup ran for a rejected triangle"
@@ -210,11 +211,21 @@ async def the_model_s_words(dut):
                 assert not int(dut.busy.value) and not int(dut.done.value)
                 assert not int(dut.bad_write.value), "a word written after `done`"
     assert drawn > 8000 and nothing > 3000, (drawn, nothing)
-    assert sorted(most) == [1, 3, 4, 6, 7], most                     # depth; + S, T; + colour; + both; + Q
+    assert sorted(most) == [(1, 0), (3, 2), (4, 0), (4, 3), (6, 2), (7, 3)], most       # depth; + S, T; + colour; + S, T, Q; ...
+    # The clocks: a division is 35 clocks of waiting where the quotient fits
+    # 34 bits and 69 where it does not, three for a value. A value is 147
+    # clocks with three short ones (153 with two words a vertex), 102 more
+    # with three long ones; and one clock at the end.
+    for count, wide in most:
+        kind = (count, wide)
+        shortest = 147 * count + 6 * wide + 1
+        assert shortest <= least[kind] and most[kind] <= shortest + 102 * count, (kind, least[kind], most[kind])
+        assert least[kind] == shortest, f"{kind}: never all divisions the short way ({least[kind]} clocks, {shortest} expected)"
+    assert most[(1, 0)] == 250, f"depth only: never three long divisions ({most[(1, 0)]} clocks)"
     assert far > values // 40, f"only {far} of {values} values with a quotient outside 32 bits"
     dut._log.info(f"{drawn} triangles with {values} values ({far} of them with a change per pixel outside 32 bits), "
                   f"{nothing} rejected; clocks of attribute setup: "
-                  + ", ".join(f"{count} values {least[count]} to {most[count]}" for count in sorted(most)))
+                  + ", ".join(f"{count} values ({wide} of two words) {least[count, wide]} to {most[count, wide]}" for count, wide in sorted(most)))
 
 
 def by_hand(tri, depth, colour=None, s=None, t=None, q=None, junk=0x5A5A):

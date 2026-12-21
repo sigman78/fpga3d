@@ -27,9 +27,26 @@
 // `start` while busy is not allowed. With a dividend that is too large, or
 // after a `start` while busy, the module still takes QW clocks and says
 // `done`; what it gives then is no quotient of anything.
+//
+// A shorter way, for a caller that knows its quotient is small (SKIP above
+// 0, and `skip` with `start`). If the dividend's upper SKIP + DW bits are
+// below the divisor, the first SKIP clocks would take nothing off: in each
+// of them the remainder is an upper part of those bits, so below the
+// divisor too, and the pair only moves one bit to the left. So the pair
+// starts out moved SKIP bits to the left, and QW - SKIP clocks are left:
+//
+//   clock      |  0            |  1 .. QW - SKIP  |  QW - SKIP + 1  |
+//   start,skip | high          |                  |                 |
+//   busy       |               |      high        |                 |
+//   done       |               |                  |      high       |
+//
+// The quotient and the remainder are the same as without `skip`: the
+// quotient's upper SKIP bits are 0. `skip` without that promise kept gives
+// no quotient of anything, as a dividend that is too large does.
 module div_serial #(
     parameter int unsigned QW = 17,    // bits of the quotient
     parameter int unsigned DW = 16,    // bits of the divisor, and of the remainder
+    parameter int unsigned SKIP = 0,   // clocks that a start with `skip` leaves out: below QW; 0: there is no such start
 
     localparam int unsigned CW = $clog2(QW + 1)
 ) (
@@ -37,10 +54,11 @@ module div_serial #(
     input  logic             rst,        // synchronous, active high
 
     input  logic             start,      // one clock: take the two numbers
+    input  logic             skip,       // with `start`: the dividend is below divisor * 2**(QW - SKIP)
     input  logic [QW+DW-1:0] dividend,   // below divisor * 2**QW
     input  logic [DW-1:0]    divisor,
 
-    output logic             busy,       // the QW clocks after `start`
+    output logic             busy,       // the QW clocks after `start` (QW - SKIP after one with `skip`)
     output logic             done,       // one clock: the first in which the result is there
     output logic [QW-1:0]    quotient,
     output logic [DW-1:0]    remainder
@@ -60,12 +78,14 @@ module div_serial #(
 
     assign busy = left != '0;
 
+    wire short = SKIP != 0 && skip;      // this start leaves the first SKIP clocks out
+
     always_ff @(posedge clk) begin
         done <= 1'b0;
         if (start) begin
-            {remainder, quotient} <= dividend;
+            {remainder, quotient} <= short ? (QW + DW)'(dividend << SKIP) : dividend;
             by   <= divisor;
-            left <= CW'(QW);
+            left <= short ? CW'(QW - SKIP) : CW'(QW);
         end else if (busy) begin
             remainder <= fits ? less[DW-1:0] : moved[DW-1:0];
             quotient  <= QW'({quotient, fits});
@@ -83,6 +103,7 @@ module div_serial #(
     // and not in the hardware.
     promise not_while_busy     (.clk, .rst, .kept(!(start && busy)));
     promise the_quotient_fits  (.clk, .rst, .kept(!start || dividend[QW+DW-1:QW] < divisor));
+    promise it_fits_with_skip  (.clk, .rst, .kept(!(start && short) || (dividend >> (QW - SKIP)) < (QW + DW)'(divisor)));
 
 `ifdef FORMAL
     // What is proved, for any widths: a result's remainder is below the
@@ -105,6 +126,7 @@ module div_serial #(
     logic [NW-1:0] f_taken;
     logic          f_begun;        // there has been a `start` since the reset
     logic [CW:0]   f_clocks;       // clocks since that `start`, up to QW + 1
+    logic [CW:0]   f_length;       // the clocks of work of that division: QW, or QW - SKIP
     logic          f_done_before;  // a division has finished since the reset
     logic          f_stepped;      // the clock before was one of work,
     logic          f_added;        // and in it the divisor was added to f_taken
@@ -116,6 +138,7 @@ module div_serial #(
             f_taken    <= '0;
             f_begun    <= 1'b1;
             f_clocks   <= '0;
+            f_length   <= short ? (CW + 1)'(QW - SKIP) : (CW + 1)'(QW);
         end else begin
             if (busy) f_taken <= (f_taken << 1) + NW'(fits ? by : '0);
             if (f_clocks != (CW + 1)'(QW + 1)) f_clocks <= f_clocks + (CW + 1)'(1);
@@ -146,11 +169,13 @@ module div_serial #(
             assert (left <= CW'(QW));
             if (!f_begun) assert (!busy && !done);
             if (f_begun) begin
-                // When, by the clock: busy for QW clocks, then `done` for one.
+                // When, by the clock: busy for QW clocks (QW - SKIP after a
+                // start with `skip`), then `done` for one.
+                assert (f_length == (CW + 1)'(QW) || (SKIP != 0 && f_length == (CW + 1)'(QW - SKIP)));
                 assert (f_clocks <= (CW + 1)'(QW + 1));
-                assert (busy == (f_clocks < (CW + 1)'(QW)));
-                assert (done == (f_clocks == (CW + 1)'(QW)));
-                if (busy) assert ((CW + 1)'(left) == (CW + 1)'(QW) - f_clocks);
+                assert (busy == (f_clocks < f_length));
+                assert (done == (f_clocks == f_length));
+                if (busy) assert ((CW + 1)'(left) == f_length - f_clocks);
 
                 // What: true in every clock of the division, and at its end
                 // (left is 0 then) it is the result.
@@ -176,6 +201,22 @@ module div_serial #(
             cover (f_begun && done && quotient == '1 && remainder == by - DW'(1) && by == '1);
             cover (f_begun && done && quotient == '0 && remainder != '0);
             cover (f_begun && done && f_done_before && start);
+        end
+    end
+
+    // With SKIP: a short division whose quotient is the largest that fits
+    // the bits that are left, with the largest remainder; and a long one
+    // after a short one.
+    if (SKIP != 0) begin : g_skip
+        logic f_short_before;
+        always_ff @(posedge clk) begin
+            if (done && f_length != (CW + 1)'(QW)) f_short_before <= 1'b1;
+            if (rst) f_short_before <= 1'b0;
+            if (f_past_valid && !rst) begin
+                cover (f_begun && done && f_length != (CW + 1)'(QW)
+                       && quotient == QW'((QW'(1) << (QW - SKIP)) - QW'(1)) && remainder == by - DW'(1));
+                cover (f_begun && done && f_length == (CW + 1)'(QW) && f_short_before && quotient[QW-1]);
+            end
         end
     end
 `endif

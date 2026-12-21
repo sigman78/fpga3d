@@ -1170,8 +1170,9 @@ async def lists_of_vertices(dut):
 
     # A write behind a list waits for edge setup and attribute setup: a few
     # clocks if edge setup rejects the triangle (attribute setup does not
-    # run then), about 150 and 250 and the drawing if there is depth only,
-    # 249 more for each colour. Reads show `busy`.
+    # run then), about 150 and 150 and the drawing if there is depth only,
+    # 147 more for each colour (every quotient here fits 34 bits: the short
+    # division). Reads show `busy`.
     attr_mode = rm.MODE_EDGE_SETUP | rm.MODE_ATTR_SETUP
     six_pixels = [16 * 2, 16 * 2, 16 * 6, 16 * 2, 16 * 2, 16 * 6]
     await bench.wait()
@@ -1195,11 +1196,11 @@ async def lists_of_vertices(dut):
     dut._log.info(f"a write behind a triangle of six pixels sent in the vertices format waited {waits[0]} clocks, "
                   f"with colour {waits[1]}")
     # (The memory here answers late now and then: the drawing's clocks are not the same twice.)
-    assert 148 + 250 < waits[0] < 148 + 250 + 120 and abs(waits[1] - waits[0] - 3 * 249) < 20, waits
+    assert 148 + 148 < waits[0] < 148 + 148 + 120 and abs(waits[1] - waits[0] - 3 * 147) < 20, waits
 
     # A reset in the middle of either setup: not busy after it, the bits
     # are off again, and the next list is taken and drawn.
-    for after in (1, 100, 160, 300, 700, 1100):
+    for after in (1, 100, 160, 300, 500, 720):       # (the setups are about 740 clocks here)
         assert await bench.write(rm.MODE, attr_mode | rm.MODE_SHADE) == 0
         for word in six_pixels + [0] * 9:
             assert await bench.write(rm.PARAM, word) == 0
@@ -1469,8 +1470,8 @@ async def indexed_triangles(dut):
         await bench.wait()
         assert len(bench.log) - before == pixels and not bench.errors, name
     dut._log.info(f"a write behind a triangle of six pixels drawn indexed waited: {waits}")
-    assert 148 + 250 + 25 < waits["depth only"] < 148 + 250 + 25 + 120
-    assert abs(waits["with colours"] - waits["depth only"] - 3 * 249 - 6) < 20
+    assert 148 + 148 + 25 < waits["depth only"] < 148 + 148 + 25 + 120
+    assert abs(waits["with colours"] - waits["depth only"] - 3 * 147 - 6) < 20
     # (The edge setup of this triangle is 111 clocks: it has a flat side, so one edge has no rows.)
     assert 25 <= waits["rejected"] <= 25 + 12 and 25 + 100 <= waits["culled"] <= 25 + 160
     assert abs(waits["the other winding culled"] - waits["depth only"]) < 20
@@ -1490,7 +1491,7 @@ async def indexed_triangles(dut):
     a_list, its_writes = list(link.sent), list(mem.log)
     assert len(its_writes) > 40
     await verts(24, [(2, 2), (12, 2), (2, 4)])                      # nine pixels: not the six of the other
-    for after in (None, 1, 5, 12, 22, 24, 30, 100, 200, 500, 900, 1170):
+    for after in (None, 1, 5, 12, 22, 24, 30, 100, 200, 500, 700, 780):       # (busy for about 805 clocks here)
         await verts(20, six_pixels, rm.MODE_SHADE)
         assert await bench.write(rm.VTX_DATA, 0) == 0                   # and the first word of vertex 23
         assert await bench.write(rm.PRIM, rm.PRIM_STRIP | rm.PRIM_CULL | rm.PRIM_CULL_CCW) == 0
@@ -1982,10 +1983,11 @@ async def speed(dut):
 
     def set_up_of(colours, numbers):
         """The clocks that two triangles' attribute setup takes for
-        attributes on top of the depth, where the FPGA works them out: 249
-        for a colour, 255 for one of the texture coordinates
+        attributes on top of the depth, where the FPGA works them out: 147
+        for a colour, 153 for one of the texture coordinates, with every
+        division the short one, as it is for these triangles
         (rtl/rast/rast_attr_setup.sv)."""
-        clocks = 2 * (249 * colours + 255 * numbers) if ATTR_SETUP else 0
+        clocks = 2 * (147 * colours + 153 * numbers) if ATTR_SETUP else 0
         if INDEXED:     # and primitive assembly: 6 for the colours, 13 for u and v, 46 for S, T and Q
             clocks += 2 * (6 * (colours > 0) + 13 * (numbers > 0) + 46 * (numbers == 3))
         return clocks

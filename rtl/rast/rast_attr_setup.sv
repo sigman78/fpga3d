@@ -54,7 +54,8 @@
 //                          the step times "per pixel"     (one product)
 //                          across * dx + down * dy + half the area
 //   S_SIXTEEN            16 * across, or down, + half the area
-//   S_DIV, S_WAIT        the sum divided by the area, 69 clocks
+//   S_DIV, S_WAIT        the sum divided by the area: 35 clocks, or 69 for a
+//                        quotient that does not fit 34 bits
 //   S_PUT_LOW, _HIGH     a result's two words
 //   S_END                `done`
 //
@@ -73,10 +74,25 @@
 // halves up: half the area is added to the dividend first (rounded down:
 // with an odd area that gives the same quotient), and then it is a quotient
 // rounded down. The dividend can be below 0, and the divider takes none
-// that is. So area * 2**67 is added too: that makes it positive and changes
-// the quotient by 2**67, which the 32 bits that are kept do not see. The
-// dividend must be below 2**67 either way for that. It is, by a factor of
-// two and more:
+// that is. So a multiple of the area is added too, which makes it positive
+// and changes the quotient by a number that the 32 bits that are kept do
+// not see. Which multiple, there are two ways:
+//
+//   short   area * 2**33, added to every sum with the half. If the sum is
+//           then not below 0 and below area * 2**34, the quotient fits 34
+//           bits (the true one is from -2**33 to below 2**33), and the
+//           divider leaves out the 34 clocks in which it would take nothing
+//           off (`skip`): 34 quotient bits. This is the way of every value
+//           whose gradient fits its 32 bits, as far as 100,000 triangles
+//           show: a gradient's quotient is below 2**30 either way there, a
+//           start value's below 2**32.
+//   long    else area * 2**67 more, and all 68 quotient bits, as it was for
+//           every division before. A triangle thinner than a pixel gets the
+//           words it always got, in the time it always took.
+//
+// The sum (with area * 2**33 in it) must be below 2**67 either way for the
+// long way. It is, without area * 2**33 by a factor of two and more, and
+// area * 2**33 is below 2**65:
 //
 //   vb - va, vc - va   below 2**32 either way (three numbers of 32 bits, all
 //                      with a sign or all without)
@@ -91,7 +107,8 @@
 // (The divider checks in simulation, with every division, that the quotient
 // fits its 68 bits. That holds for any sum that fits the 68 bits here.)
 //
-// About 250 clocks an attribute, 1,760 for all seven. A word is written in the
+// About 147 clocks an attribute, 1,048 for all seven, where every quotient
+// fits (250 and 1,760 where none does). A word is written in the
 // clock in which `wr` is high; `done` comes after the last one, never with
 // it. A written word may take two clocks to be in the list: no place is read
 // after it has been written.
@@ -210,7 +227,10 @@ module rast_attr_setup (
     wire signed [17:0] dx = dx_wide[17:0];
     wire signed [17:0] dy = 18'({3'b000, top_row, 4'b1000}) - 18'(ay);
 
-    wire        [67:0] half_area = {37'd0, area[31:1]};
+    // What every sum that is divided gets added: half the area, for
+    // rounding, and area * 2**33, for a dividend that is not below 0. The
+    // two do not meet: one ends at bit 30, the other begins at bit 33.
+    wire        [67:0] added = {3'd0, area, 2'b00, area[31:1]};
 
     // ---- the multiplier and the sum ------------------------------------------------------
     logic signed [49:0] ma;
@@ -246,21 +266,25 @@ module rast_attr_setup (
     wire less2     = two_sided && !left;
 
     // ---- the divider -----------------------------------------------------------------
-    // The sum with area * 2**67 added: its sign taken off the area, beside
-    // its lower 67 bits.
-    wire [99:0] dividend = {33'({1'b0, area}) - 33'(sum[67]), sum[66:0]};
+    // The short way, if the sum is from 0 to below area * 2**34: then it is
+    // the dividend as it is, and its quotient fits 34 bits. Else the sum
+    // with area * 2**67 added: its sign taken off the area, beside its lower
+    // 67 bits.
+    wire        fits     = sum[67:66] == 2'b00 && sum[65:34] < area;
+    wire [99:0] dividend = fits ? {34'd0, sum[65:0]} : {33'({1'b0, area}) - 33'(sum[67]), sum[66:0]};
 
     logic        div_done;
     /* verilator lint_off UNUSEDSIGNAL */
     logic        div_busy;
-    logic [67:0] div_q;           // the quotient plus 2**67: the low 32 bits are kept
+    logic [67:0] div_q;           // the quotient plus 2**33, or that plus 2**67: the low 32 bits are kept
     logic [31:0] div_r;
     /* verilator lint_on UNUSEDSIGNAL */
 
-    div_serial #(.QW(68), .DW(32)) u_div (
+    div_serial #(.QW(68), .DW(32), .SKIP(34)) u_div (
         .clk,
         .rst,
         .start    (state == S_DIV),
+        .skip     (fits),
         .dividend,
         .divisor  (area),
         .busy     (div_busy),
@@ -319,7 +343,7 @@ module rast_attr_setup (
             S_MUL1: begin
                 ma    <= pair1_a;
                 mb    <= pair1_b;
-                sum   <= job == J_START ? 68'(half_area) : 68'sd0;
+                sum   <= job == J_START ? 68'(added) : 68'sd0;
                 state <= S_MUL2;
             end
             S_MUL2: begin
@@ -356,7 +380,7 @@ module rast_attr_setup (
 
             // What "per pixel" and "per row" are a quotient of.
             S_SIXTEEN: begin
-                sum   <= 68'(signed'({part == 2'd0 ? across : down, 4'b0000})) + 68'(half_area);
+                sum   <= 68'(signed'({part == 2'd0 ? across : down, 4'b0000})) + 68'(added);
                 state <= S_DIV;
             end
 

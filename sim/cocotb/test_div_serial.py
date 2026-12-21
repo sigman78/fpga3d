@@ -2,17 +2,21 @@
 for each bit of the quotient.
 
 The proof (formal/div_serial.sby) says what a result is, for any widths. This
-test runs the module at the two sizes the design uses or will use, 33 by 16
-bits with 17 bits of quotient (an edge of a triangle: docs/edge-setup.md)
-and 64 by 32 with 32, and looks at what a proof of the module cannot: that
+test runs the module at the sizes the design uses or will use, 33 by 16
+bits with 17 bits of quotient (an edge of a triangle: docs/edge-setup.md),
+64 by 32 with 32, and 100 by 32 with 68 of which a start with `skip` leaves
+34 out (an attribute: docs/attribute-setup.md), and looks at what a proof of
+the module cannot: that
 the numbers are Python's own quotient and remainder, and, at the edge's
 size, that the divisions an edge needs give the words the reference model
 (sim/models/raster_model.py, edge_words) has for it.
 
 When things happen is checked in every division: busy for as many clocks as
-the quotient has bits, then `done` for one, and the result stays.
+the quotient has bits (fewer by SKIP after a start with `skip`), then `done`
+for one, and the result stays.
 """
 
+import os
 import random
 import sys
 from pathlib import Path
@@ -39,24 +43,40 @@ async def reset(dut):
     assert not int(dut.busy.value) and not int(dut.done.value)
 
 
+SKIP = int(os.environ.get("DIV_SKIP", "0"))        # the module's parameter: run() below sets both
+
+
 def widths(dut):
     return len(dut.quotient), len(dut.divisor)
 
 
-async def divide(dut, dividend, divisor, then=None, idle=0):
+def may_skip(dut, dividend, divisor):
+    """Whether these numbers may start with `skip`: the quotient fits the
+    bits that are left."""
+    return SKIP > 0 and dividend < divisor << (widths(dut)[0] - SKIP)
+
+
+async def divide(dut, dividend, divisor, then=None, idle=0, skip=False, then_skip=False):
     """One division, from the clock of `start` to the clock of `done`,
     checked clock by clock. `then`: the next division's numbers, to start
     in the clock of `done` (returns with that one started). `idle`: clocks
-    to wait after `done`, in which the result must stay."""
+    to wait after `done`, in which the result must stay. `skip`: start it
+    the short way (`then_skip`: the next one); a division that was started
+    by the one before is as that one said."""
     qw, _dw = widths(dut)
     if not int(dut.start.value):                      # (else: started by the division before)
         dut.start.value = 1
+        dut.skip.value = int(skip)
         dut.dividend.value = dividend
         dut.divisor.value = divisor
         await FallingEdge(dut.clk)
+    else:
+        skip = bool(int(dut.skip.value))
     dut.start.value = 0
+    dut.skip.value = 0
     dut.dividend.value = 0                             # the module has taken them: these must not matter
     dut.divisor.value = 0
+    qw -= SKIP if skip else 0
     for clock in range(qw):
         assert int(dut.busy.value) and not int(dut.done.value), f"clock {clock + 1} of {dividend} / {divisor}"
         await FallingEdge(dut.clk)
@@ -65,6 +85,7 @@ async def divide(dut, dividend, divisor, then=None, idle=0):
     assert result == divmod(dividend, divisor), f"{dividend} / {divisor}: {result}"
     if then is not None:
         dut.start.value = 1
+        dut.skip.value = int(then_skip)
         dut.dividend.value, dut.divisor.value = then
         await FallingEdge(dut.clk)
         return result
@@ -98,14 +119,33 @@ async def quotient_and_remainder(dut):
     qw, dw = widths(dut)
     rng = random.Random(1)
     pairs = numbers(rng, qw, dw, 3000)
+    if SKIP:
+        # Quotients at the ends of what the short way holds, with the largest
+        # remainder, and one more than its largest (the long way only).
+        top, short = (1 << dw) - 1, 1 << (qw - SKIP)
+        pairs += [(short * d - 1, d) for d in (1, 2, 3, top)] + [(short * d, d) for d in (1, 3, top)]
+        for _ in range(1500):                          # and many that fit it, of every size
+            divisor = rng.choice([rng.randint(1, top), rng.randint(1, 1 << rng.randint(1, dw)) & top or 1])
+            quotient = rng.choice([rng.randrange(short), rng.getrandbits(rng.randint(1, qw - SKIP)), short - 1 - rng.getrandbits(2)])
+            pairs.append((quotient * divisor + rng.randrange(divisor), divisor))
+        rng.shuffle(pairs)
     quotients, remainders = set(), set()
+    ways = {False: 0, True: 0}
     for n, (dividend, divisor) in enumerate(pairs):
         # One in three starts in the clock in which the one before is done.
+        # Three in four of those that may take the short way.
         then = pairs[n + 1] if n + 1 < len(pairs) and rng.random() < 0.33 else None
-        q, r = await divide(dut, dividend, divisor, then, idle=0 if then else rng.choice([0, 0, 1, 5]))
+        skip = may_skip(dut, dividend, divisor) and rng.random() < 0.75
+        then_skip = then is not None and may_skip(dut, *then) and rng.random() < 0.75
+        ways[bool(int(dut.skip.value)) if int(dut.start.value) else skip] += 1
+        q, r = await divide(dut, dividend, divisor, then, idle=0 if then else rng.choice([0, 0, 1, 5]), skip=skip, then_skip=then_skip)
         quotients.add(q)
         remainders.add(r)
     assert {0, (1 << qw) - 1} <= quotients and {0, (1 << dw) - 2} <= remainders      # the test did reach the ends
+    if SKIP:
+        assert ways[True] > 800 and ways[False] > 800, ways
+        assert (1 << (qw - SKIP)) - 1 in quotients
+        dut._log.info(f"{ways[True]} divisions the short way ({qw - SKIP} clocks), {ways[False]} the long way ({qw})")
 
 
 @cocotb.test()
@@ -150,6 +190,7 @@ async def reset_in_the_middle(dut):
     qw, dw = widths(dut)
     for at in (1, qw // 2, qw):
         dut.start.value = 1
+        dut.skip.value = 0
         dut.dividend.value = (1 << qw) - 1
         dut.divisor.value = 1
         await FallingEdge(dut.clk)
@@ -166,18 +207,19 @@ async def reset_in_the_middle(dut):
         assert await divide(dut, 1000 % (1 << dw), 7) == divmod(1000 % (1 << dw), 7)
 
 
-def run(name, qw, dw):
+def run(name, qw, dw, skip=0):
     sim = get_runner("verilator")
     build_dir = ROOT / "build" / "cocotb" / name
     sim.build(
         sources=[ROOT / "rtl" / "common" / "div_serial.sv", ROOT / "rtl" / "common" / "promise.sv"],
         hdl_toplevel="div_serial",
-        parameters={"QW": qw, "DW": dw},
+        parameters={"QW": qw, "DW": dw, "SKIP": skip},
         build_dir=build_dir,
         build_args=["--timing", "-Wall", "-Wno-fatal"],
         always=True,
     )
-    sim.test(hdl_toplevel="div_serial", test_module="test_div_serial", build_dir=build_dir, test_dir=build_dir)
+    sim.test(hdl_toplevel="div_serial", test_module="test_div_serial", build_dir=build_dir, test_dir=build_dir,
+             extra_env={"DIV_SKIP": str(skip)})
 
 
 def test_div_serial_edge():
@@ -186,3 +228,11 @@ def test_div_serial_edge():
 
 def test_div_serial_wide():
     run("div_serial_wide", 32, 32)
+
+
+def test_div_serial_values():
+    run("div_serial_values", 68, 32, skip=34)
+
+
+def test_div_serial_small_skip():
+    run("div_serial_small_skip", 9, 5, skip=4)

@@ -13,6 +13,11 @@
 #           end in four minutes)
 #   cover   - a quotient of all ones with the largest remainder; a quotient
 #           of 0; one division started in the clock another is done
+#   skip..  - the same with the short way (a start with `skip`, which leaves
+#           SKIP of the clocks out): at the size attribute setup uses it (68
+#           bits of quotient, 34 left out), at small sizes with the
+#           multiplication, and its own covers (a short division with the
+#           largest quotient and remainder; a long one after a short one)
 
 [tasks]
 edge    w1716 prove
@@ -23,6 +28,10 @@ small34 w34 prove
 small16 w16 prove
 small86 w86 prove
 cover   w43 cover
+skip_values  s6832 prove
+skip_small   s86 prove
+skip_small53 s53 prove
+skip_cover   s86 cover
 
 [options]
 prove: mode prove
@@ -41,6 +50,9 @@ w43:   read_slang --top div_serial -D FORMAL -D F_MULTIPLY -G QW=4 -G DW=3 div_s
 w34:   read_slang --top div_serial -D FORMAL -D F_MULTIPLY -G QW=3 -G DW=4 div_serial.sv promise.sv
 w16:   read_slang --top div_serial -D FORMAL -D F_MULTIPLY -G QW=1 -G DW=6 div_serial.sv promise.sv
 w86:   read_slang --top div_serial -D FORMAL -D F_MULTIPLY -G QW=8 -G DW=6 div_serial.sv promise.sv
+s6832: read_slang --top div_serial -D FORMAL -G QW=68 -G DW=32 -G SKIP=34 div_serial.sv promise.sv
+s86:   read_slang --top div_serial -D FORMAL -D F_MULTIPLY -G QW=8 -G DW=6 -G SKIP=3 div_serial.sv promise.sv
+s53:   read_slang --top div_serial -D FORMAL -D F_MULTIPLY -G QW=5 -G DW=3 -G SKIP=4 div_serial.sv promise.sv
 prep -top div_serial
 
 [files]

@@ -183,6 +183,7 @@ module rast_edge_setup (
         .clk,
         .rst,
         .start    (div_start),
+        .skip     (1'b0),
         .dividend (state == S_DIV_X ? dividend_x : dividend_s),
         .divisor  (dy),
         .busy     (div_busy),

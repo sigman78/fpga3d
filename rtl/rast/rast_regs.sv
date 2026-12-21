@@ -208,7 +208,7 @@
 // After word 21 comes 25, or 43 without shading, or the end; after 30 comes
 // 43 or the end. When the list is complete and rast_edge_setup has made words
 // 0 to 18, rtl/rast/rast_attr_setup.sv makes each attribute's six words from
-// its three (250 clocks an attribute), and then the drawing starts. Bit 12
+// its three (about 150 clocks an attribute), and then the drawing starts. Bit 12
 // without bit 11 changes nothing.
 //
 // A vertex is 16 words in a vertex buffer of 256 vertices (four block RAMs):

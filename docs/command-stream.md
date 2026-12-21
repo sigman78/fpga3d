@@ -169,9 +169,10 @@ What follows from that:
 - **Nothing overlaps.** A vertex load for the next batch waits for the current triangle's
   pixels, though it only needs the vertex buffer's write port. Primitive assembly and setup of
   triangle n+1 wait for the pixels of triangle n, though they need neither the SDRAM nor the
-  inner loop. Setup is the larger part of a small triangle: about 2,000 clocks with every
-  attribute on (assembly 25 to 120, edge setup about 150, attribute setup 250 an attribute), so
-  setup alone allows about 40,000 such triangles a second, and less with their pixels in series.
+  inner loop. Setup is the larger part of a small triangle: about 1,300 clocks with every
+  attribute on (assembly 25 to 120, edge setup about 150, attribute setup about 150 an
+  attribute; 2,000 and 250 before the bounded division of 2026-12-21, `attribute-setup.md`), so
+  setup alone allows about 64,000 such triangles a second, and less with their pixels in series.
 - **Reads queue behind writes.** A read of a counter or of the busy bit is answered at once by
   the register, but the bridge only gets to it after every write before it. Status read that way
   is the status after the queue has drained, never during.

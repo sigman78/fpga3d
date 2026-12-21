@@ -304,3 +304,68 @@ All four as recommended (2026-12-20, "go with all four recommendations"). What e
 - The PC still sorts vertices and still divides by the distance for perspective.
 - Nothing for triangles thinner than a pixel beyond what holds now: their words wrap as
   today's do.
+
+## The bounded division *(2026-12-21: designed, then built)*
+
+*Asked for by the user ("go with the bounded divider, design first, then build"), after a
+study of what the divisions cost and what a reciprocal would change
+(`hist/2026-12-21-reciprocal-study.md`). No word that attribute setup makes changes; only the
+number of clocks does.*
+
+**What is slow.** A division is 70 clocks because the divider makes 68 quotient bits, one a
+clock, of which 32 are kept. The 68 come from two things: the start value's sum can be as
+large as 2**65.6, and a sum below 0 is made positive by adding area * 2**67.
+
+**What is true of nearly every division.** Measured on 100,000 triangles (around the screen
+and extreme ones), for every value whose gradient fits its 32 bits: a gradient's quotient is
+below 2**30 either way, a start value's below 2**32. The upper bits of those 68 are then known
+before the division starts, and working through them moves the dividend along without ever
+taking the divisor off.
+
+**The divider** (`div_serial`) gets a second way to start, `skip`, and a parameter `SKIP`:
+with `skip` the caller promises that the dividend's upper `SKIP + DW` bits are below the
+divisor. Then the first `SKIP` clocks of the long division would only move the pair of
+registers `SKIP` bits to the left, and the divider starts with the pair already moved:
+`QW - SKIP` clocks, and the same quotient and remainder as the long way gives for the same
+dividend. With `SKIP` 0 (edge setup) nothing changes.
+
+**Attribute setup** adds area * 2**33 to every sum that is divided (the bits are free: half
+the area, which is added for rounding already, is below bit 31). Then:
+
+- If the sum is not below 0 and below area * 2**34, the quotient fits 34 bits and is the true
+  one plus 2**33. The division starts with `skip`, `SKIP` 34: 34 quotient bits, 36 clocks from
+  S_DIV to the result.
+- Else the division is the long one, as before, with area * 2**67 added as before: 70 clocks.
+  The quotient is the true one plus 2**33 plus 2**67.
+
+Either way the low 32 bits are those of the true quotient, which is what was kept before. So
+a triangle thinner than a pixel, whose words wrap around, still gets the words it got; it only
+takes as long as it did.
+
+The test "does it fit" is one comparison of 34 bits, in the clock in which the division
+starts.
+
+**The bounds** (all as before, with area * 2**33 more in the sum): the sum was below 2**65.6
+either way, and area * 2**33 is below 2**65, so the sum stays below 2**67 either way and the
+long division's promise holds as it did.
+
+**Clocks, expected:** an attribute of one word a vertex 147 (249 less three times 34), of two
+153; all seven 1,048, against 1,762. Setup of an indexed triangle with everything on about
+1,300, against 2,014.
+
+**As built:** those clocks exactly (148 with depth only, 1,048 with all seven, in the test);
+7 of 8 seeds at 83.33 MHz; on the board the check passes in the four formats, the FPGA is busy
+about 1,390 clocks for a small indexed triangle with everything on where it was 2,100, and
+strips are 15 % faster. `hist/2026-12-21-bounded-division.md` has the numbers.
+
+**How it is checked:**
+
+- The divider's proof (`formal/div_serial.sby`) with `SKIP`: the result is the same
+  statement, "the dividend is the quotient times the divisor plus a remainder below the
+  divisor", and the clocks are `QW - SKIP` after a start with `skip`.
+- The divider's test: every division once more with `skip` where its numbers allow it.
+- Attribute setup's test compares every word with the model's, which does not change; it
+  counts the clocks, and those change. A triangle thinner than a pixel must be among them,
+  for the long way.
+- The whole check, the eight seeds, the board's check in the four formats, and triangles a
+  second before and after.
