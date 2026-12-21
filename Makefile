@@ -169,12 +169,17 @@ $(BUILD)/$(TOP).json: $(BOARD_RTL) $(RTL)
 # all the seeds (scripts/seed_table.py): how much of the timing is the design
 # and how much the luck of one placement.
 #   make seeds            make seeds SEEDS="1 2 3"
+# A placement takes 6 to 25 minutes. Now and then one's routing does not come
+# to an end: it is stopped after SEED_MINUTES and counted as not meeting the
+# clock. Each takes about 1 GB of memory, and they run side by side.
 SEEDS ?= 1 2 3 4 5 6 7 8
+SEED_MINUTES ?= 40
 
 seeds: $(BUILD)/$(TOP).json $(LPF)
 	@mkdir -p $(BUILD)/seeds
 	@for n in $(SEEDS); do \
-	    nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --seed $$n \
+	    rm -f $(BUILD)/seeds/$$n.log $(BUILD)/seeds/$$n.json; \
+	    timeout $(SEED_MINUTES)m nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --seed $$n \
 	        --textcfg $(BUILD)/seeds/$$n.config --report $(BUILD)/seeds/$$n.json --detailed-timing-report \
 	        -q -l $(BUILD)/seeds/$$n.log > /dev/null 2>&1 & \
 	done; wait

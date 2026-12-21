@@ -117,7 +117,11 @@ def ends_table(reports, target):
 
 
 def main(paths):
-    rows = [(Path(p).stem, worst_path(Path(p).read_text())) for p in paths]
+    rows = [(Path(p).stem, worst_path(Path(p).read_text()) if Path(p).exists() else None) for p in paths]
+    # A placement that did not get to its timing report (routing that does not
+    # come to an end, stopped by the time limit of `make seeds`) is a seed that
+    # does not meet the clock: it is counted, not left out.
+    unfinished = [seed for seed, row in rows if not row]
     rows = [(seed, row) for seed, row in rows if row]
     if not rows:
         sys.exit("no timing report for the system clock in these logs")
@@ -126,10 +130,13 @@ def main(paths):
         share = 100 * r["routing"] / max(r["logic"] + r["routing"], 1e-9)
         print(f"{seed:>4}  {r['mhz']:6.2f}  {'ok  ' if r['met'] else 'FAIL'} {r['from'][:44]:44}  {r['to'][:44]:44}  {r['elements']:2d}  "
               f"{r['logic']:.2f} + {r['routing']:.2f} ns ({share:.0f}% routing)")
+    for seed in unfinished:
+        print(f"{seed:>4}       -  FAIL no result: placing and routing did not finish")
     speeds = [r["mhz"] for _seed, r in rows]
     met = sum(r["met"] for _seed, r in rows)
-    print(f"{met} of {len(rows)} seeds meet {rows[0][1]['target']:.2f} MHz; {min(speeds):.2f} to {max(speeds):.2f} MHz, "
-          f"middle {statistics.median(speeds):.2f}, mean {statistics.mean(speeds):.2f}")
+    print(f"{met} of {len(rows) + len(unfinished)} seeds meet {rows[0][1]['target']:.2f} MHz; {min(speeds):.2f} to {max(speeds):.2f} MHz, "
+          f"middle {statistics.median(speeds):.2f}, mean {statistics.mean(speeds):.2f}"
+          + (f" (of the {len(rows)} that finished)" if unfinished else ""))
     reports = [Path(p).with_suffix(".json") for p in paths]
     ends_table([path for path in reports if path.exists()], rows[0][1]["target"])
 
