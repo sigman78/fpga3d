@@ -40,6 +40,9 @@ sentences around the terms.
 | trilinear filtering | Bilinear in two adjacent mip levels, and the weighted mean of those | a mix of two levels |
 | Morton order | A surface's pixels addressed by interleaved x and y bits, as textures are stored | a texture's order |
 | texture cache flush | Invalidating the cached texture blocks (`RAST_CTRL` bit 1) | forgetting |
+| depth compare function | Which outcome of comparing a pixel's depth with the depth buffer's lets the pixel pass: never, less, equal, lequal, greater, notequal, gequal, always (`RAST_DEPTH` bits 18:16) | (new 2026-12-20; before only "nearer") |
+| depth clear value | What a depth clear writes into every word (`RAST_DEPTH` bits 15:0) | "far" |
+| depth-only pass | Drawing that writes depths and leaves the surface's colours (`RAST_DEPTH` bit 19): a colour write mask of one bit | (new) |
 | submission format | How the PC sends a triangle: one of the four below | way |
 | surface | A rectangle of 16-bit pixels in the SDRAM that is drawn into: a render target | (unchanged) |
 

@@ -9,8 +9,9 @@
 //     into another. A read takes three clocks: rd_data shows the word of the
 //     rd_addr of three clocks before. A read can start in every clock.
 //   - Clearing. `clear` writes the same address of all banks at once, so the
-//     whole buffer is set to "far" (all ones) in 1024 clocks instead of one
-//     clock per word. `clearing` is high meanwhile; no writes then.
+//     whole buffer is set to `clear_value` in 1024 clocks instead of one
+//     clock per word. `clearing` is high meanwhile; no writes then, and
+//     `clear_value` stays as it is.
 //
 // A read of a word in the clock it is written, or in the two clocks after,
 // may return the old or the new word; the rasteriser never does that.
@@ -27,6 +28,7 @@ module rast_depth #(
     input  logic          rst,        // synchronous, active high
 
     input  logic          clear,      // one clock: start clearing
+    input  logic [15:0]   clear_value, // what every word is set to
     output logic          clearing,
 
     input  logic [AW-1:0] rd_addr,
@@ -36,11 +38,9 @@ module rast_depth #(
     input  logic [AW-1:0] wr_addr,
     input  logic [15:0]   wr_data
 );
-    localparam logic [15:0] FAR = 16'hFFFF;
-
     logic [9:0]    clear_at;
     wire  [9:0]    wr_index = clearing ? clear_at : wr_addr[9:0];
-    wire  [15:0]   wr_word  = clearing ? FAR : wr_data;
+    wire  [15:0]   wr_word  = clearing ? clear_value : wr_data;
 
     logic [15:0]   bank_q [2**BW];     // each bank's register (zero for banks that do not exist)
     logic [BW-1:0] bank_1, bank_2;     // the bank a read is for, one and two clocks later

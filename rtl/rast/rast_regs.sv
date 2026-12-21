@@ -1,6 +1,7 @@
 // Registers of the rasteriser, a target on the register bus.
 //
-//   +0x00 RAST_CTRL      write  [0] set the whole depth buffer to "far";
+//   +0x00 RAST_CTRL      write  [0] clear the depth buffer: every word to
+//                               RAST_DEPTH's clear value ("far" after reset);
 //                               [1] flush the texture cache
 //                               (rtl/rast/rast_cache.sv): after writing to
 //                               where a texture is;
@@ -9,9 +10,12 @@
 //                        read   [0] busy
 //   +0x04 RAST_DST_BASE  [23:0] memory word address of the destination surface
 //   +0x08 RAST_DST_SIZE  [26:16] its height, [10:0] its width, in pixels; at most 1024
-//   +0x0C RAST_MODE      [0] depth test: draw a pixel only if it is nearer than
-//                            the depth buffer's value there
-//                        [1] depth write: a drawn pixel's depth goes into the buffer
+//   +0x0C RAST_MODE      [0] depth test: draw a pixel only if its depth passes
+//                            the depth compare function against the depth
+//                            buffer's value there (RAST_DEPTH; after reset:
+//                            only if it is nearer)
+//                        [1] depth write: the depth of a pixel that passes goes
+//                            into the buffer
 //                        [2] shading: red, green and blue change across the
 //                            triangle (else every pixel has RAST_COLOR)
 //                        [3] dithering
@@ -71,7 +75,8 @@
 //   +0x28 RAST_PIXELS      pixels that the walk has sent off: those of a
 //                          triangle that are on the surface
 //   +0x2C RAST_WRITTEN     of those, the ones written to the memory (the
-//                          others failed the depth test)
+//                          others failed the depth test, or were drawn
+//                          with "depth only")
 //   +0x30 RAST_FETCHED     blocks of texture fetched from the memory
 //   +0x34 RAST_CLOCKS      clocks in which the rasteriser was busy: drawing,
 //                          clearing the depth buffer, fetching or flushing
@@ -112,6 +117,24 @@
 //                               does: the LOD base for that triangle.
 //                               (Any write here is followed by a busy clock or
 //                               two, in which the word is looked at.)
+//
+// Depth state:
+//   +0x54 RAST_DEPTH     [15:0]  the depth clear value: what RAST_CTRL bit 0
+//                                sets every word of the depth buffer to.
+//                                After reset 0xFFFF, the farthest
+//                        [18:16] the depth compare function. With the depth
+//                                test on, a pixel passes if its depth is
+//                                [16] less than (nearer), [17] equal to,
+//                                [18] greater than the depth buffer's value:
+//                                0 never, 1 less (after reset), 2 equal,
+//                                3 less or equal, 4 greater, 5 not equal,
+//                                6 greater or equal, 7 always. (A smaller
+//                                depth is nearer. A pixel beyond the depth
+//                                buffer's words fails with the test on,
+//                                whatever the function.)
+//                        [19]    depth only: a pixel that passes writes its
+//                                depth (if depth write is on) and not its
+//                                colour: the surface is left as it is
 //
 // The parameter words, in order (sim/models/raster_model.py says what the
 // rasteriser does with them, and has the same list as P_ names):
@@ -231,6 +254,9 @@ module rast_regs #(
                                                //   side's logarithm, rounded up
     output logic                   depth_test,
     output logic                   depth_write,
+    output logic [2:0]             depth_func,  // RAST_DEPTH [18:16]
+    output logic                   depth_only,  // RAST_DEPTH [19]
+    output logic [15:0]            depth_clear, // RAST_DEPTH [15:0]: what a clear sets the depth buffer to
     output logic                   shade,
     output logic                   dither,
     output logic                   texture,
@@ -266,6 +292,7 @@ module rast_regs #(
     localparam logic [7:0] A_VTX_DATA    = 8'h48;
     localparam logic [7:0] A_PRIM      = 8'h4C;
     localparam logic [7:0] A_INDEX      = 8'h50;
+    localparam logic [7:0] A_DEPTH      = 8'h54;
     localparam int unsigned COUNTERS  = 6;
 
     // The last word of the depth, of the colours, of the texture
@@ -639,6 +666,9 @@ module rast_regs #(
             dst_h       <= 11'(HEIGHT);
             depth_test  <= 1'b1;
             depth_write <= 1'b1;
+            depth_func  <= 3'd1;        // less: nearer wins
+            depth_only  <= 1'b0;
+            depth_clear <= 16'hFFFF;    // the farthest
             shade       <= 1'b0;
             dither      <= 1'b0;
             texture     <= 1'b0;
@@ -669,6 +699,7 @@ module rast_regs #(
                 end
                 A_MODE:  {attr_on, edge_on, trilin, fog, morton, mip, persp, filter, texture, dither, shade, depth_write, depth_test}
                              <= bus_wdata[12:0];
+                A_DEPTH: {depth_only, depth_func, depth_clear} <= bus_wdata[19:0];
                 A_FOG_COLOR: fog_color <= bus_wdata[15:0];
                 A_FOG_TABLE: begin
                     fog_we    <= 1'b1;
@@ -740,6 +771,7 @@ module rast_regs #(
             A_DST_SIZE: bus_rdata = {5'd0, dst_h, 5'd0, dst_w};
             A_MODE:     bus_rdata = {19'd0, attr_on, edge_on, trilin, fog, morton, mip, persp, filter, texture, dither, shade,
                                      depth_write, depth_test};
+            A_DEPTH:    bus_rdata = {12'd0, depth_only, depth_func, depth_clear};
             A_FOG_COLOR: bus_rdata = {16'd0, fog_color};
             A_PARAM:    bus_rdata = {26'd0, count};
             A_VTX_ADDR: bus_rdata = {20'd0, vtx_word, 8'(vtx_index)};

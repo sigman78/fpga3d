@@ -329,6 +329,90 @@ def test_depth_modes():
     assert set(mem.values()) == {4} and model.depth[2 * width + 2] == 100
 
 
+def test_depth_compare_functions():
+    """Each depth compare function against a depth buffer that holds 1000
+    everywhere: a triangle nearer than that, one at the same depth and one
+    farther, with depth write off so that the buffer stays as it is."""
+    width, height = 16, 12
+    passes = {"never": "", "less": "n", "equal": "e", "lequal": "ne",
+              "greater": "f", "notequal": "nf", "gequal": "ef", "always": "nef"}
+    assert tuple(passes) == raster.DEPTH_FUNCS
+    for func, drawn in passes.items():
+        mem, model, link, r = setup(width, height)
+        r.clear_depth(1000)
+        assert set(model.depth) == {1000}
+        r.depth(write=False, func=func)
+        assert model.read(rm.DEPTH) == raster.DEPTH_FUNCS.index(func) << 16 | 1000
+        for name, z in (("n", 999), ("e", 1000), ("f", 1001)):
+            before = len(mem.log)
+            r.triangle((2, 2, z), (10, 2, z), (2, 10, z), color=z)
+            assert len(mem.log) - before == (28 if name in drawn else 0), (func, name)
+        assert set(model.depth) == {1000}
+        assert model.counters[rm.PIXELS] == 3 * 28 and model.counters[rm.WRITTEN] == 28 * len(drawn)
+
+    with pytest.raises(ValueError):
+        r.depth(func="nearer")
+    with pytest.raises(ValueError):
+        r.clear_depth(65536)
+
+
+def test_depth_state_stays_unless_given():
+    mem, model, link, r = setup(16, 12)
+    assert model.read(rm.DEPTH) == rm.DEPTH_RESET == 0x1FFFF
+    r.depth(func="gequal", only=True)
+    r.depth(test=False)                    # the function and "only" are not touched
+    r.clear_depth(7)
+    assert model.read(rm.DEPTH) == rm.DEPTH_ONLY | rm.DEPTH_GEQUAL << 16 | 7
+    r.clear_depth()
+    r.depth(func="less", only=False)
+    assert model.read(rm.DEPTH) == rm.DEPTH_RESET
+    # A new Raster puts the register back to what it is after a reset.
+    model.write(rm.DEPTH, 0xFFFFFFFF)
+    assert model.read(rm.DEPTH) == rm.DEPTH_MASK
+    raster.Raster(link, 0, 16, 12)
+    assert model.read(rm.DEPTH) == rm.DEPTH_RESET
+    assert raster.has_depth_state(link) and model.read(rm.DEPTH) == rm.DEPTH_RESET
+
+
+def test_depth_only():
+    """A depth-only pass: depths are written and the surface is not. What
+    is drawn after it with "equal" is drawn exactly where it was."""
+    width, height = 16, 12
+    mem, model, link, r = setup(width, height)
+    r.clear_depth()
+    r.depth(only=True)
+    r.triangle((2, 2, 500), (10, 2, 500), (2, 10, 500), color=1)
+    assert not mem.log and sorted(model.depth).count(500) == 28
+    assert model.counters[rm.PIXELS] == 28 and model.counters[rm.WRITTEN] == 0
+    where = {at for at, depth in enumerate(model.depth) if depth == 500}
+
+    r.depth(func="equal", only=False)
+    r.triangle((0, 0, 500), (64, 0, 500), (0, 48, 500), color=2)      # the whole surface
+    assert set(mem) == where and set(mem.values()) == {2}
+
+    # With depth write off as well, a triangle does nothing at all.
+    r.depth(write=False, func="always", only=True)
+    before = list(model.depth)
+    r.triangle((0, 0, 9), (64, 0, 9), (0, 48, 9), color=3)
+    assert set(mem.values()) == {2} and model.depth == before
+
+
+def test_the_farther_wins_with_greater():
+    """The depth buffer the other way round: cleared to the nearest depth,
+    and a pixel drawn if it is farther."""
+    width, height = 16, 12
+    mem, model, link, r = setup(width, height)
+    r.clear_depth(0)
+    r.depth(func="greater")
+    r.triangle((0, 0, 300), (64, 0, 300), (0, 48, 300), color=1)
+    r.triangle((2, 2, 200), (10, 2, 200), (2, 10, 200), color=2)      # nearer: not drawn
+    assert set(mem.values()) == {1}
+    r.triangle((2, 2, 400), (10, 2, 400), (2, 10, 400), color=3)      # farther: drawn
+    assert sorted(mem.values()).count(3) == 28 and sorted(model.depth).count(400) == 28
+    r.triangle((0, 0, 0), (64, 0, 0), (0, 48, 0), color=4)            # depth 0 is not farther than anything
+    assert 4 not in mem.values()
+
+
 def test_surface_larger_than_the_depth_buffer():
     width, height = 16, 12
     mem, model, link, r = setup(width, height, depth_words=100)    # 6 rows and 4 pixels

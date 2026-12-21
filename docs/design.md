@@ -205,6 +205,16 @@ values in them to a tolerance.
 gradient per pixel is a constant (16.16 fixed point). The PC derives depth from 1/z: that is what
 changes evenly across the screen, so the constant gradient is exact for perspective too.
 
+The depth state is two mode bits and a register. `RAST_MODE` bit 0 turns the depth test on and
+bit 1 the depth write. `RAST_DEPTH` has the depth compare function, three bits: a pixel passes if
+its depth is (bit 16) less than, (bit 17) equal to, (bit 18) greater than the buffer's value, which
+gives the usual eight from never to always; after reset it is less, the nearer pixel wins. It has
+the depth clear value, which is what a clear writes (after reset 0xFFFF, the farthest), and bit 19,
+depth only: a pixel that passes writes its depth and not its colour, for a pass that lays down
+depths first. `Raster.depth(test, write, func, only)` and `Raster.clear_depth(value)` set them. In
+the pipeline it is one more comparison for equality beside the one there was, and a three-way
+choice.
+
 **Colour.** With shading, red, green and blue are interpolated like the depth
 (`rtl/rast/rast_attr.sv`, one for each attribute), with 8 whole bits each. The memory has 5, 6 and
 5 bits. Cutting the lower bits off shows as bands on a smooth slope, so there is **dithering** (a
@@ -391,7 +401,8 @@ choose the mip level (20 clocks), split them into texel numbers and fractions, w
 four texels are in the memory, ask the cache (three clocks), mix the four texels (bilinear
 filtering), with trilinear filtering mix that with the other level's, multiply by the pixel's
 colour, move it towards the fog's (two clocks), add the dithering pattern, cut to 16 bits;
-meanwhile ask the depth buffer (three clocks), compare, and if the pixel is nearer, write the new
+meanwhile ask the depth buffer (three clocks), compare, and if the pixel passes the depth test
+(nearer, unless `RAST_DEPTH` says otherwise), write the new
 depth and put the pixel's memory address and colour into a small FIFO, from which the memory writes
 go out as fast as the SDRAM takes them. The stages cannot wait, so the engine counts the pixels
 between the start of the pipeline and the exit of the FIFO, and stops walking while that count

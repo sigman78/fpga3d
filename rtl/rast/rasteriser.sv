@@ -69,6 +69,9 @@ module rasteriser #(
     logic [3:0]           dst_turns;
     logic                 depth_test, depth_write, shade, dither, texture, filter, persp, mip, morton, fog;
     logic                 trilin;
+    logic [2:0]           depth_func;
+    logic                 depth_only;
+    logic [15:0]          depth_clear;
     logic [15:0]          fog_color;
     logic                 fog_we;
     logic [5:0]           fog_at;
@@ -125,6 +128,7 @@ module rasteriser #(
         .clk     (clk),
         .rst     (rst),
         .clear   (clear),
+        .clear_value(depth_clear),
         .clearing(clearing),
         .rd_addr (depth_raddr),
         .rd_data (depth_rdata),

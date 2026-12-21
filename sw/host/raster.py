@@ -247,6 +247,14 @@ PRIMS = {"list": 0, "strip": 1, "fan": 2}
 PRIM_CULL = 4                 # back-face culling: triangles are culled by their winding
 PRIM_CULL_CCW = 8             # those that are not clockwise on the screen (without: those that are)
 INDEX_RESTART = 0x8000        # primitive restart, with an index: forget the indices before it
+RAST_DEPTH = RAST + 0x54      # depth state: the depth clear value, the depth compare function, depth only
+# The depth compare functions, by their number in RAST_DEPTH [18:16]: a pixel
+# passes if its depth is (bit 0) less than, (bit 1) equal to, (bit 2) greater
+# than the depth buffer's value.
+DEPTH_FUNCS = ("never", "less", "equal", "lequal", "greater", "notequal", "gequal", "always")
+DEPTH_FUNC_SHIFT = 16
+DEPTH_ONLY = 1 << 19          # a pixel that passes writes its depth, and not its colour
+DEPTH_FAR = 0xFFFF            # the farthest depth: what a depth clear writes unless told otherwise
 
 CTRL_CLEAR_DEPTH = 1
 CTRL_FLUSH_TEX = 2
@@ -787,6 +795,17 @@ def format_of(link):
     return "indexed" if keeps else "vertices" if kept & MODE_ATTR_SETUP else "positions" if kept & MODE_EDGE_SETUP else "gradients"
 
 
+def has_depth_state(link):
+    """Whether the design on the board has the register RAST_DEPTH: a depth
+    compare function, a depth clear value and depth-only drawing. The
+    register is left as it was."""
+    before = link.read(RAST_DEPTH)
+    link.write(RAST_DEPTH, before ^ 1)
+    keeps = link.read(RAST_DEPTH) == before ^ 1
+    link.write(RAST_DEPTH, before)
+    return keeps
+
+
 def has_edge_setup(link):
     """Whether the design on the board has edge setup: whether it takes a
     triangle as its three vertex positions."""
@@ -801,6 +820,7 @@ class Raster:
         self.link = link
         self._sent = {}
         self._mode = MODE_DEPTH_TEST | MODE_DEPTH_WRITE
+        self._depth_func, self._depth_only, self._depth_clear = "less", False, DEPTH_FAR
         self._tex_size = None
         self._tex_levels = False
         self._mip = 0        # what is added to the LOD, or None for no mip levels
@@ -821,6 +841,11 @@ class Raster:
         link.write(RAST_CTRL, 0)
         self.target(base, width, height)
         self._set(RAST_MODE, self._mode)
+        self._set_depth()    # (a design without the register takes no notice)
+
+    def _set_depth(self):
+        self._set(RAST_DEPTH, (DEPTH_ONLY if self._depth_only else 0)
+                  | DEPTH_FUNCS.index(self._depth_func) << DEPTH_FUNC_SHIFT | self._depth_clear)
 
     def _set(self, addr, value):
         if self._sent.get(addr) != value:
@@ -856,9 +881,26 @@ class Raster:
         self._set(RAST_DST_SIZE, self.height << 16 | self.width)
         self._set_mode((MODE_MORTON,), (morton,))
 
-    def depth(self, test=True, write=True):
-        """Whether pixels are compared with the depth buffer (drawn only if
-        nearer), and whether drawn pixels put their depth into it."""
+    def depth(self, test=True, write=True, func=None, only=None):
+        """Whether pixels are compared with the depth buffer, and whether
+        drawn pixels put their depth into it.
+        `func`: the depth compare function, one of DEPTH_FUNCS: with the
+        test on, a pixel is drawn if its depth is "less" than the depth
+        buffer's value there (nearer: what the FPGA starts with), "lequal"
+        (less or equal: for a second pass over the same triangles),
+        "equal", "greater", "gequal", "notequal", "always" or "never".
+        `only`: pixels that pass put their depth into the buffer and leave
+        the surface's colour as it is (a depth-only pass).
+        `func` and `only` stay as they were unless given. For a design that
+        has the register (has_depth_state(link) says whether): an older
+        one draws as if "less" and not `only`."""
+        if func is not None:
+            if func not in DEPTH_FUNCS:
+                raise ValueError(f"a depth compare function is one of {', '.join(DEPTH_FUNCS)}")
+            self._depth_func = func
+        if only is not None:
+            self._depth_only = bool(only)
+        self._set_depth()
         self._set_mode((MODE_DEPTH_TEST, MODE_DEPTH_WRITE), (test, write))
 
     def edge_setup(self, on=True):
@@ -1174,8 +1216,15 @@ class Raster:
             self._set(RAST_FOG_COLOR, color)
         self._set_mode((MODE_FOG,), (on,))
 
-    def clear_depth(self):
-        """Set the whole depth buffer to "far"."""
+    def clear_depth(self, value=DEPTH_FAR):
+        """Set the whole depth buffer to `value`: "far" unless given (0 is
+        the nearest, and what to clear to for the compare function
+        "greater"). Another value than "far" needs a design that has the
+        register (has_depth_state(link))."""
+        if not 0 <= value <= DEPTH_FAR:
+            raise ValueError("a depth is 0 to 65535")
+        self._depth_clear = value
+        self._set_depth()
         self.link.write(RAST_CTRL, CTRL_CLEAR_DEPTH)
 
     def triangle(self, a, b, c, color=0xFFFF, colors=None, uvs=None, ws=None):

@@ -143,6 +143,9 @@ module rast_engine #(
     input  logic [3:0]           dst_turns,  // in Morton order: the bits that x and y take turns for
     input  logic                 depth_test,
     input  logic                 depth_write,
+    input  logic [2:0]           depth_func,  // a pixel passes if its depth is [0] less than,
+                                              //   [1] equal to, [2] greater than the buffer's
+    input  logic                 depth_only,  // a pixel that passes writes its depth, not its colour
     input  logic                 shade,
     input  logic                 dither,
     input  logic                 texture,
@@ -747,14 +750,19 @@ module rast_engine #(
 
     assign depth_raddr = sa[ASK][DAW-1:0];
 
-    wire nearer = pk[CMP] && (sz[CMP] < depth_rdata);
-    wire pass   = !depth_test || nearer;
+    // The depth compare function: one bit for each way the comparison can
+    // come out. (A pixel beyond the depth buffer has nothing to be compared
+    // with, and does not pass whatever the function is.)
+    wire z_less  = sz[CMP] < depth_rdata;
+    wire z_equal = sz[CMP] == depth_rdata;
+    wire z_pass  = (depth_func[0] && z_less) || (depth_func[1] && z_equal) || (depth_func[2] && !z_less && !z_equal);
+    wire pass    = !depth_test || (pk[CMP] && z_pass);
 
     // Stage 39.
     logic          fifo_in_valid;
     logic [AW-1:0] fifo_in_addr;
     logic [15:0]   fifo_in_color;
-    logic          rejected;      // a pixel has just failed the depth test
+    logic          rejected;      // a pixel has just failed the depth test, or passed it with `depth_only`
 
     always_ff @(posedge clk) begin
         // What every stage up to the queue passes on.
@@ -887,10 +895,10 @@ module rast_engine #(
         depth_wr      <= sv[CMP] && pass && depth_write && pk[CMP] && !rst;
         depth_waddr   <= pd[CMP];
         depth_wdata   <= sz[CMP];
-        fifo_in_valid <= sv[CMP] && pass && !rst;
+        fifo_in_valid <= sv[CMP] && pass && !depth_only && !rst;
         fifo_in_addr  <= sm[CMP];
         fifo_in_color <= c_38;
-        rejected      <= sv[CMP] && !pass && !rst;
+        rejected      <= sv[CMP] && (!pass || depth_only) && !rst;
     end
 
     // ---- to the memory --------------------------------------------------------------

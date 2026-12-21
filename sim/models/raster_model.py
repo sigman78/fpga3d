@@ -50,10 +50,16 @@ parameters, all 16.16 fixed point:
 What happens to a pixel
 -----------------------
 It is drawn only inside the destination surface. With the depth test on, it
-is drawn only if its depth is less than the depth buffer's value there; with
-depth writing on, a drawn pixel's depth replaces that value. The depth buffer
+is drawn only if its depth passes the depth compare function against the
+depth buffer's value there: after reset, if it is less; the DEPTH register
+has a bit each for less, equal and greater, which makes the usual eight
+functions from never to always. With depth writing on, a drawn pixel's depth
+replaces that value. With the DEPTH register's "depth only" bit that is all
+a drawn pixel does: its colour is not written. The depth buffer
 has DEPTH_WORDS entries, addressed by y * width + x: pixels past its end fail
-the depth test and are never written to it. The upper half of the 16.16 depth
+the depth test, whatever the function, and are never written to it. A clear
+sets every entry to the DEPTH register's clear value, after reset the
+farthest. The upper half of the 16.16 depth
 is what is compared and stored.
 
 Its colour is the COLOR register's, or with shading on the red, green and
@@ -377,7 +383,7 @@ M16 = 0xFFFF
 M32 = 0xFFFFFFFF
 MAX_SIZE = 1024
 DEPTH_WORDS = 320 * 240
-FAR = 0xFFFF             # what a cleared depth buffer holds
+FAR = 0xFFFF             # what a cleared depth buffer holds after reset: the depth clear value then
 
 # Register offsets within the rasteriser's block. Keep in step with rtl/rast/rast_regs.sv.
 CTRL, DST_BASE, DST_SIZE, MODE, PARAM, COLOR, TEX_BASE, TEX_SIZE = 0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C
@@ -398,6 +404,14 @@ PRIM_CULL = 4            # back-face culling: triangles are culled by their wind
 PRIM_CULL_CCW = 8          # 0: those that are clockwise on the screen are culled; 1: the others
 PRIM_MASK = 0xF
 INDEX_RESTART = 0x8000       # with an index: a primitive restart before it
+DEPTH = 0x54             # depth state: [15:0] the depth clear value, [18:16] the depth compare function, [19] depth only
+# The depth compare functions: bit 0 passes a pixel whose depth is less than
+# the buffer's (nearer), bit 1 one that is equal, bit 2 one that is greater.
+DEPTH_NEVER, DEPTH_LESS, DEPTH_EQUAL, DEPTH_LEQUAL, DEPTH_GREATER, DEPTH_NOTEQUAL, DEPTH_GEQUAL, DEPTH_ALWAYS = range(8)
+DEPTH_FUNC_SHIFT = 16
+DEPTH_ONLY = 1 << 19     # a pixel that passes writes its depth (with depth write on), and not its colour
+DEPTH_MASK = 0xFFFFF     # the bits that the hardware keeps
+DEPTH_RESET = DEPTH_LESS << DEPTH_FUNC_SHIFT | FAR
 
 CTRL_CLEAR_DEPTH = 1
 CTRL_FLUSH_TEX = 2       # the hardware flushes its texture cache: nothing to do here
@@ -812,6 +826,7 @@ class RasterModel:
         self.dst_base = 0
         self.dst_w, self.dst_h = 320, 240
         self.mode = MODE_DEPTH_TEST | MODE_DEPTH_WRITE
+        self.depth_state = DEPTH_RESET
         self.color = 0
         self.params = [0] * PARAMS
         self.count = 0                   # parameter words received
@@ -862,7 +877,7 @@ class RasterModel:
         if addr == CTRL:
             self.count = 0               # any write starts the parameter list afresh
             if value & CTRL_CLEAR_DEPTH:
-                self.depth = [FAR] * len(self.depth)
+                self.depth = [self.depth_state & M16] * len(self.depth)
             if value & CTRL_ZERO:
                 self.counters = dict.fromkeys(self.counters, 0)
         elif addr == DST_BASE:
@@ -871,6 +886,8 @@ class RasterModel:
             self.dst_w, self.dst_h = size(value), size(value >> 16)
         elif addr == MODE:
             self.mode = value & MODE_MASK
+        elif addr == DEPTH:
+            self.depth_state = value & DEPTH_MASK
         elif addr == COLOR:
             self.color = value & M16
         elif addr == FOG_COLOR:
@@ -944,6 +961,7 @@ class RasterModel:
             PARAM: self.count,
             VTX_ADDR: self.vtx_word << 8 | self.vtx_addr,
             PRIM: self.prim,
+            DEPTH: self.depth_state,
             COLOR: self.color,
             FOG_COLOR: self.fog_color,
             TEX_BASE: self.tex_base,
@@ -1003,10 +1021,15 @@ class RasterModel:
         self.counters[PIXELS] += 1
         depth = here[0] >> 16
         known = at < len(self.depth)
-        if self.mode & MODE_DEPTH_TEST and not (known and depth < self.depth[at]):
-            return
+        if self.mode & MODE_DEPTH_TEST:
+            # The depth compare function: a bit for less, for equal, for greater.
+            func = self.depth_state >> DEPTH_FUNC_SHIFT
+            if not known or not func >> (0 if depth < self.depth[at] else 1 if depth == self.depth[at] else 2) & 1:
+                return
         if self.mode & MODE_DEPTH_WRITE and known:
             self.depth[at] = depth
+        if self.depth_state & DEPTH_ONLY:
+            return
         parts = [(v >> 16) & 0xFF for v in here[1:4]] if shade else expand565(self.color)
         if texture:
             points, frac = self.texture_points(here)

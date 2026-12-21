@@ -22,6 +22,7 @@ of 4 blocks, the smallest there is, where a pixel at the corner of four
 blocks takes all of it.
 """
 
+import collections
 import os
 import random
 from pathlib import Path
@@ -289,18 +290,19 @@ async def registers(dut):
     bench = Bench(dut)
     await bench.start()
     model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS)
-    for addr in [*range(0, 0x34, 4), rm.FOG_COLOR]:
+    for addr in [*range(0, 0x34, 4), rm.FOG_COLOR, rm.DEPTH]:
         assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after reset"
+    assert await bench.read(rm.DEPTH) == 0x1FFFF      # less; a clear writes the farthest depth
 
     rng = random.Random(5)
     values = ([0, 0xFFFFFFFF, 0x04000400, 0x04010401, 0x03FF03FF, 2, 1, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048]
               + [rng.getrandbits(32) for _ in range(6)])
     for value in values:
-        for addr in (rm.DST_BASE, rm.DST_SIZE, rm.MODE, rm.COLOR, rm.TEX_BASE, rm.TEX_SIZE, rm.FOG_COLOR, rm.FOG_TABLE):
+        for addr in (rm.DST_BASE, rm.DST_SIZE, rm.MODE, rm.COLOR, rm.TEX_BASE, rm.TEX_SIZE, rm.FOG_COLOR, rm.FOG_TABLE, rm.DEPTH):
             word = value ^ 0x5A5A if addr == rm.FOG_COLOR else value      # not the same as COLOR's
             await bench.write(addr, word)
             model.write(addr, word)
-        for addr in [*range(0, 0x34, 4), rm.FOG_COLOR, rm.FOG_TABLE, rm.FOG_TABLE + 4]:
+        for addr in [*range(0, 0x34, 4), rm.FOG_COLOR, rm.FOG_TABLE, rm.FOG_TABLE + 4, rm.DEPTH]:
             assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after writing {value:#x}"
 
     # The parameter list: the place of the next word counts up, leaves out
@@ -1595,6 +1597,94 @@ async def lists_of_positions(dut):
             assert await bench.write(rm.PARAM, word) == 0
         await bench.wait()
         assert [data for _addr, data in bench.log[before:]] == [0xCCCC] * 6 and not bench.errors
+
+
+@cocotb.test()
+async def depth_compare_functions(dut):
+    """Each depth compare function against a depth buffer that holds 1000
+    everywhere: a triangle nearer than that, one at that depth and one
+    farther, with depth write off. Which of the three are drawn is said
+    here, not asked of the model."""
+    passes = {"never": "", "less": "n", "equal": "e", "lequal": "ne",
+              "greater": "f", "notequal": "nf", "gequal": "ef", "always": "nef"}
+    assert tuple(passes) == raster.DEPTH_FUNCS
+
+    def draw(r, rng):
+        r.clear_depth(1000)
+        for n, func in enumerate(raster.DEPTH_FUNCS):
+            r.depth(write=False, func=func)
+            for k, z in enumerate((999, 1000, 1001)):
+                r.triangle((0, 0, z), (12, 0, z), (0, 12, z), color=4 * n + k)
+
+    bench = Bench(dut, stall=0.2, seed=3)
+    await bench.start()
+    expected = {4 * n + "nef".index(name) for n, drawn in enumerate(passes.values()) for name in drawn}
+    assert await compare(bench, draw, 0x700, 16, 16) == 66 * len(expected)      # 66 pixels each
+    assert {data for _addr, data in bench.log} == expected and len(expected) == 12
+    assert collections.Counter(data for _addr, data in bench.log) == dict.fromkeys(expected, 66)
+
+
+@cocotb.test()
+async def depth_only_and_clear_value(dut):
+    """A depth-only pass writes depths and no pixel; drawing with "equal"
+    after it shows where they went. And the depth buffer the other way
+    round: cleared to 0, the farther pixel wins."""
+    def draw(r, rng):
+        r.clear_depth()
+        r.depth(only=True)
+        r.triangle((0, 0, 500), (12, 0, 500), (0, 12, 500), color=1)       # 66 depths, no pixel
+        r.depth(func="equal", only=False)
+        r.triangle((0, 0, 500), (64, 0, 500), (0, 64, 500), color=2)       # the whole surface: 66 pixels
+        r.depth(write=False, func="always", only=True)
+        r.triangle((0, 0, 9), (64, 0, 9), (0, 64, 9), color=3)             # nothing at all
+        r.clear_depth(0)
+        r.depth(func="greater", only=False)
+        r.triangle((0, 0, 300), (12, 0, 300), (0, 12, 300), color=4)       # 66: farther than 0
+        r.triangle((0, 0, 200), (12, 0, 200), (0, 12, 200), color=5)       # nearer: none
+        r.triangle((0, 0, 400), (12, 0, 400), (0, 12, 400), color=6)       # 66
+        r.triangle((0, 0, 0), (12, 0, 0), (0, 12, 0), color=7)             # 0 is farther than nothing
+
+    bench = Bench(dut, stall=0.3, seed=4)
+    await bench.start()
+    assert await compare(bench, draw, 0x700, 16, 16) == 3 * 66
+    assert collections.Counter(data for _addr, data in bench.log) == {2: 66, 4: 66, 6: 66}
+
+
+@cocotb.test()
+@cocotb.parametrize(stall=[0.0, 0.4])
+async def depth_state(dut, stall):
+    """Triangles over each other with any depth state: the eight compare
+    functions, the test and depth write on and off, depth only, and clears
+    to any value; flat triangles at a few depths, so that "equal" comes up,
+    and sloping ones; some of it in fog, which goes by the pixel's own depth
+    whatever the depth buffer holds."""
+    depths = [0, 1, 300, 301, 65534, 65535]
+
+    def draw(r, rng):
+        r.clear_depth(rng.choice(depths))
+        r.fog(False, 0x1234, [4 * n for n in range(64)])
+        for n in range(60):
+            if rng.random() < 0.5:
+                r.depth(test=rng.random() < 0.85, write=rng.random() < 0.7,
+                        func=rng.choice(raster.DEPTH_FUNCS), only=rng.random() < 0.15)
+            if rng.random() < 0.08:
+                r.clear_depth(rng.choice(depths + [rng.randrange(65536)]))
+            if rng.random() < 0.2:
+                r.fog(rng.random() < 0.5)
+            tri = random_triangle(rng, r.width, r.height)
+            if rng.random() < 0.7:
+                z = rng.choice(depths)
+                tri = [(x, y, z) for x, y, _z in tri]
+            if rng.random() < 0.5:
+                r.triangle(*tri, color=rng.getrandbits(16))
+            else:
+                r.triangle(*tri, colors=random_colours(rng))
+
+    bench = Bench(dut, stall=stall, seed=6)
+    await bench.start()
+    for seed, (base, width, height) in enumerate(SURFACES):
+        writes = await compare(bench, draw, base, width, height, seed=70 + seed)
+        assert writes > 300
 
 
 @cocotb.test()
