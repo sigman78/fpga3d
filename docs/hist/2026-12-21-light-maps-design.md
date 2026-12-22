@@ -1,6 +1,6 @@
 # Light maps: one texture unit visited twice, and a cache split in two
 
-*2026-12-21, on `main`. A design and a measurement; no hardware. The design is
+*2026-12-21, on `main`. A design, measurements and a reference picture; no new hardware. The design is
 [light-maps.md](../light-maps.md).*
 
 ## How it came about
@@ -85,6 +85,30 @@ Nothing was added to the design. Two ways in each half stays as the next step if
 - A filter bit for the light map alone, and +0x78 and +0x7C for its registers (+0x74 is spoken for by
   the depth bias): decided while writing.
 
+## The reference picture
+
+The first step of the order of work needs no hardware: the corridor in two passes on the board as it is.
+
+| The walls | With their light maps, multiplied |
+| --- | --- |
+| ![walls](2026-12-21-light-maps-walls-only.png) | ![with light maps](2026-12-21-light-maps-two-passes.png) |
+
+Two things came out of drawing it.
+
+**Seams.** In the light maps alone, faint dotted lines showed where surfaces meet. The design had said to
+leave a texel between two packed light maps. It has to be before each and not behind it: in perspective a
+coordinate comes out up to a sixteenth of a texel too small, never as much too large.
+
+**A picture that was right and four times too slow.** Every pixel was the model's at the first run, at 6.9
+clocks a pixel for the walls where 1.1 was expected. The surfaces were clipped at the near plane only, so
+the walls beside the eye reached far past the screen, and the rasteriser walks over what is beside it a
+clock a pixel. That was written in the specification as a harmless detail. Clipped to the view, the walls
+take 149,000 clocks and not 527,000. It is DEF-11 now.
+
+The clipped picture is not the unclipped one to the bit. Without mip levels the walls differ by more than
+one colour step in 2 pixels; with them in 4,264. The mip level comes from a number worked out for each
+triangle, and clipping makes other triangles.
+
 ## Checks
 
 - `cache_study.py` has eight light map scenes now. The scenes it had before give the same output, line
@@ -92,12 +116,15 @@ Nothing was added to the design. Two ways in each half stays as the next step if
   seven old ones took 24 one after the other. `collisions` takes under a minute.
 - The first version of the measurement, a script outside the repository, and the one in the repository
   give the same numbers for the four scenes that both have.
-- Nothing was built, so no tests, placements or board.
+- The corridor on the board, with and without trilinear filtering, clipped and not, the walls and the light
+  maps alone: every pixel the reference model's. A test draws it on the model.
+- No RTL was changed, so no proofs and no placements.
 
 ## Angles for a write-up
 
 - An estimate by coverage ("one block is 128 x 128 texels of wall") against a count, and why packing
   makes the difference.
+- A test that compares every pixel says nothing about time.
 - One bit of a cache's index as a policy: the same memory as one cache or as two.
 - "The top bit of the place" is easy to say and easy to get wrong: see below.
 - A hash of the cache's index undoes good luck as well as bad.

@@ -4221,3 +4221,21 @@ def test_mip_levels_of_a_texture_with_alpha():
     assert link.read(raster.RAST_ALPHA_TEST) == 1 << 8 | 10 and model.tex_format == rm.TEX_ARGB4444
     assert model.tex_base == other.base
 
+
+
+@pytest.mark.parametrize("clip", [True, False])
+def test_the_corridor_with_light_maps_in_two_passes(clip):
+    """sw/host/corridor.py on the model: the walls cover every pixel once, the
+    light maps in the multiplying blend mode the same pixels again (the depth
+    is equal everywhere), and no part of a pixel is brighter for it."""
+    import corridor
+
+    said = []
+    walls = corridor.draw(corridor.ModelLink(), "walls", clip=clip, say=said.append)
+    both = corridor.draw(corridor.ModelLink(), "both", clip=clip, say=said.append)
+    everything = f"{corridor.W * corridor.H} pixels, {corridor.W * corridor.H} written"
+    assert len(said) == 3 and all(everything in line for line in said), said
+    parts = [(11, 31), (5, 63), (0, 31)]
+    # (One step up is the dithering of the second pass.)
+    assert all((b >> at & top) <= (a >> at & top) + 1 for a, b in zip(walls, both) for at, top in parts)
+    assert sum(both) < 0.8 * sum(walls)

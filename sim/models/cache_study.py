@@ -25,7 +25,6 @@ The scenes are drawn in several processes at once: half a minute in all.
 
 import math
 import os
-import random
 import sys
 from collections import OrderedDict
 from concurrent.futures import ProcessPoolExecutor
@@ -36,6 +35,7 @@ sys.path.insert(0, str(ROOT / "sw" / "host"))
 sys.path.insert(0, str(ROOT / "sim" / "models"))
 
 import raster  # noqa: E402
+from corridor import ATLAS, PER_LINE, SLOT, corridor, draw_corridor  # noqa: E402
 import raster_model as rm  # noqa: E402
 
 W, H = 320, 240
@@ -155,10 +155,7 @@ def many(count, apart):
 
 
 # ---- a wall's texture and a light map (docs/light-maps.md) ----------------------------
-ATLAS = 256            # the light maps are parts of one texture, 256 x 256
-SLOT = 10              # the part for one: 9 x 9 texels are used, at the corners of 8 x 8 squares
-PER_LINE = ATLAS // SLOT
-FOCAL, NEAR = 160.0, 16.0
+# The scene is the corridor of sw/host/corridor.py, which draws it on the board too.
 OFFSETS = [131 * k for k in range(8)]      # the light maps moved on by so many blocks in the memory
 
 
@@ -311,55 +308,6 @@ def trick_study(name, draw, frames=3):
     return "\n".join(lines)
 
 
-def corridor(textures, in_order, length=1024):
-    """Squares of 128 x 128 units, a unit being a texel of the wall's
-    texture: (corner, one side's direction, the other's, their lengths, which
-    texture, which part of the light maps' texture)."""
-    rnd = random.Random(1)
-    parts = list(range(PER_LINE * PER_LINE)) if in_order else rnd.sample(range(PER_LINE * PER_LINE), 200)
-    out = []
-
-    def add(corner, one, other, la, lb):
-        out.append((corner, one, other, la, lb, rnd.randrange(textures), parts[len(out)]))
-
-    for z in range(0, length, 128):
-        for x in (-128, 0):                                   # floor and ceiling
-            add((x, 56, z), (1, 0, 0), (0, 0, 1), 128, 128)
-            add((x, -136, z), (1, 0, 0), (0, 0, 1), 128, 128)
-        for x in (-128, 128):                                 # the sides
-            add((x, -136, z), (0, 0, 1), (0, 1, 0), 128, 128)
-            add((x, -8, z), (0, 0, 1), (0, 1, 0), 128, 64)
-    for x in (-128, 0):                                       # the end
-        add((x, -136, length), (1, 0, 0), (0, 1, 0), 128, 128)
-        add((x, -8, length), (1, 0, 0), (0, 1, 0), 128, 64)
-    return out
-
-
-def draw_corridor(r, scene, eye, bind, coordinates):
-    """The corridor seen from `eye` along it. `bind(texture)` chooses the
-    texture, `coordinates(a, b, part)` gives u and v at a place of a square."""
-    for corner, one, other, la, lb, texture, part in scene:
-        square = []
-        for i, j in ((0, 0), (1, 0), (1, 1), (0, 1)):
-            x, y, z = (corner[k] + one[k] * la * i + other[k] * lb * j for k in range(3))
-            square.append((x, y, z - eye, la * i, lb * j))
-        seen = []                                             # clipped at the near plane
-        for p, q in zip(square, square[1:] + square[:1]):
-            if p[2] >= NEAR:
-                seen.append(p)
-            if (p[2] >= NEAR) != (q[2] >= NEAR):
-                f = (NEAR - p[2]) / (q[2] - p[2])
-                seen.append(tuple(a + f * (b - a) for a, b in zip(p, q)))
-        if len(seen) < 3:
-            continue
-        bind(texture)
-        at = [(W / 2 + FOCAL * x / z, H / 2 + FOCAL * y / z, 65535 * (1 - NEAR / z)) for x, y, z, _a, _b in seen]
-        uvs = [coordinates(a, b, part) for _x, _y, _z, a, b in seen]
-        ws = [p[2] for p in seen]
-        for n in range(1, len(seen) - 1):
-            r.triangle(at[0], at[n], at[n + 1], uvs=[uvs[0], uvs[n], uvs[n + 1]], ws=[ws[0], ws[n], ws[n + 1]])
-
-
 def light_study(name, size, textures, in_order=False, trilinear=False, frames=3, caches=None):
     """The corridor with `textures` textures of `size` x `size`, and a light
     map on everything. It is drawn with the walls' textures and then with the
@@ -374,7 +322,7 @@ def light_study(name, size, textures, in_order=False, trilinear=False, frames=3,
     atlas = start + textures * room
     scene = corridor(textures, in_order)
 
-    def lit(a, b, part):
+    def on_light(a, b, part):            # (a texel before where corridor.py has it: no matter for a count)
         return (part % PER_LINE) * SLOT + 0.5 + a / 16, (part // PER_LINE) * SLOT + 0.5 + b / 16
 
     def on_wall(a, b, part):              # a quarter of a 256 x 256 texture, or all of a smaller one
@@ -389,7 +337,7 @@ def light_study(name, size, textures, in_order=False, trilinear=False, frames=3,
         wall = model.asked
         r.trilinear(False)
         model.asked = []
-        draw_corridor(r, scene, eye, lambda n: r.texture(atlas, ATLAS, levels=False), lit)
+        draw_corridor(r, scene, eye, lambda n: r.texture(atlas, ATLAS, levels=False), on_light)
         assert len(wall) == len(model.asked)
         drawn.append(list(zip(wall, model.asked)))
 

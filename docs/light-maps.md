@@ -264,14 +264,15 @@ block. None of it is measured.
 
 - **After a light map has changed, flush the cache,** as after any texture. It empties the walls'
   half too: 1,024 clocks, and then a frame's worth of fetches again.
-- **Leave a texel between two surfaces' light maps,** or repeat the edge. The division in perspective
-  can come out a sixteenth of a texel too small, and the filter then takes a sixteenth of the
-  neighbour's.
+- **Repeat a light map's first texel once before it,** in both directions, where several are packed into
+  one texture. The division in perspective can come out a sixteenth of a texel too small, and the filter
+  then takes a sixteenth of what is there: of another surface's light map it shows as a faint seam.
 - **A light map's texture is at most 256x256,** as every texture is: 625 parts of 10x10.
 
 ## The order of the work
 
 1. **A reference picture, no hardware.** The corridor drawn on the board in two passes with BLD-10.
+   Done on 2026-12-21: `sw/host/corridor.py`, below.
 2. **The model:** the second texture, the combination, the 74-word list, the split cache in
    `BlockCache` and `CachedRasterModel`; and the library: light maps, a second `uvs`, `Textures`.
 3. **The cache:** the split, with its test. A fetched block must go to the half that the lookup which
@@ -283,6 +284,28 @@ block. None of it is measured.
 6. **16 seeds, the board,** and the same corridor in one pass beside the picture of step 1.
 
 Steps 3 and 4 change nothing that is drawn today, so each can be placed and timed by itself.
+
+## The reference, measured
+
+![The corridor in two passes](hist/2026-12-21-light-maps-two-passes.png)
+
+`sw/host/corridor.py --compare`, on the board on 2026-12-21; every pixel is the reference model's. 120
+triangles a pass, 76,800 pixels, nothing drawn over anything else, a cold texture cache:
+
+| | Clocks | A pixel |
+| --- | --- | --- |
+| The walls | 148,629 | 1.94 |
+| The light maps, multiplying | 279,732 | 3.64 |
+| Both passes | 428,361, which is 5.1 ms | 5.58 |
+| In one pass with two visits (estimate) | about 247,000, 3.0 ms | 3.2 |
+
+A pixel costs more here than the 1.11 and 2.59 of large triangles because setup and texture fetches are
+in it. The estimate is the walls' pass, one clock a pixel more, 48 clocks a triangle more, and the light
+maps' 197 fetches.
+
+**Clip to the view.** Clipped at the near plane only, the same picture takes 527,000 and 644,000 clocks,
+14.1 ms: walls beside the eye reach far past the screen, and the rasteriser steps over what is beside
+the target a clock a pixel (DEF-11).
 
 ## Not in this design
 
