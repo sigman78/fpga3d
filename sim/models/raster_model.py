@@ -67,7 +67,9 @@ They are read only, and a write to one does nothing.
                  a program written for the version before would draw
                  something else; a new capability alone does not change it.
                  [23:0] a bit for each capability that a design might not
-                 have (CAP_...): this model has the first nine. What every
+                 have (CAP_...): this model has the first ten, or the
+                 first nine if it is made without the second texture
+                 (`two_textures`), as the hardware is today. What every
                  design with this register has is not listed.
     LIMITS       sizes, each the power of two it is: [3:0] the largest
                  texture's side (8: 256 texels), [7:4] the blocks that the
@@ -204,6 +206,36 @@ cases the fraction becomes 0. (So the neighbour that filtering reads is
 still the next texel, wrapped: it is read and weighs nothing.) For this
 the division's result is taken with 20 bits, signed, in place of the
 lowest 12: it is right for u and v below 4,096 texels either way.
+
+A second texture
+----------------
+(docs/light-maps.md. Not in the hardware yet: a model made with
+`two_textures` off is without all of it.)
+
+With mode bit 13, and texture on, a pixel has a second texture, meant for a
+light map: a coarse picture of how much light falls on a surface. It has
+registers and texture coordinates of its own, u2 and v2, which are
+interpolated and divided as u and v are, by the same Q (S2 and T2).
+
+    TEX2_BASE   its address, a multiple of 64
+    TEX2_SIZE   [3:0], [7:4] its width's and height's logarithms, [10:9] its
+                texel format, [11] and [12] clamp u2 and v2: all as in
+                TEX_SIZE. [8] is 0: it has no mip levels, and a pixel takes
+                it from level 0 whatever its LOD
+                [13] it has bilinear filtering (mode bit 5 is the first
+                texture's alone)
+                [14] twice the product
+
+Each of red, green and blue of the first texture there, after filtering of
+either kind, is multiplied by the second one's:
+
+    once     (first * (second + 1)) >> 8                 255 leaves the first as it is
+    twice    min(255, (first * (second + 1)) >> 7)
+
+and what comes out takes the place of the texture's colour in all that
+follows. The texture's alpha is the first one's; the second's is not used.
+The second texture's texels are asked for after the first one's (after both
+mip levels', with trilinear filtering).
 
 Fog
 ---
@@ -369,10 +401,13 @@ The parameter list
     55..60   Q, six words: only with texture and perspective on
     61       the LOD base, signed, in sixteenths of a level: only with
              texture and mip levels on
+    62..73   S2, T2, six words each, as S and T: only with a second texture
 The words that the mode leaves out are not sent: after word 24 comes word 43
 if shading is off and texture on, and after word 54 comes word 61 if
-perspective is off and mip levels on. The list ends with the last word that
-the mode has (24, 42, 54, 60 or 61), or any word after that one. The PARAM
+perspective is off and mip levels on; with a second texture word 62 comes
+after the last of those up to 61 that the mode has. The list ends with the
+last word that the mode has (24, 42, 54, 60, 61 or 73), or any word after
+that one. The PARAM
 register reads as the number of the word that comes next.
 
 The list from vertex positions
@@ -420,10 +455,12 @@ changes nothing.
     49..54   T, the same (without perspective: v)
     55..60   with texture and perspective: Q, the same but not signed
     61       with texture and mip levels: the LOD base, as ever
+    62..67   with a second texture: S2 at the three vertices, as S
+    68..73   T2, the same
 
 After word 5 comes word 19, after word 21 word 25 or 43 or the end, after
 word 30 word 43 or the end; the rest as in the other lists. The list ends
-with the last word that the mode has: 21, 30, 54, 60 or 61. Then words 0 to
+with the last word that the mode has: 21, 30, 54, 60, 61 or 73. Then words 0 to
 18 are made as above, and for each attribute the six words in its usual
 place (19 to 24 for depth, and so on), which takes the place of what the PC
 sent there: all per-vertex values are read before any of those is written.
@@ -450,6 +487,7 @@ The rasteriser has a vertex buffer of 256 vertices, 16 words each:
     5..8     u and v in texels: 32 bits each, low half first, signed, 16.16
     9, 10    1/w: 32 bits, not signed; 2**31 at the nearest distance there
              is, half of that twice as far
+    11..14   u2 and v2, as u and v
 
     VTX_ADDR   write [7:0]: the index of the vertex whose first word is
                written next. Reads as that index, with the word within the
@@ -457,7 +495,7 @@ The rasteriser has a vertex buffer of 256 vertices, 16 words each:
     VTX_DATA   write: the next word of that vertex. Which words a vertex has
                goes by the mode at each word, like a list's: 0, 1, 2; with
                shading 3 and 4; with texture 5 to 8; with texture and
-               perspective 9 and 10. After a vertex's last word comes the
+               perspective 9 and 10; with a second texture 11 to 14. After a vertex's last word comes the
                next vertex's first, after vertex 255 vertex 0.
     PRIM       [1:0] the primitive topology, how the indices written to
                INDEX make triangles: 0 (and 3) a triangle list, every three
@@ -484,7 +522,7 @@ x, y, depth, colour, and u and v go to the list's places as they are. In
 perspective the three 1/w are moved left by the same number of bits, as far
 as the largest stays below 2**31, and are Q; S and T are u * Q / 2**28 and
 v * Q / 2**28, rounded to the nearest whole number (halves up), the low 32
-bits. The parameter list is afterwards at its first word. A vertex's words
+bits; S2 and T2 are made of u2 and v2 the same way. The parameter list is afterwards at its first word. A vertex's words
 are as they were last written, whatever the mode was then; what they are
 before any write is not defined (0 here).
 """
@@ -522,10 +560,12 @@ CAP_ALPHA_TEST = 1 << 5  # ALPHA_TEST, and texel formats with alpha
 CAP_SCISSOR = 1 << 6     # SCISSOR_MIN, SCISSOR_MAX
 CAP_CLAMP = 1 << 7       # TEX_SIZE bits 11 and 12: clamped texture coordinates
 CAP_BLEND_MODES = 1 << 8  # BLEND bit 10: the multiplying and the premultiplied blend modes
-CAPS_ALL = 0x1FF         # this model has all of them
+CAP_TWO_TEXTURES = 1 << 9  # MODE bit 13, TEX2_BASE, TEX2_SIZE: a second texture on a pixel
+CAPS_ALL = 0x3FF         # this model has all of them, unless it is made without the last
 SCISSOR_MIN = 0x60       # the scissor rectangle: [10:0] its left column, [26:16] its top row
 SCISSOR_MAX = 0x64       #   [10:0] the first column right of it, [26:16] the first row below it
 SCISSOR_MASK = 0x07FF07FF
+TEX2_BASE, TEX2_SIZE = 0x78, 0x7C        # the second texture (0x74 is kept free for a depth bias)
 SCISSOR_ALL = MAX_SIZE << 16 | MAX_SIZE      # SCISSOR_MAX after reset (SCISSOR_MIN: 0)
 FOG_COLOR = 0x3C         # the fog's colour, 16 bits
 FOG_TABLE = 0x40         # write only: [13:8] an entry of the fog table, [7:0] the amount of fog there
@@ -533,6 +573,7 @@ FOG_ENTRIES = 64
 VTX_ADDR, VTX_DATA, PRIM, INDEX = 0x44, 0x48, 0x4C, 0x50     # the vertex buffer, and indexed triangles
 VTX_COUNT = 256               # vertices in the vertex buffer
 V_X, V_Y, V_Z, V_RG, V_B, V_U, V_V, V_W = 0, 1, 2, 3, 4, 5, 7, 9   # a vertex's words in the vertex buffer (u, v and 1/w are two each)
+V_U2, V_V2 = 11, 13           #   (and so are the second texture's u and v)
 PRIM_LIST, PRIM_STRIP, PRIM_FAN = 0, 1, 2
 PRIM_CULL = 4            # back-face culling: triangles are culled by their winding
 PRIM_CULL_CCW = 8          # 0: those that are clockwise on the screen are culled; 1: the others
@@ -566,6 +607,8 @@ TEX_FORMAT_SHIFT = 9     #   [10:9] the texel format:
 TEX_RGB565, TEX_ARGB1555, TEX_ARGB4444 = range(3)
 TEX_CLAMP_U = 1 << 11    # TEX_SIZE: u is clamped at the texture's edges, not wrapped around
 TEX_CLAMP_V = 1 << 12    #   and v
+TEX2_FILTER = 1 << 13    # TEX2_SIZE: bilinear filtering of the second texture
+TEX2_TWICE = 1 << 14     #   and twice the product
 TEX_BLOCK = 64           # words the hardware fetches at a time; TEX_BASE is a multiple of it
 MODE_DEPTH_TEST = 1
 MODE_DEPTH_WRITE = 2
@@ -580,7 +623,8 @@ MODE_FOG = 512
 MODE_TRILINEAR = 1024    # with mip levels: trilinear filtering
 MODE_EDGE_SETUP = 2048      # edge setup: the list begins with the vertex positions
 MODE_ATTR_SETUP = 4096       # with that, attribute setup: the attributes are sent as they are at the vertices
-MODE_MASK = 0x1FFF       # the bits that the hardware keeps
+MODE_TWO_TEXTURES = 8192      # with texture: a second one, for a light map
+MODE_MASK = 0x3FFF       # the bits that are kept (without a second texture: all but the last)
 TEX_BITS = 8             # the largest texture is 256 x 256
 
 # The parameter words of a triangle, in the order they are written.
@@ -591,7 +635,9 @@ P_R, P_G, P_B = 25, 31, 37                  # only with shading on
 P_U, P_V = 43, 49                           # only with texture on: S and T
 P_Q = 55                                    # only with texture and perspective on
 P_LOD = 61                                  # only with texture and mip levels on
-PARAMS = 62                                 # places in the list
+PARAMS = 62                                 # places in the list with one texture: all that the hardware has today
+P_U2, P_V2 = 62, 68                         # only with a second texture: S2 and T2
+PARAMS_TWO = 74                             # places in the list with two
 Q_ONE = 1 << 28                             # the Q of a triangle without perspective
 FLAG_DIR = 1                                # the major edge is the right one: walk to the left
 
@@ -663,8 +709,15 @@ def attr_setup_on(mode):
     return bool(mode & MODE_EDGE_SETUP and mode & MODE_ATTR_SETUP)
 
 
+def two_textures_on(mode):
+    """Whether pixels have a second texture."""
+    return bool(mode & MODE_TEXTURE and mode & MODE_TWO_TEXTURES)
+
+
 def last_word(mode):
     """The place of the last parameter word a triangle has in this mode."""
+    if two_textures_on(mode):
+        return P_V2 + 5
     if mode & MODE_TEXTURE:
         return P_LOD if mode & MODE_MIP else P_Q + 5 if mode & MODE_PERSP else P_V + 5
     if attr_setup_on(mode):
@@ -685,14 +738,15 @@ def next_place(count, mode):
         return P_U
     if count == P_Z + 5 and not mode & MODE_SHADE:
         return P_U
-    if count == P_V + 5 and not mode & MODE_PERSP:
-        return P_LOD
+    if count == P_V + 5 and not mode & MODE_PERSP or count == P_Q + 5:
+        return P_U2 if two_textures_on(mode) and not mode & MODE_MIP else P_LOD
     return count + 1
 
 
 def list_length(mode):
     """How many parameter words a triangle has in this mode."""
-    texture = ((18 if mode & MODE_PERSP else 12) + (1 if mode & MODE_MIP else 0)) if mode & MODE_TEXTURE else 0
+    texture = ((18 if mode & MODE_PERSP else 12) + (1 if mode & MODE_MIP else 0)
+               + (12 if two_textures_on(mode) else 0)) if mode & MODE_TEXTURE else 0
     if attr_setup_on(mode):
         return 9 + (6 if mode & MODE_SHADE else 0) + texture
     return (12 if mode & MODE_EDGE_SETUP else 25) + (18 if mode & MODE_SHADE else 0) + texture
@@ -754,7 +808,7 @@ def vertex_attrs(params, mode):
         out.append((P_G, [(word & 0xFF) << 16 for word in words[0::2]], True))
         out.append((P_B, [(word & 0xFF) << 16 for word in words[1::2]], True))
     if mode & MODE_TEXTURE:
-        for place in (P_U, P_V, P_Q) if mode & MODE_PERSP else (P_U, P_V):
+        for place in ((P_U, P_V) + ((P_Q,) if mode & MODE_PERSP else ()) + ((P_U2, P_V2) if two_textures_on(mode) else ())):
             whole = [params[at] | params[at + 1] << 16 for at in range(place, place + 6, 2)]
             out.append((place, whole if place == P_Q else [signed32(value) for value in whole], False))
     return out
@@ -833,6 +887,8 @@ def attr_setup_words(verts, head, values, half):
 
 def vtx_last_word(mode):
     """The last word that a vertex in the vertex buffer has in this mode."""
+    if two_textures_on(mode):
+        return V_V2 + 1
     if mode & MODE_TEXTURE:
         return V_W + 1 if mode & MODE_PERSP else V_V + 1
     return V_B if mode & MODE_SHADE else V_Z
@@ -841,7 +897,11 @@ def vtx_last_word(mode):
 def vtx_next_word(word, mode):
     """The word of a vertex in the vertex buffer that comes after `word`,
     which is not its last."""
-    return V_U if word == V_Z and not mode & MODE_SHADE else word + 1
+    if word == V_Z and not mode & MODE_SHADE:
+        return V_U
+    if word == V_V + 1 and not mode & MODE_PERSP:
+        return V_U2
+    return word + 1
 
 
 def sort_by_y(xys):
@@ -868,8 +928,8 @@ def scaled_q(ws):
 
 def assemble(vertices, mode, lod_base=0):
     """Primitive assembly: the words of a list of per-vertex attributes,
-    made of three vertices from the vertex buffer (`kept`: each its 11 words
-    or more, in the order their indices came): {place: word}, and whether
+    made of three vertices from the vertex buffer (each its words, as many as
+    the mode has or more, in the order their indices came): {place: word}, and whether
     sorting them changed the winding. `lod_base`: the LOD base, for a mode
     that has it."""
     order, swapped = sort_by_y([(vert[V_X], vert[V_Y]) for vert in vertices])
@@ -881,11 +941,13 @@ def assemble(vertices, mode, lod_base=0):
             words[P_R + 2 * k], words[P_R + 2 * k + 1] = vert[V_RG], vert[V_B]
     if mode & MODE_TEXTURE:
         both = lambda vert, at: vert[at] | vert[at + 1] << 16  # noqa: E731
-        us, vs = ([both(vert, at) for vert in vertices] for at in (V_U, V_V))
+        pairs = [(P_U, V_U), (P_V, V_V)] + ([(P_U2, V_U2), (P_V2, V_V2)] if two_textures_on(mode) else [])
+        made = {place: [both(vert, at) for vert in vertices] for place, at in pairs}
         if mode & MODE_PERSP:
             qs = scaled_q([both(vert, V_W) for vert in vertices])
-            us, vs = ([((signed32(part) * q + (1 << 27)) >> 28) & M32 for part, q in zip(parts, qs)] for parts in (us, vs))
-        for place, values in ((P_U, us), (P_V, vs)) + (((P_Q, qs),) if mode & MODE_PERSP else ()):
+            made = {place: [((signed32(part) * q + (1 << 27)) >> 28) & M32 for part, q in zip(parts, qs)] for place, parts in made.items()}
+            made[P_Q] = qs
+        for place, values in made.items():
             for k, value in enumerate(values):
                 words[place + 2 * k], words[place + 2 * k + 1] = value & M16, value >> 16
         if mode & MODE_MIP:
@@ -1002,10 +1064,35 @@ def perspective(s, t, q):
     return out
 
 
+class TextureState:
+    """What the registers say of a texture."""
+
+    def __init__(self):
+        self.base = 0
+        self.nu = self.nv = 0      # it is 1 << nu texels wide and 1 << nv high
+        self.levels = False        # its mip levels follow it
+        self.format = TEX_RGB565   # what a texel's bits are
+        self.clamp = 0             # TEX_CLAMP_U, TEX_CLAMP_V
+
+    def set_size(self, value, tex_bits):
+        """A write to TEX_SIZE, or to TEX2_SIZE, as far as the two are the same."""
+        self.nu, self.nv = min(value & 0xF, tex_bits), min((value >> 4) & 0xF, tex_bits)
+        self.format = (value >> TEX_FORMAT_SHIFT) & 3
+        self.clamp = value & (TEX_CLAMP_U | TEX_CLAMP_V)
+
+    def size_word(self):
+        return self.nu | self.nv << 4 | self.format << TEX_FORMAT_SHIFT | self.clamp
+
+
 class RasterModel:
-    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS):
+    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, two_textures=True):
         """`mem` is indexed by word address, for writing pixels and for
-        reading textures (a word that is not there reads as 0)."""
+        reading textures (a word that is not there reads as 0).
+        `two_textures`: whether the design has a second texture on a pixel;
+        the hardware of today has not."""
+        self.has_two = two_textures
+        self.wall, self.light = TextureState(), TextureState()      # the texture, and the second one
+        self.light_bits = 0              # TEX2_FILTER, TEX2_TWICE
         self.mem = mem
         self.rejected = 0                 # triangles rejected by edge setup (no register: for the tests)
         self.culled = 0                  # indexed triangles culled by their winding (the same)
@@ -1016,22 +1103,17 @@ class RasterModel:
         self._restart()
         self.depth = [0] * depth_words   # as a block RAM is after configuration
         self.tex_bits = tex_bits         # the largest texture is 1 << tex_bits texels a side
-        self.tex_base = 0
-        self.tex_nu = self.tex_nv = 0    # the texture is 1 << tex_nu texels wide and 1 << tex_nv high
-        self.tex_levels = False          # its mip levels follow it
         self.dst_base = 0
         self.dst_w, self.dst_h = 320, 240
         self.mode = MODE_DEPTH_TEST | MODE_DEPTH_WRITE
         self.depth_state = DEPTH_RESET
         self.blend_state = BLEND_RESET
         self.alpha_state = ALPHA_RESET
-        self.tex_format = TEX_RGB565     # what a texel's bits are
-        self.tex_clamp = 0               # TEX_CLAMP_U, TEX_CLAMP_V
         self.cache_sets = CACHE_SETS     # what LIMITS says of the texture cache (this model has none: the board's)
         self.scissor_min, self.scissor_max = 0, SCISSOR_ALL
         self.dst_reads = []              # addresses read for blending, in order
         self.color = 0
-        self.params = [0] * PARAMS
+        self.params = [0] * PARAMS_TWO
         self.count = 0                   # parameter words received
         self.counters = {TRIANGLES: 0, PIXELS: 0, WRITTEN: 0, FETCHED: 0}
         self.fog_color = 0
@@ -1088,7 +1170,7 @@ class RasterModel:
         elif addr == DST_SIZE:
             self.dst_w, self.dst_h = size(value), size(value >> 16)
         elif addr == MODE:
-            self.mode = value & MODE_MASK
+            self.mode = value & (MODE_MASK if self.has_two else MODE_MASK & ~MODE_TWO_TEXTURES)
         elif addr == DEPTH:
             self.depth_state = value & DEPTH_MASK
         elif addr == BLEND:
@@ -1102,13 +1184,15 @@ class RasterModel:
         elif addr == FOG_TABLE:
             self.fog_table[(value >> 8) % FOG_ENTRIES] = value & 0xFF
         elif addr == TEX_BASE:
-            self.tex_base = value & MASK & -TEX_BLOCK
+            self.wall.base = value & MASK & -TEX_BLOCK
         elif addr == TEX_SIZE:
-            self.tex_nu = min(value & 0xF, self.tex_bits)
-            self.tex_nv = min((value >> 4) & 0xF, self.tex_bits)
-            self.tex_levels = bool(value & TEX_LEVELS)
-            self.tex_format = (value >> TEX_FORMAT_SHIFT) & 3
-            self.tex_clamp = value & (TEX_CLAMP_U | TEX_CLAMP_V)
+            self.wall.set_size(value, self.tex_bits)
+            self.wall.levels = bool(value & TEX_LEVELS)
+        elif addr == TEX2_BASE and self.has_two:
+            self.light.base = value & MASK & -TEX_BLOCK
+        elif addr == TEX2_SIZE and self.has_two:
+            self.light.set_size(value, self.tex_bits)      # (bit 8 is not kept: it has no mip levels)
+            self.light_bits = value & (TEX2_FILTER | TEX2_TWICE)
         elif addr == SCISSOR_MIN:
             self.scissor_min = value & SCISSOR_MASK
         elif addr == SCISSOR_MAX:
@@ -1179,12 +1263,13 @@ class RasterModel:
             ALPHA_TEST: self.alpha_state,
             COLOR: self.color,
             FOG_COLOR: self.fog_color,
-            TEX_BASE: self.tex_base,
-            TEX_SIZE: self.tex_nu | self.tex_nv << 4 | (TEX_LEVELS if self.tex_levels else 0)
-                      | self.tex_format << TEX_FORMAT_SHIFT | self.tex_clamp,
+            TEX_BASE: self.wall.base,
+            TEX_SIZE: self.wall.size_word() | (TEX_LEVELS if self.wall.levels else 0),
+            TEX2_BASE: self.light.base,
+            TEX2_SIZE: self.light.size_word() | self.light_bits,
             SCISSOR_MIN: self.scissor_min,
             SCISSOR_MAX: self.scissor_max,
-            CAPS: VERSION << 24 | CAPS_ALL,
+            CAPS: VERSION << 24 | (CAPS_ALL if self.has_two else CAPS_ALL & ~CAP_TWO_TEXTURES),
             LIMITS: self.tex_bits | self.cache_sets << 4 | (VTX_COUNT.bit_length() - 1) << 8
                     | (TEX_BLOCK.bit_length() - 1) << 12,
             DEPTH_WORDS_REG: len(self.depth),
@@ -1205,9 +1290,11 @@ class RasterModel:
         # The interpolants: depth; with shading red, green, blue; with
         # texture S, T and Q. (Those that the mode leaves out are not looked
         # at; without perspective Q is in the list's place 55 all the same,
-        # and is not used.)
+        # and is not used.) S2 and T2 come before those, so that S, T and Q
+        # are always the last three.
         texture = bool(self.mode & MODE_TEXTURE)
-        places = [P_Z] + ([P_R, P_G, P_B] if shade else []) + ([P_U, P_V, P_Q] if texture else [])
+        places = ([P_Z] + ([P_R, P_G, P_B] if shade else []) + ([P_U2, P_V2] if two_textures_on(self.mode) else [])
+                  + ([P_U, P_V, P_Q] if texture else []))
         value = [p[at] | p[at + 1] << 16 for at in places]          # at the row's first pixel
         per_row = [p[at + 2] | p[at + 3] << 16 for at in places]
         per_px = [p[at + 4] | p[at + 5] << 16 for at in places]
@@ -1259,6 +1346,10 @@ class RasterModel:
             if len(points) == 2:
                 other = self.texel(*points[1])
                 texel = [own + (((smaller - own) * frac) >> 4) for own, smaller in zip(texel, other)]
+            if two_textures_on(self.mode):
+                light = self.texel(*self.light_point(here), light=True)
+                shift = 7 if self.light_bits & TEX2_TWICE else 8
+                texel = [min(255, (first * (second + 1)) >> shift) for first, second in zip(texel[:3], light)] + texel[3:]
         # The pixel's alpha, and the alpha test: the same three bits, for
         # the alpha against the reference value.
         alpha, ref = self.blend_state & 0xFF, self.alpha_state & 0xFF
@@ -1297,18 +1388,22 @@ class RasterModel:
         """A pixel's texture coordinates, from its interpolants: u, v and
         the mip level, as texel() takes them."""
         q = here[-1] if self.mode & MODE_PERSP else Q_ONE
-        last = self.last_level if self.mode & MODE_MIP and self.tex_levels else 0
+        last = self.last_level if self.mode & MODE_MIP and self.wall.levels else 0
         return (*perspective(here[-3], here[-2], q), mip_level(q, self.params[P_LOD], last))
+
+    def light_point(self, here):
+        """A pixel's second texture coordinates, u2 and v2."""
+        return perspective(here[-5], here[-4], here[-1] if self.mode & MODE_PERSP else Q_ONE)
 
     @property
     def last_level(self):
         """The texture's last mip level, of one texel."""
-        return max(self.tex_nu, self.tex_nv)
+        return max(self.wall.nu, self.wall.nv)
 
     def two_levels(self):
         """Whether trilinear filtering is on: pixels take their texture
         colour from two mip levels."""
-        return bool(self.mode & MODE_TRILINEAR and self.mode & MODE_MIP and self.tex_levels)
+        return bool(self.mode & MODE_TRILINEAR and self.mode & MODE_MIP and self.wall.levels)
 
     def texture_points(self, here):
         """The texture coordinates that a pixel's colour is taken from, each
@@ -1323,39 +1418,48 @@ class RasterModel:
         u, v = perspective(here[-3], here[-2], q)
         return [(u, v, own), (u, v, smaller)], frac
 
-    def texels_around(self, u, v, level=0):
+    def filtered(self, light=False):
+        """Whether the texture (or with `light` the second one) has bilinear
+        filtering."""
+        return bool(self.light_bits & TEX2_FILTER if light else self.mode & MODE_FILTER)
+
+    def texels_around(self, u, v, level=0, light=False):
         """The memory addresses of the texels that make the texture's colour
         at u, v (which count in sixteenths of a texel of level 0, as
         perspective() gives them) in the given level: upper left, upper right, lower left,
         lower right; and the fractions to weight them by. Without filtering
-        only the upper left one counts, and the others are not given."""
-        ku, kv = level_sides(self.tex_nu, self.tex_nv, level)     # the level is 1 << ku by 1 << kv texels
+        only the upper left one counts, and the others are not given.
+        `light`: of the second texture."""
+        tex, filtered = self.light if light else self.wall, self.filtered(light)
+        ku, kv = level_sides(tex.nu, tex.nv, level)     # the level is 1 << ku by 1 << kv texels
         across, down = (1 << ku) - 1, (1 << kv) - 1
         u, v = u >> level, v >> level              # in sixteenths of this level's texels (as long as
         fu = fv = 0                                # it still has more than one that way)
-        if self.mode & MODE_FILTER:
+        if filtered:
             u, v = u - 8, v - 8                    # from the texels' corners to their centres
             fu, fv = u & 15, v & 15
         u0, v0 = u >> 4, v >> 4
         # Clamped: a whole number beyond either edge becomes the edge's, and
         # at the far edge that one itself too; the fraction becomes 0.
-        if self.tex_clamp & TEX_CLAMP_U and not 0 <= u0 < across:
+        if tex.clamp & TEX_CLAMP_U and not 0 <= u0 < across:
             u0, fu = (0 if u0 < 0 else across), 0
-        if self.tex_clamp & TEX_CLAMP_V and not 0 <= v0 < down:
+        if tex.clamp & TEX_CLAMP_V and not 0 <= v0 < down:
             v0, fv = (0 if v0 < 0 else down), 0
         u0, v0 = u0 & across, v0 & down
         u1, v1 = (u0 + 1) & across, (v0 + 1) & down
-        around = ((v0, u0), (v0, u1), (v1, u0), (v1, u1)) if self.mode & MODE_FILTER else ((v0, u0),)
-        return [(self.tex_base + texel_place(self.tex_nu, self.tex_nv, level, x, y)) & MASK for y, x in around], fu, fv
+        around = ((v0, u0), (v0, u1), (v1, u0), (v1, u1)) if filtered else ((v0, u0),)
+        return [(tex.base + texel_place(tex.nu, tex.nv, level, x, y)) & MASK for y, x in around], fu, fv
 
-    def texel(self, u, v, level=0):
+    def texel(self, u, v, level=0, light=False):
         """The texture's red, green, blue and alpha (8 bits each; 255 for a
         texture without alpha) at u, v, which count in sixteenths of a texel
-        of level 0, taken from the given level."""
-        where, fu, fv = self.texels_around(u, v, level)
+        of level 0, taken from the given level; with `light` the second
+        texture's."""
+        where, fu, fv = self.texels_around(u, v, level, light)
+        tex_format = (self.light if light else self.wall).format
         if len(where) == 1:
-            return list(texel_parts(self._mem_read(where[0]), self.tex_format))
-        t00, t01, t10, t11 = (texel_parts(self._mem_read(addr), self.tex_format) for addr in where)
+            return list(texel_parts(self._mem_read(where[0]), tex_format))
+        t00, t01, t10, t11 = (texel_parts(self._mem_read(addr), tex_format) for addr in where)
         out = []
         for part in range(4):
             upper = t00[part] * 16 + (t01[part] - t00[part]) * fu     # sixteenths
@@ -1378,7 +1482,13 @@ class BlockCache:
     """Which blocks a cache keeps: (1 << sets) places of `ways` blocks each;
     a block's place is its number's lowest bits. With more than one way, the
     block that goes is the one of its place that was used longest ago. (The
-    hardware has one way.)"""
+    hardware has one way.)
+
+    While pixels have two textures it is split in two halves, one for each:
+    a place's top bit then says which (`half`: 0 the texture's, 1 the second
+    one's), and the block's number gives the bits below. What is kept is
+    known by its whole number, so nothing has to go when the one way
+    changes to the other."""
 
     def __init__(self, sets=CACHE_SETS, ways=1):
         self.sets, self.ways = sets, ways
@@ -1387,9 +1497,14 @@ class BlockCache:
     def flush(self):
         self.kept = {}
 
-    def use(self, block):
+    def place(self, block, half=None):
+        if half is None:
+            return block % (1 << self.sets)
+        return half << (self.sets - 1) | block % (1 << (self.sets - 1))
+
+    def use(self, block, half=None):
         """Use a block; True if it has to be fetched for that."""
-        there = self.kept.setdefault(block % (1 << self.sets), [])
+        there = self.kept.setdefault(self.place(block, half), [])
         if block in there:
             there.remove(block)
             there.append(block)
@@ -1404,10 +1519,11 @@ class CachedRasterModel(RasterModel):
     """The model, and with it the blocks of TEX_BLOCK words that the
     hardware fetches. Every pixel of a textured triangle on the surface asks
     for its texels, whether the depth test then lets it pass or not; the
-    cache looks for them in the order of their addresses' lowest two bits."""
+    cache looks for them in the order of their addresses' lowest two bits.
+    With a second texture it asks for that one's after its own."""
 
-    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, sets=CACHE_SETS, ways=1):
-        super().__init__(mem, depth_words, tex_bits)
+    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, sets=CACHE_SETS, ways=1, two_textures=True):
+        super().__init__(mem, depth_words, tex_bits, two_textures)
         self.cache_sets = sets
         self.cache = BlockCache(sets, ways)
         self.fetched = []        # numbers of the blocks fetched, in order
@@ -1424,15 +1540,23 @@ class CachedRasterModel(RasterModel):
 
     def _pixel(self, x, row, here, shade, texture):
         if texture:
+            two = two_textures_on(self.mode)
             for point in self.texture_points(here)[0]:
-                where, _fu, _fv = self.texels_around(*point)
-                self.looked_up([addr // TEX_BLOCK for addr in sorted(set(where), key=lambda addr: addr & 3)])
+                self.looked_up(self._blocks(self.texels_around(*point)[0]), 0 if two else None)
+            if two:
+                self.looked_up(self._blocks(self.texels_around(*self.light_point(here), light=True)[0]), 1)
         super()._pixel(x, row, here, shade, texture)
 
-    def looked_up(self, blocks):
-        """A pixel's blocks, in the order the cache looks for them."""
+    @staticmethod
+    def _blocks(where):
+        return [addr // TEX_BLOCK for addr in sorted(set(where), key=lambda addr: addr & 3)]
+
+    def looked_up(self, blocks, half=None):
+        """The blocks of a pixel's one visit to the texture unit, in the order
+        the cache looks for them. `half`: with two textures, whose visit it
+        is (0 the texture's, 1 the second one's)."""
         for block in blocks:
-            if self.cache.use(block):
+            if self.cache.use(block, half):
                 self.fetched.append(block)
                 self.since_flush += 1
                 self.counters[FETCHED] += 1

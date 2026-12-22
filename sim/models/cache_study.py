@@ -50,7 +50,7 @@ class Noting(rm.CachedRasterModel):
         super().__init__(mem)
         self.asked = []
 
-    def looked_up(self, blocks):
+    def looked_up(self, blocks, _half=None):
         self.asked.append(blocks)
 
 
@@ -166,7 +166,7 @@ class NotingPixels(Noting):
         self.asked.append([])
         super()._pixel(*args)
 
-    def looked_up(self, blocks):
+    def looked_up(self, blocks, _half=None):
         self.asked[-1].extend(blocks)
 
 

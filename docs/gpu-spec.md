@@ -221,7 +221,7 @@ Perspective has an effect only with texture.
 | ID | Item | Status | Notes |
 | --- | --- | --- | --- |
 | TEX-01 | One texture unit | **Done** | |
-| TEX-02 | Two textures a pixel, through the one texture unit | **Planned** | For light maps: `light-maps.md`, designed 2026-12-21, nothing built. A pixel visits the unit twice; the second texture has no mip levels. Until that date this line read "two or more texture units"; those are TEX-33 now. Meanwhile a light map is a second pass with the multiplying blend mode (BLD-10) |
+| TEX-02 | Two textures a pixel, through the one texture unit | **Planned** | For light maps: `light-maps.md`, designed 2026-12-21; in the reference model and the library, not in the FPGA. A pixel visits the unit twice; the second texture has no mip levels. Until that date this line read "two or more texture units"; those are TEX-33 now. Meanwhile a light map is a second pass with the multiplying blend mode (BLD-10) |
 | TEX-33 | A second texture unit, working in the same clock | **No?** | Added 2026-12-21, split off from TEX-02. One clock a pixel in place of two; clocks are not what is short. It could follow TEX-02 with the same registers and vertices |
 | TEX-03 | Sizes 1 to 256 a side, powers of two, not only square | **Done** | `RAST_TEX_SIZE` |
 | TEX-04 | Sizes above 256 | **No?** | The per-pixel division gives 8 bits of texel |

@@ -5,7 +5,8 @@ multitexturing "at least at form which will allow lightmaps Quake1 style - will 
 split of the texture cache is the user's idea ("make texture cache shared or split on 2"), and
 the user asked for this text ("yes, write up the split cache design"). The cache's numbers are
 measured on the model (`sim/models/cache_study.py`). Clock counts and sizes marked "estimate"
-are read off the code as it is; nothing of this has been synthesised.*
+are read off the code as it is; nothing of this has been synthesised. Since the same day the
+reference model and the library have it (step 2 of "The order of the work"); the FPGA has not.*
 
 *Items of `gpu-spec.md`: TEX-02 (two textures a pixel), ATT-10 (the second texture coordinates),
 TEX-34 (the split cache), TEX-35 (how the two are combined), VTX-07 to VTX-10.*
@@ -165,7 +166,7 @@ textures on, that holds for 512 blocks of each kind; `crowded` has to count them
 | `RAST_MODE` +0x0C | 13 | Two textures. Counts only with bit 4, texture |
 | `RAST_TEX2_BASE` +0x78 | 23:6 | The light map's address, a multiple of 64 |
 | `RAST_TEX2_SIZE` +0x7C | 3:0, 7:4 | Its width and height, as powers of two |
-| | 8 | 0: it has no mip levels |
+| | 8 | Not kept, reads 0: it has no mip levels |
 | | 10:9 | Its texel format, as in `RAST_TEX_SIZE`. Its alpha is not used |
 | | 12:11 | Clamp u2, clamp v2 |
 | | 13 | Bilinear filtering of the light map |
@@ -275,6 +276,8 @@ block. None of it is measured.
    Done on 2026-12-21: `sw/host/corridor.py`, below.
 2. **The model:** the second texture, the combination, the 74-word list, the split cache in
    `BlockCache` and `CachedRasterModel`; and the library: light maps, a second `uvs`, `Textures`.
+   Done on 2026-12-21, "In the model" below. The benches of today's RTL make the model without it
+   (`two_textures=False`); steps 3 to 5 take that away again.
 3. **The cache:** the split, with its test. A fetched block must go to the half that the lookup which
    missed looks in. Two textures of the same places in turn must not fetch
    again; a change of mode in the middle must never give a wrong word.
@@ -306,6 +309,34 @@ maps' 197 fetches.
 **Clip to the view.** Clipped at the near plane only, the same picture takes 527,000 and 644,000 clocks,
 14.1 ms: walls beside the eye reach far past the screen, and the rasteriser steps over what is beside
 the target a clock a pixel (DEF-11).
+
+## In the model
+
+![The corridor in one pass, drawn by the reference model](hist/2026-12-21-light-maps-one-pass.png)
+
+`sw/host/corridor.py --model --one-pass`. From the library it is two calls more:
+
+    r.light_map(lights)                       # a Texture; twice=True for twice the product; None for none
+    r.triangle(a, b, c, uvs=..., uvs2=..., ws=...)
+
+or `load_vertices(..., uvs2=...)` and `draw_indexed()`. Triangles without `uvs2` are drawn as ever.
+`has_two_textures(link)` says whether the design can do it, and `raster.py check` tries it if so.
+
+- **Against the two passes** no part of a pixel differs by more than one of the picture's steps; 38 % of the
+  pixels do by one. The arithmetic allows two, without dithering: the first pass stores the wall in RGB565.
+- **Fetches,** a cold first frame: 355 blocks in one pass, the same as the 158 and 197 of the two. That is
+  every block once, and says little about the split. A frame after it, with nothing flushed:
+
+  | Fetches in the next frame | Two passes, shared cache | One pass, split cache |
+  | --- | --- | --- |
+  | as above | 56 | 28, all of the light maps |
+  | trilinear filtering on the walls | 102 | 28 |
+  | the eye at 400, not at 100 | 40 | 26 |
+
+  The four walls' textures (344 blocks) fit their half. The light maps' texture is 1,024 blocks, twice its
+  half, with the parts in use spread over all of it: so some collide. Packed close together, on up to
+  512 blocks (256 x 128), they would not. `Textures.crowded` says True for this scene.
+- **Clocks** the model does not know. The estimate above stands until the engine is built.
 
 ## Not in this design
 

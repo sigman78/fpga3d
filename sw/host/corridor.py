@@ -3,6 +3,7 @@
     python sw/host/corridor.py --out corridor.png           # on the board, and its picture read back
     python sw/host/corridor.py --model --out corridor.png   # on the reference model: no board
     python sw/host/corridor.py --compare                    # on both, and the pictures compared
+    python sw/host/corridor.py --one-pass                   # both textures on every pixel, where the design has that
     python sw/host/corridor.py --show walls                 # without the light maps; or `lights`, those alone
 
 Every surface has a texture of its own kind (brick, floor, ceiling, crate)
@@ -13,7 +14,8 @@ texture of 256 x 256.
 It is drawn in two passes: the walls, and then the same triangles again
 with their light maps in the multiplying blend mode (BLD-10), where the depth
 is equal. That is how a light map is drawn without a second texture on a
-pixel, and it is the picture to hold a design with one (TEX-02) against.
+pixel, and it is the picture to hold a design with one (TEX-02) against. With
+--one-pass it is drawn that way: each pixel once, its texture times its light.
 
 sim/models/cache_study.py uses the same corridor to count texture fetches.
 """
@@ -90,9 +92,10 @@ SIDES = [lambda p, s=s: (W / 2 + 4) / FOCAL * p[2] + s * p[0] for s in (1, -1)] 
         [lambda p, s=s: (H / 2 + 4) / FOCAL * p[2] + s * p[1] for s in (1, -1)]
 
 
-def draw_corridor(r, scene, eye, bind, coordinates, clip=False):
+def draw_corridor(r, scene, eye, bind, coordinates, clip=False, second=None):
     """The corridor seen from `eye` along it. `bind(texture)` chooses the
-    texture, `coordinates(a, b, part)` gives u and v at a place of a surface.
+    texture, `coordinates(a, b, part)` gives u and v at a place of a surface,
+    and `second`, the same way, those in a second texture (Raster.light_map).
     With `clip` the surfaces are clipped to the view and not only at the near
     plane: the rasteriser steps over what is beside the screen, a clock a
     pixel."""
@@ -116,9 +119,11 @@ def draw_corridor(r, scene, eye, bind, coordinates, clip=False):
         bind(texture)
         at = [(W / 2 + FOCAL * x / z, H / 2 + FOCAL * y / z, 65535 * (1 - NEAR / z)) for x, y, z, _a, _b in seen]
         uvs = [coordinates(a, b, part) for _x, _y, _z, a, b in seen]
+        uvs2 = [second(a, b, part) for _x, _y, _z, a, b in seen] if second else None
         ws = [p[2] for p in seen]
         for n in range(1, len(seen) - 1):
-            r.triangle(at[0], at[n], at[n + 1], uvs=[uvs[0], uvs[n], uvs[n + 1]], ws=[ws[0], ws[n], ws[n + 1]])
+            r.triangle(at[0], at[n], at[n + 1], uvs=[uvs[0], uvs[n], uvs[n + 1]], ws=[ws[0], ws[n], ws[n + 1]],
+                       uvs2=[uvs2[0], uvs2[n], uvs2[n + 1]] if second else None)
 
 
 def on_light_map(a, b, part):
@@ -252,42 +257,50 @@ class ModelLink:
         return [self.mem.get(addr + n, 0) for n in range(count)]
 
 
-def draw(link, show="both", eye=EYE, trilinear=False, clip=True, fmt="indexed", say=print):
+def draw(link, show="both", eye=EYE, trilinear=False, clip=True, fmt="indexed", say=print, one_pass=False, dither=True):
     """Draw the corridor into the first page and return its words. `show`:
-    "walls", "lights" or "both"."""
+    "walls", "lights" or "both"; with `one_pass` "both" is one pass with two
+    textures on every pixel."""
     g, r = Gfx(link, 0, W, H), raster.Raster(link, 0, W, H)
     r.send_as(fmt)
     scene = by_kind(corridor(len(TEXTURES)))
     textures = raster.Textures(r, 2 * W * H)
     walls = [textures.add(make()) for make in TEXTURES]
-    lights = textures.add(light_maps(scene), levels=False)
+    lights = textures.add(light_maps(scene), levels=False, light=True)
     g.clear(0)
     g.show()
     r.fog(False)
     r.blend(False)
     r.filter(True)
-    r.dither(True)
+    r.dither(dither)
     r.near_plane(NEAR)
     r.clear_depth()
 
-    def one_pass(name, bind, coordinates):
+    def draw_all(name, bind, coordinates, second=None):
         r.sync()
         r.clear_stats()
-        draw_corridor(r, scene, eye, bind, coordinates, clip)
+        draw_corridor(r, scene, eye, bind, coordinates, clip, second)
         n = r.stats()
         say(f"{name}: {n['triangles']} triangles, {n['pixels']} pixels, {n['written']} written, {n['fetched']} blocks fetched"
             + (f", {n['clocks']} clocks: {n['clocks'] / max(1, n['pixels']):.2f} a pixel" if n["clocks"] else ""))
 
+    if show == "both" and one_pass:
+        r.trilinear(trilinear)
+        r.light_map(lights)
+        draw_all("walls with their light maps", lambda n: r.texture(walls[n]), lambda a, b, _part: (a, b), on_light_map)
+        r.light_map(None)
+        r.trilinear(False)
+        return link.mem_read(0, W * H)
     if show in ("walls", "both"):
         r.trilinear(trilinear)
         r.depth(func="less")
-        one_pass("walls", lambda n: r.texture(walls[n]), lambda a, b, _part: (a, b))
+        draw_all("walls", lambda n: r.texture(walls[n]), lambda a, b, _part: (a, b))
     r.trilinear(False)
     if show == "both":
         r.depth(write=False, func="equal")
         r.blend(True, mode="multiply")
     if show in ("lights", "both"):
-        one_pass("light maps", lambda _n: r.texture(lights), on_light_map)
+        draw_all("light maps", lambda _n: r.texture(lights), on_light_map)
     r.blend(False, mode="over")
     r.depth(func="less")
     r.sync()
@@ -305,11 +318,12 @@ def save(words, path):
 def main():
     from hostlink import HostLink
 
-    parser = argparse.ArgumentParser(description="A corridor with light maps, drawn in two passes.")
+    parser = argparse.ArgumentParser(description="A corridor with light maps, drawn in two passes or in one.")
     parser.add_argument("--port", default="/dev/ttyUSB0")
     parser.add_argument("--show", choices=("both", "walls", "lights"), default="both")
     parser.add_argument("--eye", type=float, default=EYE, help=f"how far along the corridor the eye is (default {EYE})")
     parser.add_argument("--trilinear", action="store_true", help="trilinear filtering on the walls")
+    parser.add_argument("--one-pass", action="store_true", help="walls and light maps together, with two textures on every pixel")
     parser.add_argument("--no-clip", action="store_true",
                         help="surfaces clipped at the near plane only: they reach far past the screen, which takes time")
     parser.add_argument("--out", metavar="FILE", help="save the picture")
@@ -319,15 +333,18 @@ def main():
 
     what = (args.show, args.eye, args.trilinear, not args.no_clip)
     if args.model:
-        words = draw(ModelLink(), *what)
+        words = draw(ModelLink(), *what, one_pass=args.one_pass)
     else:
         with HostLink(args.port) as link:
             if not raster.has_blend_modes(link) or not raster.has_depth_state(link):
                 sys.exit("the design on the board has no multiplying blend mode")
+            if args.one_pass and not raster.has_two_textures(link):
+                sys.exit("the design on the board has one texture a pixel: leave --one-pass out, or add --model")
             fmt = raster.format_of(link)
-            words = draw(link, *what, fmt=fmt)
+            words = draw(link, *what, fmt=fmt, one_pass=args.one_pass)
         if args.compare:
-            wrong = sum(a != b for a, b in zip(words, draw(ModelLink(), *what, fmt=fmt, say=lambda _text: None)))
+            wrong = sum(a != b for a, b in zip(words, draw(ModelLink(), *what, fmt=fmt, one_pass=args.one_pass,
+                                                          say=lambda _text: None)))
             print(f"{wrong} of {len(words)} pixels differ from the model's" if wrong else "the same as the model's, every pixel")
             if wrong:
                 return 1

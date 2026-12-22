@@ -507,7 +507,7 @@ block rather than stepped per row. Before any hardware: the tests' model that pr
 (`CachedRasterModel` in `sim/models/raster_model.py`) can replay a scene's pixels in another order
 and count the fetches for each cache size, which says what there is to gain.
 
-Designed on 2026-12-21, not built: **light maps**, a second texture on a pixel (TEX-02, TEX-34;
+Designed on 2026-12-21, in the reference model and the library but not in the FPGA: **light maps**, a second texture on a pixel (TEX-02, TEX-34;
 `docs/light-maps.md`). A pixel visits the one texture unit twice, and while two textures are on each
 has half of the texture cache. The first step needs no hardware: a reference picture in two passes
 with the multiplying blend mode.
