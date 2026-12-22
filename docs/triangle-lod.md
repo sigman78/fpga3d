@@ -112,4 +112,4 @@ Without mip levels, and in the demo, nothing changes: the demo's 104 triangles a
 
 ## Not done
 
-- Mip levels for the second texture.
+- Mip levels for the second texture (TEX-36): `second-texture-mip-levels.md`.

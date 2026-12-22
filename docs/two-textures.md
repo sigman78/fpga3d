@@ -474,7 +474,7 @@ the first. A light map that is added makes nearly everything white.)
 - **A mix by the second texture's alpha,** for decals: it needs that alpha kept and about three multipliers more.
   Bit 16 of `RAST_TEX2_SIZE` is free for it. Ways to combine a texture with the pixel's colour are TEX-26.
 - **Mip levels for the second texture,** which a detail texture would want. They need a triangle LOD of
-  their own, and bit 8 of `RAST_TEX2_SIZE` is kept for them.
+  their own, and bit 8 of `RAST_TEX2_SIZE` is kept for them. Designed: `second-texture-mip-levels.md`.
 - **A flush of one half.** Light maps that change every frame would want it. What it must not miss: a
   light map drawn as an ordinary texture can be in either half.
 - **Lit surfaces made once and kept,** which is what Quake 1's own renderer did: the wall's texture

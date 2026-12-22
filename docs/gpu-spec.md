@@ -254,6 +254,7 @@ Perspective has an effect only with texture.
 | TEX-31 | Texture cache, flushed by command after a change | **Done** | `RAST_CTRL` bit 1 |
 | TEX-34 | Texture cache split in two halves, one for each texture, while two are on | **Done** | Added 2026-12-21, with TEX-02; on the board 2026-12-22. No block RAM more; one texture still has all of it. Measured on the model against a shared cache: `two-textures.md` |
 | TEX-35 | Two textures combined: modulate, modulate 2x, add, add signed | **Done** | Added 2026-12-21, with TEX-02; the two sums the same day; on the board 2026-12-22. A mix by the second texture's alpha is not in it; room is kept for it |
+| TEX-36 | Mip levels for the second texture | **Planned** | Added 2026-12-22. For detail textures, which are drawn small nearly everywhere; light maps do not need them. Its own triangle LOD, LOD bias and trilinear filtering. Designed: `second-texture-mip-levels.md` |
 | TEX-32 | Cube maps, 3D textures, projected textures, bump maps | **No?** | |
 
 ## 8. Fog
@@ -352,7 +353,7 @@ frame with overlapping setup (SPD-08, SPD-09, SPD-12); more pixels a clock (SPD-
 1. BLD-11: configurable blend factors, only if something needs a combination that none of
    the four blend modes gives.
 2. TEX-26: a colour combine register (add, decal, texture alpha only).
-3. GEO-18: mip level selection entirely in the FPGA. The index stream is then only indices.
+3. TEX-36: mip levels for the second texture, for detail textures.
 4. DEP-08, DEP-12: depth bias, its constant and its slope-scaled term (the choices are in
    section 4).
 5. TEX-17: separate filters for enlarging and reducing.
