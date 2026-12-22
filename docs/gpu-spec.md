@@ -85,7 +85,7 @@ does triangle setup itself and has a small vertex buffer with indexed lists, str
 | LIM-10 | Mip levels | all, down to 1x1: up to 9 |
 | LIM-11 | Texture units | 1 |
 | LIM-12 | Texture address | a multiple of 64 words |
-| LIM-13 | Texture cache | 65,536 texels (1,024 blocks of 64), direct mapped |
+| LIM-13 | Texture cache | 65,536 texels (1,024 blocks of 64), direct mapped. With two textures on (TEX-34, planned): 512 blocks for each |
 | LIM-14 | Fog table | 64 entries |
 | LIM-15 | Alpha | 8 bits |
 
@@ -188,7 +188,7 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | ATT-07 | Perspective-correct colour | | | **Planned**, for later, with vertex alpha (decided 2026-12-21): colour through the per-pixel division like u and v. Three more multiplier blocks, no clocks a pixel, 30 to 55 clocks of setup more; 1/w then goes with perspective, not with texture, a seventh vertex combination |
 | ATT-08 | Specular colour (added after the texture) | | | **No?** |
 | ATT-09 | Fog amount per vertex | | | **No?** Fog is by depth, per pixel |
-| ATT-10 | Second set of texture coordinates | | | **No?** One texture unit |
+| ATT-10 | Second set of texture coordinates u2, v2 | signed 16.16 texels | as u and v, with the same 1/w | **Planned** (2026-12-21): for light maps, `light-maps.md` |
 
 **Vertex combinations.** Which attributes a vertex has follows from the render state, not from
 a vertex format of its own:
@@ -201,8 +201,12 @@ a vertex format of its own:
 | VTX-04 | on | on | off | x, y, z, colour, u, v | 9 |
 | VTX-05 | off | on | on | x, y, z, u, v, 1/w | 9 |
 | VTX-06 | on | on | on | x, y, z, colour, u, v, 1/w | 11 |
+| VTX-07 | off | two | off | x, y, z, u, v, u2, v2 | 11 |
+| VTX-08 | on | two | off | x, y, z, colour, u, v, u2, v2 | 13 |
+| VTX-09 | off | two | on | x, y, z, u, v, 1/w, u2, v2 | 13 |
+| VTX-10 | on | two | on | x, y, z, colour, u, v, 1/w, u2, v2 | 15 |
 
-All six are **Done**. Without shading every pixel has the constant colour `RAST_COLOR`.
+VTX-01 to VTX-06 are **Done**; VTX-07 to VTX-10 are **Planned**, with ATT-10. Without shading every pixel has the constant colour `RAST_COLOR`.
 Perspective has an effect only with texture.
 
 | ID | Item | Status | Notes |
@@ -217,7 +221,8 @@ Perspective has an effect only with texture.
 | ID | Item | Status | Notes |
 | --- | --- | --- | --- |
 | TEX-01 | One texture unit | **Done** | |
-| TEX-02 | Two or more texture units | **No?** | Light maps would be a second pass with a multiplying blend (BLD-10) |
+| TEX-02 | Two textures a pixel, through the one texture unit | **Planned** | For light maps: `light-maps.md`, designed 2026-12-21, nothing built. A pixel visits the unit twice; the second texture has no mip levels. Until that date this line read "two or more texture units"; those are TEX-33 now. Meanwhile a light map is a second pass with the multiplying blend mode (BLD-10) |
+| TEX-33 | A second texture unit, working in the same clock | **No?** | Added 2026-12-21, split off from TEX-02. One clock a pixel in place of two; clocks are not what is short. It could follow TEX-02 with the same registers and vertices |
 | TEX-03 | Sizes 1 to 256 a side, powers of two, not only square | **Done** | `RAST_TEX_SIZE` |
 | TEX-04 | Sizes above 256 | **No?** | The per-pixel division gives 8 bits of texel |
 | TEX-05 | Sizes that are not powers of two | **No?** | |
@@ -247,6 +252,8 @@ Perspective has an effect only with texture.
 | TEX-29 | Upload | **Done** | Block write to `MEM_DATA`, 150,000 words a second |
 | TEX-30 | Mip levels made | **Done** | By the library on the PC |
 | TEX-31 | Texture cache, flushed by command after a change | **Done** | `RAST_CTRL` bit 1 |
+| TEX-34 | Texture cache split in two halves, one for each texture, while two are on | **Planned** | Added 2026-12-21, with TEX-02. No block RAM more; one texture still has all of it. Measured on the model against a shared cache: `light-maps.md` |
+| TEX-35 | Two textures combined: their product, or twice their product stopped at white | **Planned** | Added 2026-12-21, with TEX-02. Others would go with TEX-26 |
 | TEX-32 | Cube maps, 3D textures, projected textures, bump maps | **No?** | |
 
 ## 8. Fog
@@ -338,7 +345,9 @@ scissor rectangle; clamp addressing for each of u and v; a capability and versio
 
 **Planned:** vertex alpha (ATT-06, BLD-09) and, with it, perspective-correct colour (ATT-07);
 640x480 with its depth buffer (TGT-04, DEP-07); a faster link (CMD-08); 10,000 triangles a
-frame with overlapping setup (SPD-08, SPD-09, SPD-12); more pixels a clock (SPD-10).
+frame with overlapping setup (SPD-08, SPD-09, SPD-12); more pixels a clock (SPD-10); light maps, a
+second texture on a pixel, with the texture cache split between the two (TEX-02, TEX-34, TEX-35,
+ATT-10, VTX-07 to VTX-10; designed in `light-maps.md`).
 
 **Missing**, in the order proposed for the plan:
 
@@ -367,8 +376,8 @@ library does it).
 | Target | TGT-14, TGT-15, TGT-16, TGT-17, TGT-19, TGT-20 | colour write masks; destination alpha; 24- or 32-bit colour; logic operations; anti-aliasing; stencil (with BLD-03, BLD-13) |
 | Depth | DEP-09, DEP-10, DEP-11, DEP-13, DEP-14 | a W buffer; 24- or 32-bit depth; a depth buffer for each target; limits on the depth bias; depth bias by kind of primitive |
 | Geometry | GEO-06, GEO-07 | points and lines; quads and polygons |
-| Attributes | ATT-08, ATT-09, ATT-10 | specular colour; fog amount per vertex (with FOG-05); a second set of texture coordinates |
-| Texturing | TEX-02, TEX-04, TEX-05, TEX-09, TEX-10, TEX-13, TEX-14, TEX-22, TEX-27, TEX-32 | a second texture unit; textures above 256 or not powers of two; 8-bit and compressed texel formats; mirror addressing and border colour; anisotropic filtering; texture colour key; cube, 3D, projected and bump maps |
+| Attributes | ATT-08, ATT-09 | specular colour; fog amount per vertex (with FOG-05) |
+| Texturing | TEX-33, TEX-04, TEX-05, TEX-09, TEX-10, TEX-13, TEX-14, TEX-22, TEX-27, TEX-32 | a second texture unit; textures above 256 or not powers of two; 8-bit and compressed texel formats; mirror addressing and border colour; anisotropic filtering; texture colour key; cube, 3D, projected and bump maps |
 | Fog | FOG-04 | fog by distance |
 | Blending | BLD-12 | subtractive blending |
 | 2D unit | BLT-04 | stretched copies, lines, text and raster operations |
