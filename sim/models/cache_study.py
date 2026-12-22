@@ -77,7 +77,7 @@ def study(name, draw, frames=2):
     `mem` if frame is 0). Returns the lines to print."""
     mem = {}
     model = Noting(mem)
-    r = raster.Raster(Link(model), 0, W, H)
+    r = raster.Raster(Link(model), 0, W, H, fmt="pc_setup")
     r.dither(True)
     r.filter(True)
     asked = []
@@ -292,7 +292,7 @@ SPLIT_TRICKS = [
 def trick_study(name, draw, frames=3):
     """A scene with one texture on a pixel, on the caches that are not split."""
     model = Noting({})
-    r = raster.Raster(Link(model), 0, W, H)
+    r = raster.Raster(Link(model), 0, W, H, fmt="pc_setup")
     r.filter(True)
     drawn = []
     for frame in range(frames):
@@ -315,7 +315,7 @@ def light_study(name, size, textures, in_order=False, trilinear=False, frames=3,
     pixel by pixel: the order in which one texture unit that each pixel
     visits twice would ask. Returns the lines to print."""
     model = NotingPixels({})
-    r = raster.Raster(Link(model), 0, W, H)
+    r = raster.Raster(Link(model), 0, W, H, fmt="pc_setup")
     r.filter(True)
     start = 2 * W * H
     room = raster.texture_room(size, True)

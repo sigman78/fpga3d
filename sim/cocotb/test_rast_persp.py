@@ -4,8 +4,8 @@ The module is a pipeline: three numbers in, three out 20 clocks later, a new
 set in every clock. The test feeds it a new set every clock and compares what
 comes out with `perspective`, `mip_level` and `mip_levels` in the reference model
 (sim/models/raster_model.py), which sim/cocotb/test_raster_model.py in turn
-compares with exact fractions. The triangle's LOD base and last mip level
-(`base` and `last`) change with every set here, which they never do in the
+compares with exact fractions. The triangle LOD, whether it is a fixed level, and
+the last mip level (`base`, `fixed` and `last`) change with every set here, which they never do in the
 rasteriser: each pixel must come out with those it went in with.
 
 The reciprocal inside has only 32768 different inputs, so one test goes
@@ -31,18 +31,18 @@ LATENCY = 20
 M32 = 0xFFFFFFFF
 
 
-def expected(s, t, q, base, last, up=0):
+def expected(s, t, q, base, last, up=0, fixed=0):
     """u, v, the mip level and how far it is to the next, as the model has
     them; with `up`, for the level after the pixel's own."""
-    own, after, frac = rm.mip_levels(q, base, last)
-    assert own == rm.mip_level(q, base, last)
+    own, after, frac = rm.mip_levels(q, base, last, fixed)
+    assert own == rm.mip_level(q, base, last, fixed)
     level = after if up else own
     return [part >> level for part in rm.perspective(s, t, q)] + [level, frac]
 
 
 async def run(dut, inputs, levels=None):
     """Give the module one (s, t, q) per clock and check every result.
-    `levels` gives (base, last, up) for a q; without it there are no mip
+    `levels` gives (base, last, up, fixed) for a q; without it there are no mip
     levels. Returns the number of results checked, and the levels seen.
     run.fractions and run.raised are the fractions seen and the number of
     results where `up` made the level another."""
@@ -57,19 +57,20 @@ async def run(dut, inputs, levels=None):
             was = on_the_way.popleft()
             got = [dut.u.value.to_signed(), dut.v.value.to_signed(), int(dut.level.value), int(dut.frac.value)]
             assert got == expected(*was), (f"s {was[0]:#x}, t {was[1]:#x}, q {was[2]:#x}, base {was[3]:#x}, "
-                                           f"last {was[4]}, up {was[5]}")
+                                           f"last {was[4]}, up {was[5]}, fixed {was[6]}")
             seen.add(got[2])
             run.fractions.add(got[3])
-            run.raised += got[2] != rm.mip_level(*was[2:5])
+            run.raised += got[2] != rm.mip_level(*was[2:5], was[6])
             checked += 1
-        base, last, up = levels(q) if levels else (0, 0, 0)
+        base, last, up, fixed = levels(q) if levels else (0, 0, 0, 0)
         dut.s.value = s & M32
         dut.t.value = t & M32
         dut.q.value = q & M32
         dut.base.value = base
         dut.last.value = last
         dut.up.value = up
-        on_the_way.append((s, t, q, base, last, up))
+        dut.fixed.value = fixed
+        on_the_way.append((s, t, q, base, last, up, fixed))
     return checked, seen
 
 
@@ -116,22 +117,25 @@ async def any_numbers(dut):
 
 @cocotb.test()
 async def levels(dut):
-    """The mip level: any Q with any LOD base for the triangle, and LOD bases
+    """The mip level: any Q with any triangle LOD, and triangle LODs
     that put the pixel just at the border between two levels, where one
     sixteenth more or less decides; levels below 0 and above the last.
     Half the pixels ask for the level after their own: that is one more,
     but not after the last level and not below level 0; and every pixel says
-    how far it is between its own level and the next, which is 0 there."""
+    how far it is between its own level and the next, which is 0 there. A
+    third of the pixels have a fixed level: any, whatever their Q."""
     rng = random.Random(4)
 
     def near_a_border(q):
         last = rng.choice([0, 1, 3, 8, 8, 8, 15])
         up = rng.getrandbits(1)
+        if rng.random() < 0.33:
+            return rng.choice([rng.getrandbits(16), rng.randint(-20, 200) & 0xFFFF]), last, up, 1
         if rng.random() < 0.1:
-            return rng.getrandbits(16), last, up
-        # An LOD base that brings this q to a whole level, or just beside it.
+            return rng.getrandbits(16), last, up, 0
+        # A triangle LOD that brings this q to a whole level, or just beside it.
         level = rng.randint(-2, 10)
-        return (16 * level - rm.mip_lod(q, 0) + rng.choice([-1, 0, 0, 1, rng.randint(-20, 20)])) & 0xFFFF, last, up
+        return (16 * level - rm.mip_lod(q, 0) + rng.choice([-1, 0, 0, 1, rng.randint(-20, 20)])) & 0xFFFF, last, up, 0
 
     def inputs():
         for q in [0, 1, 2, 3, M32, 1 << 31, (1 << 31) - 1, rm.Q_ONE, 0xFC000000, 0x83FFFFFF, 0x84000000] * 30:
@@ -168,6 +172,7 @@ async def no_perspective(dut):
         if i < len(values):
             dut.s.value, dut.t.value, dut.q.value = values[i]
             dut.base.value, dut.last.value, dut.up.value = 0xFFFF, 0, 0
+            dut.fixed.value = 0
 
 
 def test_rast_persp():

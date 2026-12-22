@@ -210,7 +210,7 @@ class Fixed(Whole):
         return self.rounded(super().perspective(uvs, ws, wrap))
 
     def for_mip(self, parts):
-        """The LOD base stays the PC's in this study: from the values as they were."""
+        """The triangle LOD stays the PC's in this study: from the values as they were."""
         return self.unrounded
 
     def plane(self, a, b, c, part, x, row, step, bias):
@@ -435,7 +435,7 @@ def demo_triangles(frames):
 
     raster.triangle_words = note
     try:
-        r = raster.Raster(Nowhere(), 0, cache_study.W, cache_study.H)
+        r = raster.Raster(Nowhere(), 0, cache_study.W, cache_study.H, fmt="pc_setup")
         r.trilinear(True)
         for frame in range(frames):
             cache_study.demo(r, {}, 7 * frame)
@@ -503,7 +503,7 @@ def compare(name, calls):
 
     base, thin = worst(exact)
     print(f"\n{name}: {len(calls)} triangles ({thin} of their values have a step that does not fit 32 bits and are left out of 'value')")
-    print(f"  {'':10} same words   largest difference of a word (2**-16)     value: largest error at a vertex (2**-16)   LOD base")
+    print(f"  {'':10} same words   largest difference of a word (2**-16)     value: largest error at a vertex (2**-16)   triangle LOD")
     print(f"  {'':10}              {'depth':>10} {'colour':>10} {'texture':>12}     {'depth':>10} {'colour':>10} {'texture':>12}     differs")
     print(f"  {'exact':10} {'':12} {'':10} {'':10} {'':12}     {base['depth']:10.1f} {base['colour']:10.1f} {base['texture']:12.1f}")
     print(f"  {'':10} longest number: {whole.longest} bits")
@@ -563,7 +563,7 @@ def pictures(name, scene, frames):
     def draw(way, frame):
         mem = {}
         model = rm.RasterModel(mem)
-        r = raster.Raster(cache_study.Link(model), 0, cache_study.W, cache_study.H)
+        r = raster.Raster(cache_study.Link(model), 0, cache_study.W, cache_study.H, fmt="pc_setup")
         r.dither(True)
         r.filter(True)
         r.trilinear(True)

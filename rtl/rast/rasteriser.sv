@@ -76,6 +76,8 @@ module rasteriser #(
     logic [3:0]           dst_turns;
     logic                 depth_test, depth_write, shade, dither, texture, filter, persp, mip, morton, fog;
     logic                 trilin;
+    logic                 lod_fixed;
+    logic signed [11:0]   tex_lod;
     logic [2:0]           depth_func;
     logic                 blend;
     logic [1:0]           blend_mode;

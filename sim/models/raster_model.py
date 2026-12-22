@@ -66,8 +66,9 @@ They are read only, and a write to one does nothing.
                  parameter word or a command changes its meaning, so that
                  a program written for the version before would draw
                  something else; a new capability alone does not change it.
-                 (2 since mode bit 11 alone turns triangle setup on. In
-                 version 1 it was edge setup, and bit 12 attribute setup.)
+                 (2 since mode bit 11 alone turns triangle setup on, and
+                 triangle setup makes the triangle LOD, which was a word
+                 sent with each triangle before.)
                  [23:0] a bit for each capability that a design might not
                  have (CAP_...): this model has the first ten, or the
                  first nine if it is made without the second texture
@@ -79,8 +80,6 @@ They are read only, and a write to one does nothing.
                  vertex buffer (8: 256), [15:12] the words that a texture's
                  address is a multiple of (6: 64).
     DEPTH_WORDS  the words of the depth buffer (76,800).
-
-A design from before these registers reads 0 in all three: version 0.
 
 With the depth test on, it
 is drawn only if its depth passes the depth compare function against the
@@ -354,8 +353,8 @@ and in the direction in which the texture is squeezed most, very nearly
 
 (w times as far away, a surface is w times smaller, and it is also seen at
 a flatter angle, which squeezes it by w once more.) The LOD (level of
-detail: which mip level) is the log2 of that. So the PC sends one word for
-the triangle, the LOD base `base`, and each pixel adds minus twice the log2
+detail: which mip level) is the log2 of that. So there is one word for the
+triangle, the triangle LOD `base`, and each pixel adds minus twice the log2
 of its Q, in sixteenths of a level (`mip_level` below):
 
     lod   = base + 32 * n - f
@@ -364,12 +363,22 @@ of its Q, in sixteenths of a level (`mip_level` below):
 n is the number of Q's leading zeros, which the division has counted
 already, and f the 5 bits below the first 1 of Q: Q is m * 2**(31 - n)
 with m from 1 to 2, so minus twice its log2 is 2 * n - 2 * log2(m) - 62,
-log2(m) is taken as m - 1, and the 62 is the PC's to put into `base`. That
+log2(m) is taken as m - 1, and the 62 is in `base` already. That
 m - 1 is right at both ends and 0.086 too small in between, so a level can
 begin up to a sixth of a level early. `base` is a signed 16-bit word.
 Without perspective Q is 2**28 for every pixel and the level is the same
 for the whole triangle: (base + 96) // 16. If the texture is there
 without its mip levels, the level is 0 whatever the mode.
+
+Triangle setup makes the triangle LOD (`triangle_lod_word` below;
+docs/triangle-lod.md; in the hardware it is rtl/rast/rast_triangle_lod.sv).
+In a list of edge parameters and gradients (mode bit 11 off) it is a word of
+the list. The register TEX_LOD changes the choice:
+
+    TEX_LOD    [11:0] signed, in sixteenths of a level: the LOD bias, which
+               triangle setup adds to the triangle LOD; or, with
+               [12] a fixed level: this is the LOD of every pixel, whatever
+               its Q and the triangle LOD, in every kind of list
 
 u and v then count in texels of that level: both are shifted right by the
 level before anything else is done with them.
@@ -404,7 +413,7 @@ The parameter list
     43..54   S, T, six words each: only with texture on. Without
              perspective they are u and v in 16.16 fixed point
     55..60   Q, six words: only with texture and perspective on
-    61       the LOD base, signed, in sixteenths of a level: only with
+    61       the triangle LOD, signed, in sixteenths of a level: only with
              texture and mip levels on
     62..73   S2, T2, six words each, as S and T: only with a second texture
 The words that the mode leaves out are not sent: after word 24 comes word 43
@@ -425,7 +434,7 @@ With mode bit 11 (triangle setup) the list has the triangle's three vertices,
 and the hardware works out the words that the drawing goes by. The list
 begins with the three positions, in place of words 0 to 18; after them comes
 each interpolated attribute as it is at the three vertices. (Bit 12 is not
-kept. In version 1 it was attribute setup, and bit 11 edge setup alone.)
+kept.)
 
     0, 1     x and y of the top vertex, in sixteenths of a pixel (signed)
     2, 3     of the middle vertex
@@ -439,13 +448,13 @@ kept. In version 1 it was attribute setup, and bit 11 edge setup alone.)
              there, signed, 16.16 (without perspective: u)
     49..54   T, the same (without perspective: v)
     55..60   with texture and perspective: Q, the same but not signed
-    61       with texture and mip levels: the LOD base, as ever
     62..67   with a second texture: S2 at the three vertices, as S
     68..73   T2, the same
 
 After word 5 comes word 19, after word 21 word 25 or 43 or the end, after
-word 30 word 43 or the end; the rest as in the other list. The list ends
-with the last word that the mode has: 21, 30, 54, 60, 61 or 73.
+word 30 word 43 or the end; the rest as in the other list, but that word 61
+is never sent. The list ends with the last word that the mode has: 21, 30,
+54, 60 or 73.
 
 Then edge setup makes words 0 to 18 from words 0 to 5 (`edge_setup_words`
 below). The triangle is rejected (nothing is drawn, and no triangle counted)
@@ -453,6 +462,9 @@ if the vertices are not in order from top to bottom (by y; either order for
 two with the same y), if no row's centre is between the top and the bottom
 vertex on the surface, or if the three are on one line (a degenerate
 triangle). The surface's height is the DST_SIZE register's at that moment.
+
+With texture and mip levels on the triangle LOD is made from words 0 to 5
+and 43 to 60, and is word 61 (`triangle_lod_word`).
 
 Attribute setup follows (`attr_setup_words` below). It makes for each
 attribute the six words in its usual place (19 to 24 for depth, and so on),
@@ -503,9 +515,7 @@ The rasteriser has a vertex buffer of 256 vertices, 16 words each:
                dropped.
     INDEX      write [7:0]: the index of a vertex in the vertex buffer; with
                [15], a primitive restart before it. The index that completes
-               a triangle starts it; or, with texture and mip levels on
-               then, the word written to INDEX after it does: the LOD base
-               for that triangle (all 16 bits, as the list's word 61).
+               a triangle starts it.
 
 An indexed triangle is drawn like a list of three vertices, whatever mode
 bit 11 says, and the list is made of its three vertices in the vertex
@@ -555,6 +565,9 @@ CAP_SCISSOR = 1 << 6     # SCISSOR_MIN, SCISSOR_MAX
 CAP_CLAMP = 1 << 7       # TEX_SIZE bits 11 and 12: clamped texture coordinates
 CAP_BLEND_MODES = 1 << 8  # BLEND bit 10: the multiplying and the premultiplied blend modes
 CAP_TWO_TEXTURES = 1 << 9  # MODE bit 13, TEX2_BASE, TEX2_SIZE: a second texture on a pixel
+TEX_LOD = 0x80           # [11:0] the LOD bias or the fixed level, signed, in sixteenths of a level; [12] it is a fixed level
+LOD_FIXED = 1 << 12
+TEX_LOD_MASK = 0x1FFF
 CAPS_ALL = 0x3FF         # this model has all of them, unless it is made without the last
 SCISSOR_MIN = 0x60       # the scissor rectangle: [10:0] its left column, [26:16] its top row
 SCISSOR_MAX = 0x64       #   [10:0] the first column right of it, [26:16] the first row below it
@@ -717,7 +730,9 @@ def last_word(mode):
     if two_textures_on(mode):
         return P_V2 + 5
     if mode & MODE_TEXTURE:
-        return P_LOD if mode & MODE_MIP else P_Q + 5 if mode & MODE_PERSP else P_V + 5
+        if mode & MODE_MIP and not mode & MODE_SETUP:
+            return P_LOD
+        return P_Q + 5 if mode & MODE_PERSP else P_V + 5
     if mode & MODE_SETUP:
         return P_R + 5 if mode & MODE_SHADE else P_Z + 2
     return P_B + 5 if mode & MODE_SHADE else P_Z + 5
@@ -737,13 +752,13 @@ def next_place(count, mode):
     if count == P_Z + 5 and not mode & MODE_SHADE:
         return P_U
     if count == P_V + 5 and not mode & MODE_PERSP or count == P_Q + 5:
-        return P_U2 if two_textures_on(mode) and not mode & MODE_MIP else P_LOD
+        return P_LOD if mode & MODE_MIP and not vertices else P_U2
     return count + 1
 
 
 def list_length(mode):
     """How many parameter words a triangle has in this mode."""
-    texture = ((18 if mode & MODE_PERSP else 12) + (1 if mode & MODE_MIP else 0)
+    texture = ((18 if mode & MODE_PERSP else 12) + (1 if mode & MODE_MIP and not mode & MODE_SETUP else 0)
                + (12 if two_textures_on(mode) else 0)) if mode & MODE_TEXTURE else 0
     if mode & MODE_SETUP:
         return 9 + (6 if mode & MODE_SHADE else 0) + texture
@@ -924,12 +939,11 @@ def scaled_q(ws):
     return [(w << n) & M32 for w in ws]
 
 
-def assemble(vertices, mode, lod_base=0):
+def assemble(vertices, mode):
     """Primitive assembly: the words of a list of per-vertex attributes,
     made of three vertices from the vertex buffer (each its words, as many as
     the mode has or more, in the order their indices came): {place: word}, and whether
-    sorting them changed the winding. `lod_base`: the LOD base, for a mode
-    that has it."""
+    sorting them changed the winding."""
     order, swapped = sort_by_y([(vert[V_X], vert[V_Y]) for vert in vertices])
     vertices = [vertices[i] for i in order]
     words = {}
@@ -948,9 +962,86 @@ def assemble(vertices, mode, lod_base=0):
         for place, values in made.items():
             for k, value in enumerate(values):
                 words[place + 2 * k], words[place + 2 * k + 1] = value & M16, value >> 16
-        if mode & MODE_MIP:
-            words[P_LOD] = lod_base & M16
     return words, swapped
+
+
+# What is added to 512 * the log2 of a length in `triangle_lod_word`: 16 / 3 (the
+# sixteenths of a pixel, and the middle being a third of three vertices), 2**12 (u is
+# 4096 * S / Q) and 2**-62 (see "Which mip level"); less 0.086, half of how far the
+# log2 of a pixel's Q is out at the most.
+LOD_CONSTANT = -24408
+# How much log2(1 + f) is above f, in 1/256, by the upper 5 bits of f.
+LOG2_MORE = (2, 5, 8, 10, 13, 15, 16, 18, 19, 20, 21, 21, 22, 22, 22, 22,
+             22, 21, 21, 20, 19, 18, 17, 15, 14, 12, 11, 9, 7, 5, 3, 1)
+
+
+def log2_256(x):
+    """log2 of a number above 0, in 1/256: the place of its first 1, the 8
+    bits below that as the fraction, and what that is too small by."""
+    n = x.bit_length() - 1
+    f = (x << 8 >> n) & 255
+    return 256 * n + f + LOG2_MORE[f >> 3]
+
+
+def bits_above(numbers, bits):
+    """By how many bits to shift all of these to the right so that the
+    largest has no more than `bits`, and a sign."""
+    return max(max((x if x >= 0 else ~x).bit_length() for x in numbers) - bits, 0)
+
+
+def triangle_lod_word(verts, stq, nearest, tex_lod):
+    """The triangle LOD: the log2 of how many texels a step of one pixel
+    crosses at the triangle's middle, to the right or down, whichever is
+    more, counted from Q = 2**31; a signed 16-bit word in sixteenths of a
+    level.
+
+    `verts` are the six words of the vertex positions, `stq` S, T and Q at
+    the three vertices as they are in the list, words of 32 bits (Q is not
+    signed; without perspective it is 2**28). `nearest`: pixels take the
+    nearest mip level (no trilinear filtering), so half a level is added:
+    they round down. `tex_lod`: the register, for its LOD bias.
+
+    Whole numbers only (docs/triangle-lod.md). For vertices i and j
+
+        m = S_i * Q_j - S_j * Q_i        in full, 65 bits
+
+    (and the same with T) is Q_i * Q_j times how far apart they are in the
+    texture. One of (Q_i + Q_j + 1) // 2 or less can be all from S and T
+    having been rounded, and counts as 0. With (i, j) = (a, b), (b, c), (c, a)
+
+        n = the sum of three m, each times (y_i + y_j - 2 * the third one's y)
+
+    is 3 * area times the change of u (or v) for a step to the right, but
+    for a power of 2; with x in place of y, for a step down. Before the products with m, all six m are
+    shifted right by the same number of bits so that the largest has 17 and
+    a sign; so are the four n before they are squared."""
+    (ax, ay), (bx, by), (cx, cy) = ((signed16(verts[i]), signed16(verts[i + 1])) for i in (0, 2, 4))
+    area = abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay))
+    pairs = ((0, 1), (1, 2), (2, 0))
+    s, t = ([signed32(part) for part in parts] for parts in stq[:2])
+    q = [part & M32 for part in stq[2]]
+    ms = []
+    for part in (s, t):
+        for i, j in pairs:
+            m = part[i] * q[j] - part[j] * q[i]
+            ms.append(0 if abs(m) <= (q[i] + q[j] + 1) >> 1 else m)
+    shift = bits_above(ms, 17)
+    ms = [m >> shift for m in ms]
+    ns = []
+    for at in ((ay, by, cy), (ax, bx, cx)):                       # a step to the right; down
+        weights = [at[i] + at[j] - 2 * at[3 - i - j] for i, j in pairs]
+        ns += [sum(w * m for w, m in zip(weights, some)) for some in (ms[:3], ms[3:])]
+    more = bits_above(ns, 17)
+    ns = [n >> more for n in ns]
+    most = max(ns[0] * ns[0] + ns[1] * ns[1], ns[2] * ns[2] + ns[3] * ns[3])
+    if most == 0:
+        return 0x8000                # one texel all over: the lowest there is, level 0
+    lod = (log2_256(most) + 512 * (shift + more) - 2 * log2_256(area) + LOD_CONSTANT + 16) >> 5
+    return (lod + (8 if nearest else 0) + (0 if tex_lod & LOD_FIXED else signed12(tex_lod))) & M16
+
+
+def signed12(x):
+    return ((x & 0xFFF) ^ 0x800) - 0x800
 
 
 def reciprocal(mantissa):
@@ -965,25 +1056,27 @@ def leading_zeros(q):
     return min(32 - (q & M32).bit_length(), 31)
 
 
-def mip_lod(q, base):
+def mip_lod(q, base, fixed=False):
     """A pixel's LOD, in sixteenths of a mip level, from its Q and the
-    triangle's LOD base `base` (the parameter word): see "Which mip
-    level"."""
+    triangle LOD `base` (the parameter word): see "Which mip level". With
+    `fixed`, `base` is the LOD."""
+    if fixed:
+        return signed16(base)
     n = leading_zeros(q)
     return signed16(base) + 32 * n - ((((q & M32) << n) >> 26) & 31)
 
 
-def mip_level(q, base, last):
+def mip_level(q, base, last, fixed=False):
     """The mip level for a pixel: 0 .. last."""
-    return min(max(mip_lod(q, base) >> 4, 0), last)
+    return min(max(mip_lod(q, base, fixed) >> 4, 0), last)
 
 
-def mip_levels(q, base, last):
+def mip_levels(q, base, last, fixed=False):
     """For trilinear filtering: a pixel's own mip level, the next one, and
     how far it is from the first towards the second, in sixteenths. Where
     there is no next one (at the last level, and below level 0) both are
     the same and the distance is 0."""
-    lod = mip_lod(q, base)
+    lod = mip_lod(q, base, fixed)
     if lod < 0:
         return 0, 0, 0
     if lod >> 4 >= last:
@@ -1086,11 +1179,11 @@ class RasterModel:
     def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, two_textures=True):
         """`mem` is indexed by word address, for writing pixels and for
         reading textures (a word that is not there reads as 0).
-        `two_textures`: whether the design has a second texture on a pixel;
-        the hardware of today has not."""
+        `two_textures`: whether the design has a second texture on a pixel."""
         self.has_two = two_textures
         self.tex1, self.tex2 = TextureState(), TextureState()      # the texture, and the second one
         self.tex2_bits = 0               # TEX2_FILTER, and the combine mode
+        self.tex_lod = 0                 # the LOD bias, or a fixed level
         self.mem = mem
         self.rejected = 0                 # triangles rejected by edge setup (no register: for the tests)
         self.culled = 0                  # indexed triangles culled by their winding (the same)
@@ -1121,7 +1214,6 @@ class RasterModel:
         """A primitive restart: no indices have come yet."""
         self.indices = []                # indices of the vertices that the next triangle is made with
         self.odd = False                 # a strip's every second triangle has the other winding
-        self.lod_wait = None              # a triangle's indices and its `odd`, waiting for its LOD base
 
     def _setup(self, odd=None):
         """Triangle setup. The list has its vertex positions in places 0 to
@@ -1140,13 +1232,17 @@ class RasterModel:
                 self.culled += 1              # (none of words 0 to 18 is in the list, as in the hardware:
                 return                        #  edge setup stops when it knows the winding)
         self.params[:P_Z] = head
+        if self.mode & MODE_TEXTURE and self.mode & MODE_MIP:
+            both = lambda at: [self.params[k] | self.params[k + 1] << 16 for k in range(at, at + 6, 2)]  # noqa: E731
+            stq = both(P_U), both(P_V), both(P_Q) if self.mode & MODE_PERSP else [Q_ONE] * 3
+            self.params[P_LOD] = triangle_lod_word(verts, stq, not self.mode & MODE_TRILINEAR, self.tex_lod)
         for place, per_vertex, half in vertex_attrs(self.params, self.mode):
             self.params[place:place + 6] = attr_setup_words(verts, head, per_vertex, half)
         self._triangle()
 
-    def _draw_indexed(self, indices, odd, level=0):
+    def _draw_indexed(self, indices, odd):
         self.indexed_count += 1
-        words, swapped = assemble([self.vertices[n] for n in indices], self.mode, level)
+        words, swapped = assemble([self.vertices[n] for n in indices], self.mode)
         for place, word in words.items():
             self.params[place] = word
         self.count = 0
@@ -1190,6 +1286,8 @@ class RasterModel:
         elif addr == TEX2_SIZE and self.has_two:
             self.tex2.set_size(value, self.tex_bits)      # (bit 8 is not kept: it has no mip levels)
             self.tex2_bits = value & (TEX2_FILTER | 3 << TEX2_COMBINE_SHIFT)
+        elif addr == TEX_LOD:
+            self.tex_lod = value & TEX_LOD_MASK
         elif addr == SCISSOR_MIN:
             self.scissor_min = value & SCISSOR_MASK
         elif addr == SCISSOR_MAX:
@@ -1218,10 +1316,6 @@ class RasterModel:
             self.prim = value & PRIM_MASK
             self._restart()
         elif addr == INDEX:
-            if self.lod_wait:                         # the LOD base of the triangle before
-                (indices, odd), self.lod_wait = self.lod_wait, None
-                self._draw_indexed(indices, odd, value)
-                return
             if value & INDEX_RESTART:
                 self._restart()
             self.indices.append(value % VTX_COUNT)
@@ -1235,10 +1329,7 @@ class RasterModel:
                 self.indices = [self.indices[0], self.indices[2]]
             else:
                 self.indices = []
-            if self.mode & MODE_TEXTURE and self.mode & MODE_MIP:
-                self.lod_wait = triangle
-            else:
-                self._draw_indexed(*triangle)
+            self._draw_indexed(*triangle)
 
     def _mem_read(self, addr):
         try:
@@ -1264,6 +1355,7 @@ class RasterModel:
             TEX_SIZE: self.tex1.size_word() | (TEX_LEVELS if self.tex1.levels else 0),
             TEX2_BASE: self.tex2.base,
             TEX2_SIZE: self.tex2.size_word() | self.tex2_bits,
+            TEX_LOD: self.tex_lod,
             SCISSOR_MIN: self.scissor_min,
             SCISSOR_MAX: self.scissor_max,
             CAPS: VERSION << 24 | (CAPS_ALL if self.has_two else CAPS_ALL & ~CAP_TWO_TEXTURES),
@@ -1385,7 +1477,15 @@ class RasterModel:
         the mip level, as texel() takes them."""
         q = here[-1] if self.mode & MODE_PERSP else Q_ONE
         last = self.last_level if self.mode & MODE_MIP and self.tex1.levels else 0
-        return (*perspective(here[-3], here[-2], q), mip_level(q, self.params[P_LOD], last))
+        base, fixed = self.level_from()
+        return (*perspective(here[-3], here[-2], q), mip_level(q, base, last, fixed))
+
+    def level_from(self):
+        """What a pixel's LOD is made from, as mip_lod() takes it: the
+        triangle LOD and False, or the fixed level and True."""
+        if self.tex_lod & LOD_FIXED:
+            return signed12(self.tex_lod) & M16, True
+        return self.params[P_LOD], False
 
     def second_point(self, here):
         """A pixel's second texture coordinates, u2 and v2."""
@@ -1410,7 +1510,8 @@ class RasterModel:
         if not self.two_levels():
             return [self.texture_point(here)], 0
         q = here[-1] if self.mode & MODE_PERSP else Q_ONE
-        own, smaller, frac = mip_levels(q, self.params[P_LOD], self.last_level)
+        base, fixed = self.level_from()
+        own, smaller, frac = mip_levels(q, base, self.last_level, fixed)
         u, v = perspective(here[-3], here[-2], q)
         return [(u, v, own), (u, v, smaller)], frac
 

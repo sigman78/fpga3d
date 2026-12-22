@@ -37,13 +37,14 @@
 // levels (level 1 is half as wide, level 2 a quarter), the one whose texels
 // are about a pixel large on the screen. How many texels a pixel covers
 // goes with 1 / Q**2 across a triangle, so the level is minus twice the
-// log2 of Q, plus a number for the whole triangle that the PC works out
-// (`base`, the LOD base). And log2 of Q is nearly there: n is its whole
+// log2 of Q, plus a number for the whole triangle
+// (`base`, the triangle LOD). And log2 of Q is nearly there: n is its whole
 // part (31 - n is), and the mantissa's bits below the first are close to
 // its fraction. In sixteenths of a level, while the reciprocal is being
 // divided out:
 //
-//   clock 3       32 * n less the 5 bits below the mantissa's first
+//   clock 3       32 * n less the 5 bits below the mantissa's first; 0 with
+//                 `fixed`: then `base` is the pixel's LOD whatever Q is
 //   clock 4       plus `base`
 //   clock 5       the whole levels of that, but at least 0 and at most `last`
 //
@@ -65,7 +66,8 @@ module rast_persp (
     input  logic [31:0] s,        // signed
     input  logic [31:0] t,        // signed
     input  logic [31:0] q,        // not signed; 0 is taken as 1
-    input  logic [15:0] base,     // the LOD base: signed, sixteenths of a level, the level where Q is 2**31
+    input  logic [15:0] base,     // the triangle LOD: signed, sixteenths of a level, the LOD where Q is 2**31
+    input  logic        fixed,    // `base` is the LOD at every Q
     input  logic [3:0]  last,     // the last level there is; 0: there are no mip levels
     input  logic        up,       // the level after the pixel's own, if there is one
 
@@ -105,10 +107,11 @@ module rast_persp (
     logic [4:0]  n_2;
 
     // Clocks 3 to 5: the level; then it waits for the division, [k] in clock k.
-    // `base` and `last` go along with their pixel until they are used.
+    // `base`, `fixed` and `last` go along with their pixel until they are used.
     /* verilator lint_off UNUSEDSIGNAL */
     logic [15:0]        base_w [1:3];
     /* verilator lint_on UNUSEDSIGNAL */
+    logic               fixed_w [1:2];
     logic [3:0]         last_w [1:4];
     logic               up_w [1:4];
     /* verilator lint_off UNUSEDSIGNAL */
@@ -152,8 +155,10 @@ module rast_persp (
         end
 
         n_2   <= n_1;
-        far_3 <= $signed({1'b0, n_2, 5'd0}) - $signed({6'd0, mantissa_2[14:10]});
+        far_3 <= fixed_w[2] ? '0 : $signed({1'b0, n_2, 5'd0}) - $signed({6'd0, mantissa_2[14:10]});
         base_w[1] <= base;
+        fixed_w[1] <= fixed;
+        fixed_w[2] <= fixed_w[1];
         last_w[1] <= last;
         up_w[1]   <= up;
         for (int k = 2; k <= 3; k++) base_w[k] <= base_w[k-1];

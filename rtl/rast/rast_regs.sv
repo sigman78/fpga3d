@@ -129,9 +129,7 @@
 //                        are dropped.
 //   +0x50 RAST_INDEX     write  [7:0] the index of a vertex; [15] primitive
 //                               restart with this one. The index that completes
-//                               a triangle starts it; or, with texture and MIP
-//                               levels on, the word written here after it
-//                               does: the LOD base for that triangle.
+//                               a triangle starts it.
 //                               (Any write here is followed by a busy clock or
 //                               two, in which the word is looked at.)
 //
@@ -197,7 +195,8 @@
 //                                It goes up when one of them changes its
 //                                meaning; a new capability alone does not
 //                                change it. (2: RAST_MODE bit 11 alone is
-//                                triangle setup, bit 12 nothing)
+//                                triangle setup, bit 12 nothing; with it, and
+//                                after an index, no triangle LOD is sent)
 //                        [23:0]  a bit for each capability that a design
 //                                might not have:
 //                                [0] edge setup and [1] attribute setup:
@@ -241,6 +240,15 @@
 //                        [16]  not kept, reads 0: for more combine modes
 // (+0x74 is not used: it is kept for a depth bias.)
 //
+// Mip levels (RAST_MODE bit 7; docs/triangle-lod.md):
+//   +0x80 RAST_TEX_LOD   [11:0] signed, sixteenths of a level: the LOD bias. It
+//                              is added to the triangle LOD that triangle
+//                              setup makes: above 0 smaller levels, below 0
+//                              larger ones
+//                        [12]  a fixed level instead: [11:0] is the LOD of
+//                              every pixel, however near or far, whichever
+//                              way the triangle comes
+//
 // The parameter words, in order (sim/models/raster_model.py says what the
 // rasteriser does with them, and has the same list as P_ names):
 //    0       [0] direction: 0 the long edge is the left one, 1 the right one
@@ -255,7 +263,7 @@
 //   43..54   with texture only: u, v, six words each like depth, in texels;
 //            with perspective they are S and T (u/w and v/w), 32 bits each
 //   55..60   with texture and perspective only: Q (1/w), six words, 32 bits
-//   61       with texture and mip levels only: the LOD base (signed, in
+//   61       with texture and mip levels only: the triangle LOD (signed, in
 //            sixteenths of a level)
 //   62..73   with two textures only: u2, v2 (with perspective S2 and T2, over
 //            the same w), six words each like u and v
@@ -279,11 +287,12 @@
 //   43..54   with texture: u (or S) at the three vertices, 32 bits each, low
 //            half first, signed; then v (or T) the same
 //   55..60   with perspective: Q the same, not signed
-//   61       with mip levels: the LOD base, as ever
 //   62..73   with two textures: u2 (or S2) at the three vertices, then v2 (or
 //            T2), like u and v
 // After word 5 comes word 19; after word 21 comes 25, or 43 without shading,
-// or the end; after 30 comes 43 or the end.
+// or the end; after 30 comes 43 or the end. There is no word 61: the triangle
+// LOD is made here (rtl/rast/rast_triangle_lod.sv, beside edge setup), and after
+// word 54 or 60 comes word 62 or the end.
 //
 // When the list is complete, rtl/rast/rast_edge_setup.sv makes words 0 to 18
 // from the positions, in about 150 clocks. The triangle is rejected (nothing
@@ -383,6 +392,8 @@ module rast_regs #(
     output logic                   morton,     // the surface is in Morton order
     output logic                   fog,
     output logic                   trilin,     // with mip levels: trilinear filtering
+    output logic                   lod_fixed,  // RAST_TEX_LOD [12]: a fixed level,
+    output logic signed [11:0]     tex_lod,    //   [11:0] which, or the LOD bias
     output logic                   blend,       // RAST_BLEND [8]: mix pixels with what is in the memory,
     output logic [1:0]             blend_mode,  //   [10:9] the blend mode
     output logic [7:0]             alpha,       //   [7:0]: the constant alpha
@@ -436,13 +447,14 @@ module rast_regs #(
     localparam logic [7:0] A_DEPTH_WORDS = 8'h70;
     localparam logic [7:0] A_TEX2_BASE   = 8'h78;
     localparam logic [7:0] A_TEX2_SIZE   = 8'h7C;
+    localparam logic [7:0] A_TEX_LOD     = 8'h80;
     localparam logic [7:0]  VERSION = 8'd2;            // see RAST_CAPS at the top
     localparam logic [23:0] CAPS    = 24'h0003FF;      // all ten: none of them can be left out of a build
     localparam int unsigned COUNTERS  = 6;
 
     // The last word of the depth, of the colours, of the texture
     // coordinates and of Q, the first of the texture coordinates, and the
-    // word for the LOD base.
+    // word for the triangle LOD.
     localparam logic [6:0] LAST_XY  = 7'd5;    // the last word of the vertex positions, in a list of three vertices
     localparam logic [6:0] FIRST_Z  = 7'd19;
     localparam logic [6:0] LAST_Z   = 7'd24;
@@ -509,7 +521,7 @@ module rast_regs #(
     logic       setup_on;    // mode bit 11, triangle setup: the list has the three vertices
 
     logic [6:0] count;   // the place in the list of the next parameter word
-    wire  [6:0] last = texture    ? (two_tex ? LAST_UV2 : mip ? LOD : persp ? LAST_Q : LAST_UV)
+    wire  [6:0] last = texture    ? (two_tex ? LAST_UV2 : (mip && !setup_on) ? LOD : persp ? LAST_Q : LAST_UV)
                      : setup_on ? (shade ? LAST_RGB_AT : LAST_Z_AT)
                      :            (shade ? LAST_RGB : LAST_Z);
 
@@ -626,6 +638,38 @@ module rast_regs #(
         .done     (attr_done)
     );
 
+    // ---- the triangle LOD ------------------------------------------------------------------
+    // Made beside edge setup, of the same vertices, and done long before
+    // attribute setup is. A triangle that is not drawn after all stops it:
+    // the next one may bring its own word 61 (without triangle setup).
+    logic        lod_busy, lod_wr;
+    logic [15:0] lod_word;
+
+    rast_triangle_lod u_triangle_lod (
+        .clk,
+        .rst,
+        .list_we  (param_we),
+        .list_at  (param_at),
+        .list_word(param_word),
+        .go       (edge_go && texture && mip),
+        .stop     (edge_done && edge_reject),
+        .persp,
+        .nearest  (!trilin),
+        .bias     (lod_fixed ? 12'sd0 : tex_lod),
+        .verts    (edge_verts),
+        .area     (edge_area),
+        .busy     (lod_busy),
+        .wr       (lod_wr),
+        .word     (lod_word)
+    );
+
+    always_ff @(posedge clk) if (!rst) begin
+        assert (!(attr_done && (lod_busy || lod_wr)))
+            else $error("the drawing starts without its triangle LOD");
+        assert (!(lod_wr && param_we && param_at == LOD))
+            else $error("two words for the triangle LOD's place in one clock");
+    end
+
     // ---- the vertex buffer, and indexed triangles ----------------------------------------
     // The vertex buffer is written through a register, like the list: a
     // word is there two clocks after its write, which is before anything
@@ -657,10 +701,8 @@ module rast_regs #(
     logic [IW-1:0]   idx_first;     // those two
     logic [IW-1:0]   idx_prev;
     logic            strip_odd;     // a strip's every second triangle
-    logic            lod_wait;      // a triangle has its indices and waits for its LOD base
     logic [3*IW-1:0] tri_indices;   // the triangle that is being made: its indices, the first that came lowest
     logic            tri_odd;       //   and whether it is a strip's every second one
-    logic [15:0]     lod_base;      //   and its LOD base
     logic            indexed;       // the triangle in setup is an indexed one: back-face culling is for these
 
     // For timing, three things wait in registers of their own here:
@@ -674,8 +716,10 @@ module rast_regs #(
     //  - The made list's words on their way to the list: they come straight
     //    out of the vertex buffer, which is slow to give them.
     logic            index_we;
-    logic [15:0]     index_word;
-    logic            asm_shade, asm_texture, asm_persp, asm_mip, asm_two;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [15:0]     index_word;    // (bits 8 to 14 are not looked at)
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic            asm_shade, asm_texture, asm_persp, asm_two;
 
     logic        asm_go, asm_wr, asm_done, asm_swapped;
     logic [6:0]  asm_at;
@@ -692,9 +736,7 @@ module rast_regs #(
         .shade   (asm_shade),
         .texture (asm_texture),
         .persp   (asm_persp),
-        .mip     (asm_mip),
         .two     (asm_two),
-        .lod_base,
         .rd_at   (vtx_raddr),
         .rd_data (vtx_rdata),
         .wr      (asm_wr),
@@ -703,6 +745,11 @@ module rast_regs #(
         .done    (asm_done),
         .swapped (asm_swapped)
     );
+
+    always_ff @(posedge clk) if (!rst) begin
+        assert (2'(edge_wr) + 2'(attr_wr) + 2'(asm_wr_q) <= 2'd1)
+            else $error("two words for the list in one clock");
+    end
 
     // Culled (above, at edge setup's `cull`): the triangle's winding, in
     // index order, is the one that RAST_PRIM does not want. Edge setup has
@@ -762,6 +809,7 @@ module rast_regs #(
         asm_word_q <= asm_word;
         asm_done_q <= asm_done && !rst;
         if (param_we) params[16*param_at +: 16] <= param_word;
+        if (lod_wr)   params[16*LOD +: 16]      <= lod_word;    // (not by the list's way: edge setup writes meanwhile)
         // A word on its way into the list: from one of the three that make
         // words here, or else from the bus (never both: `busy` keeps the
         // bus's away; and never two of the three: one runs after the
@@ -777,27 +825,20 @@ module rast_regs #(
         if (edge_wr || attr_wr || asm_wr_q) param_we <= 1'b1;
         // The list of an indexed triangle is made: on to edge setup.
         if (asm_done_q && !rst) edge_go <= 1'b1;
-        // A word written to RAST_INDEX, in the clock after its write: a
-        // index, or the LOD base of the triangle that has its indices.
+        // A word written to RAST_INDEX, in the clock after its write: an
+        // index. The third of a triangle starts primitive assembly.
         if (index_we && !rst) begin
             setting_up <= 1'b0;                     // unless a triangle starts, below
-            if (lod_wait || idx_seen_now == 2'd2) begin
-                if (lod_wait) lod_base <= index_word;
-                if (lod_wait || !(texture && mip)) begin
-                    count      <= '0;
-                    indexed <= 1'b1;
-                    {asm_shade, asm_texture, asm_persp, asm_mip, asm_two} <= {shade, texture, persp, mip, two_tex};
-                    {asm_go, setting_up} <= 2'b11;
-                end
-            end
-            if (lod_wait) begin
-                lod_wait <= 1'b0;
-            end else if (idx_seen_now != 2'd2) begin
+            if (idx_seen_now != 2'd2) begin
                 if (idx_seen_now == 2'd0) idx_first  <= index_word[IW-1:0];
                 else                  idx_prev <= index_word[IW-1:0];
                 idx_seen <= idx_seen_now + 2'd1;
                 strip_odd  <= strip_odd_now;
             end else begin                          // the third: a triangle
+                count      <= '0;
+                indexed <= 1'b1;
+                {asm_shade, asm_texture, asm_persp, asm_two} <= {shade, texture, persp, two_tex};
+                {asm_go, setting_up} <= 2'b11;
                 tri_indices     <= {index_word[IW-1:0], idx_prev, idx_first};
                 tri_odd <= strip_odd_now;
                 unique case (topology)
@@ -809,7 +850,6 @@ module rast_regs #(
                     2'd2: idx_prev <= index_word[IW-1:0];       // a fan: the first and the last go on
                     default: idx_seen <= 2'd0;                      // a list: none does
                 endcase
-                lod_wait <= texture && mip;
             end
         end
         // Edge setup is done: rejected or culled, or on to attribute setup.
@@ -835,7 +875,6 @@ module rast_regs #(
             cull        <= '0;
             idx_seen        <= '0;
             strip_odd         <= 1'b0;
-            lod_wait     <= 1'b0;
             dst_base    <= '0;
             dst_w       <= 11'(WIDTH);
             dst_h       <= 11'(HEIGHT);
@@ -853,6 +892,7 @@ module rast_regs #(
             morton      <= 1'b0;
             fog         <= 1'b0;
             trilin      <= 1'b0;
+            {lod_fixed, tex_lod} <= '0;
             fog_color   <= '0;
             blend       <= 1'b0;
             blend_mode  <= '0;
@@ -913,6 +953,7 @@ module rast_regs #(
                     tex_format <= bus_wdata[10:9];
                     tex_clamp  <= bus_wdata[12:11];
                 end
+                A_TEX_LOD: {lod_fixed, tex_lod} <= bus_wdata[12:0];
                 A_TEX2_BASE: tex2_base <= {bus_wdata[AW-1:BLOCK], BLOCK'(0)};
                 A_TEX2_SIZE: begin
                     tex2_nu     <= side(bus_wdata[3:0]);
@@ -935,7 +976,7 @@ module rast_regs #(
                     end else if (count == LAST_Z && !shade) begin
                         count <= FIRST_UV;
                     end else if ((count == LAST_UV && !persp) || count == LAST_Q) begin
-                        count <= mip ? LOD : FIRST_UV2;
+                        count <= (mip && !setup_on) ? LOD : FIRST_UV2;
                     end else begin
                         count <= count + 7'd1;
                     end
@@ -961,7 +1002,6 @@ module rast_regs #(
                     {cull, topology} <= bus_wdata[3:0];
                     idx_seen         <= 2'd0;
                     strip_odd          <= 1'b0;
-                    lod_wait      <= 1'b0;
                 end
                 A_INDEX: begin                       // (looked at in the next clock, above)
                     index_we    <= 1'b1;
@@ -996,6 +1036,7 @@ module rast_regs #(
             A_TEX_SIZE: bus_rdata = {19'd0, tex_clamp, tex_format, tex_levels, tex_nv, tex_nu};
             A_TEX2_BASE: bus_rdata = 32'(tex2_base);
             A_TEX2_SIZE: bus_rdata = {16'd0, tex2_combine, tex2_filter, tex2_clamp, tex2_format, 1'b0, tex2_nv, tex2_nu};
+            A_TEX_LOD:  bus_rdata = {19'd0, lod_fixed, tex_lod};
             A_FETCHES:  bus_rdata = fetches;
             default:    bus_rdata = '0;
         endcase

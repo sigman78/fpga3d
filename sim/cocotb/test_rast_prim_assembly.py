@@ -37,16 +37,15 @@ sys.path.insert(0, str(ROOT / "sim" / "models"))
 import raster_model as rm  # noqa: E402
 
 M16, M32 = 0xFFFF, 0xFFFFFFFF
-MOST_CLOCKS = 147                  # a triangle does not take longer: see the_model_s_words
+MOST_CLOCKS = 146                  # a triangle does not take longer: see the_model_s_words
 ENDS_16 = [0, 1, M16, 0x7FFF, 0x8000, 0x8001, 0x7FFE]
 ENDS_32 = [0, 1, M32, 0x7FFFFFFF, 0x80000000, 0x80000001, 0x7FFFFFFE, 0x00010000, 0xFFFF0000, 0x3FFFFFFF, 0x40000000]
-MODES = [(shade, texture, persp, mip, two) for shade in (0, 1) for texture in (0, 1) for persp in (0, 1) for mip in (0, 1)
-         for two in (0, 1)]
+MODES = [(shade, texture, persp, two) for shade in (0, 1) for texture in (0, 1) for persp in (0, 1) for two in (0, 1)]
 
 
-def mode_of(shade, texture, persp, mip, two):
+def mode_of(shade, texture, persp, two):
     return ((rm.MODE_SHADE if shade else 0) | (rm.MODE_TEXTURE if texture else 0) | (rm.MODE_PERSP if persp else 0)
-            | (rm.MODE_MIP if mip else 0) | (rm.MODE_TWO_TEXTURES if two else 0))
+            | (rm.MODE_TWO_TEXTURES if two else 0))
 
 
 def packed(words):
@@ -81,29 +80,27 @@ class Bench:
             await FallingEdge(dut.clk)
         dut.vtx_we.value = 0
 
-    def start(self, indices, flags, level, first):
+    def start(self, indices, flags, first):
         dut = self.dut
         dut.go.value = 1
         dut.indices.value = indices[0] | indices[1] << 8 | indices[2] << 16
-        dut.shade.value, dut.texture.value, dut.persp.value, dut.mip.value, dut.two.value = flags
-        dut.lod_base.value = level
+        dut.shade.value, dut.texture.value, dut.persp.value, dut.two.value = flags
         dut.first.value = packed(first)
 
-    async def assemble(self, rng, indices, flags, level, first, then=None, started=False):
+    async def assemble(self, rng, indices, flags, first, then=None, started=False):
         """One triangle, from `go` to `done`, against the model. `then`: the
-        next one's (indices, flags, level, first), to start in the clock of
+        next one's (indices, flags, first), to start in the clock of
         `done`. Returns the clocks it took."""
         dut = self.dut
-        want, swapped = rm.assemble([self.vertices[n] for n in indices], mode_of(*flags), level)
+        want, swapped = rm.assemble([self.vertices[n] for n in indices], mode_of(*flags))
         if not started:
-            self.start(indices, flags, level, first)
+            self.start(indices, flags, first)
             await FallingEdge(dut.clk)
         dut.go.value = 0
         dut.indices.value = rng.getrandbits(24)          # the bench has taken them: these must not matter
-        dut.shade.value, dut.texture.value, dut.persp.value, dut.mip.value, dut.two.value = (rng.getrandbits(1) for _ in range(5))
-        dut.lod_base.value = rng.getrandbits(16)
+        dut.shade.value, dut.texture.value, dut.persp.value, dut.two.value = (rng.getrandbits(1) for _ in range(4))
         dut.first.value = rng.getrandbits(16 * rm.PARAMS_TWO)
-        name = f"vertices {[self.vertices[n][:15] for n in indices]}, shade/texture/perspective/levels/two {flags}"
+        name = f"vertices {[self.vertices[n][:15] for n in indices]}, shade/texture/perspective/two {flags}"
         assert int(dut.busy.value) and not int(dut.done.value), f"{name}: not busy after `go`"
         await with_timeout(RisingEdge(dut.done), 10 * MOST_CLOCKS, "ns")
         await FallingEdge(dut.clk)
@@ -171,7 +168,7 @@ async def triangles(bench, rng, count):
             for index in indices[1:]:
                 near = min(max(w + rng.randint(-w // 2, w), 0), M32)
                 verts[index][rm.V_W:rm.V_W + 2] = [near & M16, near >> 16]
-        this = (indices, rng.choice(MODES), rng.getrandbits(16), [rng.getrandbits(16) for _ in range(rm.PARAMS_TWO)])
+        this = (indices, rng.choice(MODES), [rng.getrandbits(16) for _ in range(rm.PARAMS_TWO)])
         for index in set(indices):
             await bench.load(index, verts[index])
         clocks = await bench.assemble(rng, *this)
@@ -190,15 +187,15 @@ async def the_model_s_words(dut):
     assert set(seen) == set(MODES)
     for flags in MODES:
         clocks = seen[flags]
-        dut._log.info(f"shade/texture/perspective/levels/two {flags}: {len(clocks)} triangles, {min(clocks)} to {max(clocks)} clocks")
+        dut._log.info(f"shade/texture/perspective/two {flags}: {len(clocks)} triangles, {min(clocks)} to {max(clocks)} clocks")
     # Without perspective always the same: 24 clocks with depth only, 6 more for
-    # the colours, 13 more for u and v, 12 more for u2 and v2. In perspective 38
+    # the colours, 12 more for u and v, 12 more for u2 and v2. In perspective 38
     # more than that, with two textures 62, and a clock for each bit that 1/w is
     # moved: none and all 30 were among them. The second texture's bit counts
     # only with texture.
     for flags, clocks in seen.items():
-        shade, texture, persp, _mip, two = flags
-        least = 24 + 6 * shade + (13 + 12 * two + (38 + 24 * two) * persp) * texture
+        shade, texture, persp, two = flags
+        least = 24 + 6 * shade + (12 + 12 * two + (38 + 24 * two) * persp) * texture
         assert (min(clocks), max(clocks)) == (least, least + (30 if texture and persp else 0)), flags
 
 
@@ -211,7 +208,7 @@ async def one_after_the_other(dut):
     rng = random.Random(82)
     for index in range(16):
         await bench.load(index, a_vertex(rng, "picture"))
-    todo = [([rng.randrange(16) for _ in range(3)], rng.choice(MODES), rng.getrandbits(16),
+    todo = [([rng.randrange(16) for _ in range(3)], rng.choice(MODES),
              [rng.getrandbits(16) for _ in range(rm.PARAMS_TWO)]) for _ in range(400)]
     started = False
     for n, this in enumerate(todo):
@@ -224,7 +221,7 @@ async def one_after_the_other(dut):
         words = a_vertex(rng, "picture")
         last = rng.choice([0, 1, 2, 4, 8, 9, 10, 11, 14])                  # the word that is written last: any that is used
         await bench.load(indices[n % 3], words, only=[at for at in range(16) if at != last] + [last])
-        await bench.assemble(rng, indices, rng.choice(MODES), rng.getrandbits(16), [rng.getrandbits(16) for _ in range(rm.PARAMS_TWO)])
+        await bench.assemble(rng, indices, rng.choice(MODES), [rng.getrandbits(16) for _ in range(rm.PARAMS_TWO)])
 
 
 @cocotb.test()
@@ -238,12 +235,12 @@ async def reset_in_the_middle(dut):
         words = a_vertex(rng, "picture")
         words[rm.V_W:rm.V_W + 2] = [rng.getrandbits(16) | 1, 0]    # 1/w small: moved far
         await bench.load(index, words)
-    flags, level = (1, 1, 1, 1, 1), 0x1234
+    flags = (1, 1, 1, 1)
     first = [rng.getrandbits(16) for _ in range(rm.PARAMS_TWO)]
-    whole = await bench.assemble(rng, [0, 1, 2], flags, level, first)
-    assert whole > 126      # a long one: 1/w is moved 15 bits
+    whole = await bench.assemble(rng, [0, 1, 2], flags, first)
+    assert whole > 125      # a long one: 1/w is moved 15 bits
     for after in range(whole + 2):
-        bench.start([0, 1, 2], flags, level, first)
+        bench.start([0, 1, 2], flags, first)
         await FallingEdge(dut.clk)
         dut.go.value = 0
         for _ in range(after):
@@ -257,7 +254,7 @@ async def reset_in_the_middle(dut):
             await FallingEdge(dut.clk)
             assert not int(dut.busy.value) and not int(dut.done.value)
         assert int(dut.written.value) == before, f"reset {after} clocks in: words written afterwards"
-        await bench.assemble(rng, [3, 4, 5], rng.choice(MODES), rng.getrandbits(16), [rng.getrandbits(16) for _ in range(rm.PARAMS_TWO)])
+        await bench.assemble(rng, [3, 4, 5], rng.choice(MODES), [rng.getrandbits(16) for _ in range(rm.PARAMS_TWO)])
 
 
 def test_rast_prim_assembly():

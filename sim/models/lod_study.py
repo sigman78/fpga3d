@@ -3,7 +3,9 @@ and how many bits does it need?   (GEO-18)
 
     python sim/models/lod_study.py            the tables, about a quarter of a minute
 
-A study, not part of the design. Today the PC works out one number a
+A study, not part of the design, which it was made for: what was built of it
+is `triangle_lod_word` in raster_model.py. (The pictures are drawn in the
+format pc_setup, the one that still has the PC's word.) The PC works out one number a
 triangle, the triangle LOD (raster.mip_base): the log2 of how many texels a
 step of one pixel crosses at the triangle's middle, as the word that the FPGA
 adjusts for each pixel's distance. Can triangle setup do it?
@@ -219,9 +221,9 @@ def pictures(job):
     replace = (lambda points, stq, uv, bias: triangle_lod(points, stq, uv, bias, bits, way)) if way else None
     link = ModelLink()
     if what.startswith("corridor"):
-        return draw(link, "walls", 400 if "400" in what else EYE, "tri" in what, say=lambda _t: None)
+        return draw(link, "walls", 400 if "400" in what else EYE, "tri" in what, fmt="pc_setup", say=lambda _t: None)
     r = raster.Raster(link, 0, 320, 240)                      # the demo's scene, without its display and its fog
-    r.send_as("indexed")
+    r.send_as("pc_setup")
     r.dither(True)
     r.filter(True)
     r.trilinear("tri" in what)
@@ -248,7 +250,7 @@ if __name__ == "__main__":
     magnified(rng, 6000)
     sets["magnified"] = list(calls)
     calls.clear()
-    draw(ModelLink(), say=lambda _t: None)
+    draw(ModelLink(), fmt="pc_setup", say=lambda _t: None)
     sets["corridor"] = list(calls)
     print("difference from the PC's word, in sixteenths of a level: mean / 99 % are within / worst / lifted off level 0")
     print(f"{'':>10}" + "".join(f"{k + ' (' + str(spread(v, 17, 'uvq')[0]) + ')':>24}" for k, v in sets.items()))

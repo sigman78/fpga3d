@@ -301,7 +301,7 @@ def pictures():
     def draw(way, scene, frame):
         mem = {}
         model = rm.RasterModel(mem)
-        r = raster.Raster(cache_study.Link(model), 0, W, H)
+        r = raster.Raster(cache_study.Link(model), 0, W, H, fmt="pc_setup")
         r.dither(True)
         r.filter(True)
         r.trilinear(True)

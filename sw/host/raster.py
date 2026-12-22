@@ -35,8 +35,7 @@ How a triangle is sent is its submission format (FORMATS, Raster.send_as):
 
     "pc_setup"    the triangle setup done here, all of it: edge parameters
                   and each attribute's gradients. OBSOLETE: it is kept for
-                  designs without triangle setup, and for comparing with; a
-                  new program should not use it
+                  comparing with; a new program should not use it
     "unindexed"   three vertices with their attributes
     "indexed"     vertices written into the FPGA's vertex buffer, and their
                   indices: see "The vertex buffer and indexed drawing"
@@ -110,16 +109,13 @@ gets in the "pc_setup" format.)
 
 The vertex buffer and indexed drawing
 -------------------------------------
-(docs/vertex-buffer.md; for a design that has it, which format_of(link) finds
-out.) The FPGA has a vertex buffer, a memory of 256 vertices.
+(docs/vertex-buffer.md.) The FPGA has a vertex buffer, a memory of 256 vertices.
 Raster.load_vertices() writes vertices there, each with its position on the
 screen and its attributes: depth, colour, the texture coordinates, and 1/w.
 Raster.draw_indexed() then draws indexed triangles, two bytes an index: a
 triangle list (every three indices a triangle), or a strip, or a fan. A
 vertex that six triangles meet in is sent once. The FPGA sorts a triangle's
-vertices, scales Q for it and makes S and T; of that only the LOD base is
-still worked out here, and for it the sort and the scaling are done here
-once more.
+vertices, scales Q for it and makes S and T, and does the triangle setup.
 
 Textures
 --------
@@ -190,11 +186,11 @@ whose texels are about a pixel large on the screen.
 
 Triangles are drawn as before; mip(False) switches it off for a comparison.
 The FPGA picks the level for every pixel (its LOD), from the distance that
-perspective gives it anyway. What it cannot know is how large the texture
-is on the triangle to begin with, so one number per triangle comes from
-here, the LOD base (mip_base): the level that is right at the triangle's
-middle. It is the log2 of how many texels a step of one pixel crosses
-there, in the direction (across or down the screen) where that is more.
+perspective gives it anyway, and from one number for the triangle, the
+triangle LOD: the level that is right at the triangle's middle. It is the
+log2 of how many texels a step of one pixel crosses there, in the direction
+(across or down the screen) where that is more. The FPGA's triangle setup
+makes it (docs/triangle-lod.md; in the "pc_setup" format mip_base, here).
 
 Trilinear filtering
 -------------------
@@ -298,11 +294,12 @@ RAST_CAPS = RAST + 0x68       # read only: [31:24] the version of what the regis
 RAST_LIMITS = RAST + 0x6C     # read only: sizes as powers of two: [3:0] the largest texture's side, [7:4] the cache's
                               #   blocks, [11:8] the vertex buffer's vertices, [15:12] the multiple a texture's address is
 RAST_DEPTH_WORDS = RAST + 0x70  # read only: the words of the depth buffer
-VERSION = 2                   # the version of the registers' meaning that this library is written for (it draws the
-                              #   same on version 1: see MODE_SETUP)
+VERSION = 2                   # the version of the registers' meaning that this library is written for: no other will do
 RAST_SCISSOR_MIN = RAST + 0x60  # the scissor rectangle: [10:0] its left column, [26:16] its top row
 RAST_SCISSOR_MAX = RAST + 0x64  #   [10:0] the first column right of it, [26:16] the first row below it
 RAST_TEX2_BASE = RAST + 0x78  # the second texture: its address
+RAST_TEX_LOD = RAST + 0x80   # [11:0] signed, in sixteenths of a mip level: the LOD bias, or with LOD_FIXED the LOD itself
+LOD_FIXED = 1 << 12
 RAST_TEX2_SIZE = RAST + 0x7C  #   its size, format and clamping as in RAST_TEX_SIZE; and the bits below
 SCISSOR_ALL = 1024 << 16 | 1024   # RAST_SCISSOR_MAX for no scissor rectangle (with RAST_SCISSOR_MIN 0)
 ALPHA_FUNC_SHIFT = 8          #   (the DEPTH_FUNCS, numbered the same)
@@ -313,10 +310,7 @@ CTRL_ZERO = 4
 MODE_MORTON = 256    # the surface is in Morton order, as textures are: see Raster.target
 MODE_FOG = 512
 MODE_TRILINEAR = 1024
-# Triangle setup in the FPGA: the parameter list has the three vertices. That is bit 11. Bit 12 does nothing
-# since version 2, and reads 0. In version 1 bit 11 was edge setup alone and bit 12 attribute setup: with both
-# written, such a design does the same. (So the mode reads back without bit 12, or with it.)
-MODE_SETUP = 2048 | 4096
+MODE_SETUP = 2048    # triangle setup in the FPGA: the parameter list has the three vertices
 CACHE_BLOCKS = 1024  # blocks of TEX_BLOCK words that the FPGA's texture cache keeps
 TEX_BLOCK = 64       # the FPGA fetches a texture 64 words at a time; a texture's address is a multiple
 MODE_TWO_TEXTURES = 8192  # with MODE_TEXTURE: a second texture on every pixel
@@ -541,32 +535,8 @@ def primitives(indices, topology):
     return [(at + 2, (indices[0], indices[at + 1], indices[at + 2])) for at in range(len(indices) - 2)]
 
 
-def assembled(three, perspective):
-    """What the FPGA's primitive assembly makes of three vertices from the
-    vertex buffer, in the order their indices came
-    (rtl/rast/rast_prim_assembly.sv; `assemble` in
-    sim/models/raster_model.py): the vertices' (x, y) from top to bottom,
-    and from left to right where two have the same y; and at each the
-    texture coordinates that are interpolated, as mip_base wants them:
-    (u, v), or (S, T, Q) with `perspective`. For that the three 1/w (the
-    Vertices' `w`) are moved left by the same number of bits, as far as the
-    largest stays below 2**31, and are Q; S is u * Q / 2**28 to the nearest
-    whole number, and T the same of v."""
-    a, b, c = sorted(three, key=lambda vert: (vert.y, vert.x))
-    if not perspective:
-        return [(k.x, k.y) for k in (a, b, c)], [(k.u / 65536, k.v / 65536) for k in (a, b, c)]
-    most, n = a.w | b.w | c.w, 0
-    while n < 30 and not (most << n) & 0xC0000000:
-        n += 1
-    attrs = []
-    for k in (a, b, c):
-        q = (k.w << n) & M32
-        attrs.append((((k.u * q + (1 << 27)) >> 28) / 65536, ((k.v * q + (1 << 27)) >> 28) / 65536, q / 65536))
-    return [(k.x, k.y) for k in (a, b, c)], attrs
-
-
 def mip_base(a, b, c, attrs, bias=0, still=False):
-    """The LOD base: the parameter word that says which of the texture's mip
+    """The triangle LOD, for the "pc_setup" format: the parameter word that says which of the texture's mip
     levels a triangle is drawn with. `stepped` is what the FPGA interpolates
     across it, at each vertex: (u, v) in texels, or (S, T, Q) with
     perspective; the vertices `a`, `b` and `c` are in sub-pixels. `bias` is
@@ -765,7 +735,7 @@ def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=No
     vertex. Depth, one word a vertex; colour, two words a vertex (red and
     green, then blue; depth and colour to the nearest whole number); u and
     v, or S, T and Q, each rounded to 2**-16, two words a vertex, low half
-    first. The LOD base is the same as in the other list.
+    first. There is no word for the triangle LOD: the FPGA makes it.
 
     `uvs2`, with `uvs`: the three (u, v) in a second texture, in texels of
     that (`wrap2`: its size, as `wrap`). Their words are the list's last, in
@@ -820,8 +790,6 @@ def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=No
                     words.extend((whole & M16, (whole >> 16) & M16))
 
         at_vertices(uv_a, uv_b, uv_c)
-        if uv_a and mip is not None:
-            words.append(mip_base(a, b, c, (uv_a, uv_b, uv_c), mip, still))
         at_vertices(uv2_a, uv2_b, uv2_c)
         return words
 
@@ -933,84 +901,12 @@ class Textures:
 
 # The submission formats, how a triangle is sent: as edge parameters and each
 # attribute's gradients, the triangle setup all done here (obsolete: for
-# designs without triangle setup, and for comparing with); as three vertices
+# comparing with); as three vertices
 # with their attributes; or as three vertices written into the FPGA's vertex
 # buffer, and their indices. Each later format needs a design that has it.
 FORMATS = ("pc_setup", "unindexed", "indexed")
 SENT_AS = {"pc_setup": "edge parameters and gradients", "unindexed": "vertices with their attributes",
            "indexed": "indices into the vertex buffer"}
-
-
-def _probe_setup(link):
-    """Which of the first three CAPABILITIES a design from before the
-    capability register has, as a set of their names. Its mode register
-    keeps bit 11 if it has edge setup, and bit 12 if it has attribute setup
-    (in such a design they are two bits: see MODE_SETUP); and it has a
-    register RAST_PRIM if it has a vertex buffer (docs/vertex-buffer.md).
-    Both registers are left as they were (a strip or fan that was begun is
-    not: writing RAST_PRIM restarts the primitive)."""
-    before = link.read(RAST_MODE)
-    link.write(RAST_MODE, before | MODE_SETUP)
-    kept = link.read(RAST_MODE)
-    link.write(RAST_MODE, before)
-    prim = link.read(RAST_PRIM)
-    link.write(RAST_PRIM, prim ^ 1)
-    keeps = link.read(RAST_PRIM) == prim ^ 1
-    link.write(RAST_PRIM, prim)
-    return {name for name, there in (("edge_setup", kept & 2048), ("attr_setup", kept & 4096), ("indexed", keeps)) if there}
-
-
-def _probe_depth_state(link):
-    """Whether the design on the board has the register RAST_DEPTH: a depth
-    compare function, a depth clear value and depth-only drawing. The
-    register is left as it was."""
-    before = link.read(RAST_DEPTH)
-    link.write(RAST_DEPTH, before ^ 1)
-    keeps = link.read(RAST_DEPTH) == before ^ 1
-    link.write(RAST_DEPTH, before)
-    return keeps
-
-
-def _probe_blend(link):
-    """Whether the design on the board has the register RAST_BLEND: alpha
-    blending. The register is left as it was."""
-    before = link.read(RAST_BLEND)
-    link.write(RAST_BLEND, before ^ 1)
-    keeps = link.read(RAST_BLEND) == before ^ 1
-    link.write(RAST_BLEND, before)
-    return keeps
-
-
-def _probe_scissor(link):
-    """Whether the design on the board has the scissor rectangle
-    (RAST_SCISSOR_MIN and RAST_SCISSOR_MAX). The register is left as it
-    was."""
-    before = link.read(RAST_SCISSOR_MIN)
-    link.write(RAST_SCISSOR_MIN, before ^ 1)
-    keeps = link.read(RAST_SCISSOR_MIN) == before ^ 1
-    link.write(RAST_SCISSOR_MIN, before)
-    return keeps
-
-
-def _probe_clamp(link):
-    """Whether the design on the board can clamp texture coordinates
-    (RAST_TEX_SIZE bits 11 and 12). The register is left as it was."""
-    before = link.read(RAST_TEX_SIZE)
-    link.write(RAST_TEX_SIZE, before ^ TEX_CLAMP_U)
-    keeps = link.read(RAST_TEX_SIZE) == before ^ TEX_CLAMP_U
-    link.write(RAST_TEX_SIZE, before)
-    return keeps
-
-
-def _probe_alpha_test(link):
-    """Whether the design on the board has the register RAST_ALPHA_TEST: the
-    alpha test, and with it textures with alpha and an alpha for each pixel
-    in blending. The register is left as it was."""
-    before = link.read(RAST_ALPHA_TEST)
-    link.write(RAST_ALPHA_TEST, before ^ 1)
-    keeps = link.read(RAST_ALPHA_TEST) == before ^ 1
-    link.write(RAST_ALPHA_TEST, before)
-    return keeps
 
 
 # The capabilities that a design might not have: the name of RAST_CAPS bit n is CAPABILITIES[n].
@@ -1020,7 +916,7 @@ CAPABILITIES = ("edge_setup", "attr_setup", "indexed", "depth_state", "blend", "
 Capabilities = collections.namedtuple("Capabilities", "version has max_texture cache_blocks vertices tex_block depth_words")
 Capabilities.__doc__ = """What the design on the board is and has, as capabilities(link) reads it.
 `version`: of what its registers mean (RAST_CAPS; 0: a design from before
-that register, whose capabilities were found by trying). `has`: the names of
+that register, or no answer). `has`: the names of
 its capabilities, of CAPABILITIES. Its sizes: `max_texture`, the largest
 texture's side in texels; `cache_blocks`, the blocks of 64 words that its
 texture cache keeps; `vertices`, of its vertex buffer (0: none);
@@ -1030,35 +926,32 @@ texture cache keeps; `vertices`, of its vertex buffer (0: none);
 
 def capabilities(link):
     """What the design on the board is and has: a Capabilities. Three
-    registers are read and nothing is written. A design from before those
-    registers (they read 0) is asked the old way, by writing each register
-    that it might have and reading it back, which leaves them as they were
-    (but restarts a strip or fan that was begun); its sizes are those that
-    all such designs had."""
-    caps = link.read(RAST_CAPS)
-    if caps:
-        limits = link.read(RAST_LIMITS)
-        has = frozenset(name for bit, name in enumerate(CAPABILITIES) if caps >> bit & 1)
-        return Capabilities(caps >> 24, has, 1 << (limits & 15), 1 << (limits >> 4 & 15),
-                            1 << (limits >> 8 & 15) if "indexed" in has else 0, 1 << (limits >> 12 & 15),
-                            link.read(RAST_DEPTH_WORDS))
-    has = _probe_setup(link)
-    # (What is newer than the capability register is not tried for: such a design has the register.)
-    for name, probe in (("depth_state", _probe_depth_state), ("blend", _probe_blend), ("alpha_test", _probe_alpha_test),
-                        ("scissor", _probe_scissor), ("clamp", _probe_clamp)):
-        if probe(link):
-            has.add(name)
-    return Capabilities(0, frozenset(has), 256, 1024, 256 if "indexed" in has else 0, TEX_BLOCK, 320 * 240)
+    registers are read and nothing is written."""
+    caps, limits = link.read(RAST_CAPS), link.read(RAST_LIMITS)
+    has = frozenset(name for bit, name in enumerate(CAPABILITIES) if caps >> bit & 1)
+    return Capabilities(caps >> 24, has, 1 << (limits & 15), 1 << (limits >> 4 & 15),
+                        1 << (limits >> 8 & 15) if "indexed" in has else 0, 1 << (limits >> 12 & 15),
+                        link.read(RAST_DEPTH_WORDS))
+
+
+def wrong_version(caps):
+    """What to say if the design on the board has registers that mean
+    something else than this library takes them for, or None."""
+    if caps.version == VERSION:
+        return None
+    return (f"the design on the board has version {caps.version} of the rasteriser's registers, and this library is for "
+            f"version {VERSION}: load a bitstream of the same age")
 
 
 def format_of(link):
     """The last of FORMATS that the design on the board has: "indexed" if
-    it has a vertex buffer (docs/vertex-buffer.md), else "unindexed" if it
-    has triangle setup, else "pc_setup". Triangle setup is edge setup and
-    attribute setup: a design with edge setup alone (there was one on
-    2026-12-20) is sent "pc_setup", which it takes as well."""
-    has = capabilities(link).has
-    return "indexed" if "indexed" in has else "unindexed" if {"edge_setup", "attr_setup"} <= has else "pc_setup"
+    it has a vertex buffer (docs/vertex-buffer.md), else "unindexed".
+    RuntimeError for a design of another version, which would take what is
+    sent for something else."""
+    caps = capabilities(link)
+    if wrong_version(caps):
+        raise RuntimeError(wrong_version(caps))
+    return "indexed" if "indexed" in caps.has else "unindexed"
 
 
 def has_depth_state(link):
@@ -1106,10 +999,7 @@ def has_two_textures(link):
 
 def capabilities_text(caps):
     """A Capabilities, for reading."""
-    version = (f"version {caps.version}" if caps.version else "no capability register (found by trying)")
-    if caps.version > VERSION:
-        version += f": NEWER than this library, which knows version {VERSION}"
-    lines = [f"rasteriser: {version}"]
+    lines = [f"rasteriser: version {caps.version}" + (f": NOT this library's, which is {VERSION}" if wrong_version(caps) else "")]
     lines += [f"  {'yes' if name in caps.has else 'no ':3}  {name}" for name in CAPABILITIES]
     lines.append(f"  textures up to {caps.max_texture} x {caps.max_texture}, at multiples of {caps.tex_block} words; "
                  f"the cache keeps {caps.cache_blocks} blocks")
@@ -1158,6 +1048,7 @@ class Raster:
         self._set_depth()    # (a design without the register takes no notice)
         self._set(RAST_BLEND, self._blend)
         self._set(RAST_ALPHA_TEST, self._alpha)
+        self._set_lod()
         self.scissor()
 
     def scissor(self, x0=None, y0=0, x1=1024, y1=1024):
@@ -1223,8 +1114,8 @@ class Raster:
         `only`: pixels that pass put their depth into the buffer and leave
         the surface's colour as it is (a depth-only pass).
         `func` and `only` stay as they were unless given. For a design that
-        has the register (has_depth_state(link) says whether): an older
-        one draws as if "less" and not `only`."""
+        has the register (has_depth_state(link) says whether): one
+        without it draws as if "less" and not `only`."""
         if func is not None:
             if func not in DEPTH_FUNCS:
                 raise ValueError(f"a depth compare function is one of {', '.join(DEPTH_FUNCS)}")
@@ -1359,8 +1250,6 @@ class Raster:
         persp = texture and all(vert.w is not None for vert in used)
         two = texture and self._tex2_size is not None and all(vert.u2 is not None for vert in used)
         mip = self._mip if texture and self._tex_levels else None
-        if mip is not None and self._mode & MODE_TRILINEAR:
-            mip -= 0.5                   # (see triangle())
         if texture:
             self._check_clamped([(vert.u / 65536, vert.v / 65536) for vert in used])
         if two:
@@ -1371,10 +1260,6 @@ class Raster:
                        (shade, texture, persp, mip is not None, two))
         self._set(RAST_PRIM, PRIMS[topology] | {None: 0, "cw": PRIM_CULL, "ccw": PRIM_CULL | PRIM_CULL_CCW}[cull])
         words = [index | (INDEX_RESTART if at == 0 else 0) for at, index in enumerate(indices)]
-        if mip is not None:
-            # The LOD base of each triangle goes after the index that completes it.
-            for at, three in reversed(triangles):
-                words.insert(at + 1, self._lod_word([self._loaded[index] for index in three], mip, persp))
         self._block(RAST_INDEX, words)
         self.triangles += len(triangles)
         self._drawn = self._drawn or self.morton
@@ -1382,16 +1267,6 @@ class Raster:
             self.sync()
             time.sleep(self._pause)
         return len(triangles)
-
-    def _lod_word(self, three, mip, persp):
-        """The LOD base for a triangle of three Vertices (see mip_base)."""
-        if self._level is not None and not persp:
-            return (round(16 * self._level) - 96) & M16          # (see triangle())
-        (a, b, c), attrs = assembled(three, persp)
-        if (b[0] - a[0]) * (c[1] - a[1]) == (c[0] - a[0]) * (b[1] - a[1]):
-            return 0                     # degenerate: nothing is drawn
-        still = len({(vert.u, vert.v) for vert in three}) == 1
-        return mip_base(a, b, c, attrs, mip, still)
 
     def texture(self, base, size=None, filter=None, levels=False, format="rgb565", clamp=False):
         """Draw textured triangles with a Texture (from Textures), or with
@@ -1515,7 +1390,7 @@ class Raster:
         opaque pixel's cost. With blending on as well, the test keeps the
         (nearly) transparent pixels from being read and written at all. For
         a design that has the register (has_alpha_test(link) says whether):
-        an older one takes such a texture's words for RGB565 and draws every
+        one without it takes such a texture's words for RGB565 and draws every
         pixel."""
         if func is None or func is False:
             func = "always"
@@ -1567,6 +1442,7 @@ class Raster:
             self.triangle((w, 0, 0), (w, h, 0), (0, h, 0), uvs=[(width, 0), (width, height), (0, height)])
         self.target(*was[:4])
         self._mip, self._level = was[5:7]
+        self._set_lod()
         if was[7] is not None:
             self._set(RAST_TEX_BASE, was[7])
             self._tex_size, self._tex_levels, self._tex_format = *was[8:10], was[13]
@@ -1611,12 +1487,20 @@ class Raster:
         each pixel from the level whose texels are about a pixel large there.
         `bias` moves the choice: 1 is a level smaller (smoother), -0.5 half
         a level larger (sharper, sparkles sooner). `level` instead names the
-        mip level, 0 for the texture itself, whatever the size on the screen;
-        that is for triangles without perspective. (With trilinear() it may
-        have a fraction, to a sixteenth: 2.5 is half level 2 and half
-        level 3.)"""
+        mip level, 0 for the texture itself, whatever the size on the screen.
+        (With trilinear() it may have a fraction: 2.5 is half level 2 and
+        half level 3.) Both are to a sixteenth, and from -128 to 127."""
+        for value in (bias, level or 0):
+            if not -128 <= value <= 127:
+                raise ValueError("a LOD bias or a mip level is from -128 to 127")
         self._mip = bias if on else None
         self._level = level if on else None
+        self._set_lod()
+
+    def _set_lod(self):
+        """The register for the LOD bias or the fixed level."""
+        lod = self._mip or 0 if self._level is None else self._level
+        self._set(RAST_TEX_LOD, (LOD_FIXED if self._level is not None else 0) | round(16 * lod) & 0xFFF)
 
     def trilinear(self, on=True):
         """Trilinear filtering: whether a pixel is a mix of two mip levels
@@ -1707,7 +1591,7 @@ class Raster:
         something must be drawn before it: draw what is opaque first, then
         the translucent things from far to near, with depth(write=False)
         so that they do not hide each other. For a design that has the
-        register (has_blend(link) says whether): an older one draws such
+        register (has_blend(link) says whether): one without it draws such
         pixels opaque."""
         if alpha is not None:
             if not 0 <= alpha <= 255:
@@ -1776,7 +1660,8 @@ class Raster:
             ws = None
         mip = self._mip if uvs is not None and self._tex_levels else None
         if mip is not None and self._mode & MODE_TRILINEAR:
-            # The LOD is worked out for a pixel that takes the nearest mip
+            # (For "pc_setup"; the FPGA's triangle setup does the same.) The
+            # LOD is worked out for a pixel that takes the nearest mip
             # level: half a level is added, and the FPGA rounds down.
             # Trilinear filtering, a mix of the two levels around the right
             # LOD, wants the LOD as it is.
@@ -1804,11 +1689,6 @@ class Raster:
             self.draw_indexed(range(self._next, self._next + 3), color=color)
             self._next = (self._next + 3) % VTX_COUNT
             return True
-        if mip is not None and self._level is not None and ws is None:
-            # Without perspective the FPGA's LOD is (this word + 96) / 16:
-            # the whole part, and the sixteenths for trilinear filtering.
-            # (It is the list's last word, or the last before the second texture's twelve.)
-            words[-1 if uvs2 is None else -13] = (round(16 * self._level) - 96) & M16
         if colors is None:
             self._set(RAST_COLOR, color & M16)
         self._set_mode((MODE_SHADE, MODE_TEXTURE, MODE_PERSP, MODE_MIP, MODE_TWO_TEXTURES),
@@ -2640,7 +2520,7 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
     import raster_model
 
     fmt = fmt or format_of(link)
-    blending, depth_state = has_blend(link), has_depth_state(link)     # an older design has neither,
+    blending, depth_state = has_blend(link), has_depth_state(link)     # a design may have neither,
     pixel_alpha = has_alpha_test(link)                                 #   nor an alpha for each pixel,
     scissoring, clamping = has_scissor(link), has_clamp(link)          #   a scissor rectangle, clamped textures,
     blend_modes = BLEND_MODES if has_blend_modes(link) else BLEND_MODES[:2]   #   more than two blend modes,
@@ -2921,9 +2801,8 @@ def main():
         if args.command == "caps":
             print(capabilities_text(caps))
             return 0
-        if caps.version > VERSION:
-            print(f"warning: the design on the board has version {caps.version} of the rasteriser's registers; this library "
-                  f"is written for version {VERSION} and may draw wrongly", file=sys.stderr)
+        if wrong_version(caps):
+            sys.exit(wrong_version(caps))
         if args.command == "demo":
             return demo(link, args.frames, args.solids, not args.flat, not args.plain, not args.blocky,
                         not args.affine, not args.no_floor, not args.no_mip, args.floor_bias, args.slow, args.live,

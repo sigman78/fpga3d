@@ -189,6 +189,8 @@ module rast_engine #(
     input  logic                 persp,
     input  logic                 mip,
     input  logic                 trilin,     // with mip levels: trilinear filtering
+    input  logic                 lod_fixed,  // with mip levels: every pixel's LOD is
+    input  logic signed [11:0]   tex_lod,    //   this, in sixteenths of a level
     input  logic                 morton,     // the surface is in Morton order
     input  logic                 fog,
     input  logic [15:0]          color,
@@ -265,7 +267,7 @@ module rast_engine #(
     wire [95:0] p_s     = params[16*43 +: 96];  // u and v, or with perspective u/w and v/w
     wire [95:0] p_t     = params[16*49 +: 96];
     wire [95:0] p_q     = params[16*55 +: 96];  // with perspective only: 1/w
-    wire [15:0] p_lod   = params[16*61 +: 16];  // with mip levels only: the LOD base
+    wire [15:0] p_lod   = params[16*61 +: 16];  // with mip levels only: the triangle LOD
     wire [95:0] p_s2    = params[16*62 +: 96];  // with two textures only: u2 and v2, or u2/w and v2/w
     wire [95:0] p_t2    = params[16*68 +: 96];
     /* verilator lint_on UNUSEDSIGNAL */
@@ -480,7 +482,8 @@ module rast_engine #(
         .s    (second ? s2 : s),
         .t    (second ? t2 : t),
         .q    (persp ? q : Q_ONE),
-        .base (p_lod),
+        .base (lod_fixed ? 16'(tex_lod) : p_lod),
+        .fixed(lod_fixed),
         .last ((mip && tex_levels && !second) ? ((tex_nu > tex_nv) ? tex_nu : tex_nv) : 4'd0),
         .up   (up),
         .u    (u_div),

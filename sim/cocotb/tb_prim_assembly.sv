@@ -21,13 +21,11 @@ module tb_prim_assembly #(
     input  logic [15:0]     vtx_wdata,
 
     input  logic            go,
-    input  logic [3*IW-1:0] indices,     // taken with `go`, like the mode and the LOD base
+    input  logic [3*IW-1:0] indices,     // taken with `go`, like the mode
     input  logic            shade,
     input  logic            texture,
     input  logic            persp,
-    input  logic            mip,
     input  logic            two,
-    input  logic [15:0]     lod_base,
     input  logic [1183:0]    first,       // what the list holds before, word 0 lowest: taken with `go`
 
     output logic            busy,
@@ -40,8 +38,7 @@ module tb_prim_assembly #(
     output logic [15:0]     clocks       // from `go` to `done`
 );
     logic [3*IW-1:0] indices_q;
-    logic            shade_q, texture_q, persp_q, mip_q, two_q;
-    logic [15:0]     lod_base_q;
+    logic            shade_q, texture_q, persp_q, two_q;
 
     // ---- the vertex buffer ---------------------------------------------------------------
     logic          vtx_we_q;
@@ -80,9 +77,7 @@ module tb_prim_assembly #(
         .shade   (shade_q),
         .texture (texture_q),
         .persp   (persp_q),
-        .mip     (mip_q),
         .two     (two_q),
-        .lod_base   (lod_base_q),
         .rd_at,
         .rd_data,
         .wr,
@@ -118,8 +113,7 @@ module tb_prim_assembly #(
         if (go) begin
             list      <= first;
             indices_q <= indices;
-            {shade_q, texture_q, persp_q, mip_q, two_q} <= {shade, texture, persp, mip, two};
-            lod_base_q   <= lod_base;
+            {shade_q, texture_q, persp_q, two_q} <= {shade, texture, persp, two};
             written   <= '0;
             bad_write <= 1'b0;
             clocks    <= 16'd0;

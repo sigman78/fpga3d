@@ -620,6 +620,7 @@ def test_core():
             rtl / "rast" / "rast_edge_setup.sv",
             rtl / "rast" / "rast_attr_setup.sv",
             rtl / "rast" / "rast_attr_recip.sv",
+            rtl / "rast" / "rast_triangle_lod.sv",
             rtl / "rast" / "rast_prim_assembly.sv",
             rtl / "common" / "div_serial.sv",
             rtl / "rast" / "rast_engine.sv",

@@ -22,7 +22,7 @@
 //   43..48   with texture: u at the three, two words each (in perspective: S)
 //   49..54   v the same (in perspective: T)
 //   55..60   in perspective: Q the same
-//   61       with texture and mip levels: the LOD base, `lod_base`
+//   61       nothing: the triangle LOD goes there (rast_triangle_lod.sv)
 //   62..67   with two textures: u2 at the three (in perspective: S2, by the
 //            same Q)
 //   68..73   v2 the same (in perspective: T2)
@@ -51,7 +51,6 @@
 //              its two words, times the vertex's Q, and bits 59 to 28 of
 //              the product plus 2**27 are S (or T, S2, T2): u * Q / 2**28
 //              rounded to the nearest, halves up
-//   S_LOD    the LOD base
 //   S_END      `done`
 //
 // The product is 32 bits (signed) by 32 (not signed), in four multiplier
@@ -84,11 +83,11 @@
 //
 // A word for the list is written in the clock in which `wr` is high. `done`
 // comes after the last one, never with it. 24 clocks with depth only, 6
-// more with colours, 13 more with u and v, 12 more with u2 and v2; in
+// more with colours, 12 more with u and v, 12 more with u2 and v2; in
 // perspective 38 more than that (62 with two textures) and one for each bit
-// that 1/w is moved: 111 at most, 147 with two textures.
+// that 1/w is moved: 110 at most, 146 with two textures.
 //
-// `indices`, the mode's five bits and `lod_base` are held from `go` to `done`.
+// `indices` and the mode's four bits are held from `go` to `done`.
 module rast_prim_assembly #(
     parameter int unsigned IW = 8          // an index has this many bits
 ) (
@@ -100,9 +99,7 @@ module rast_prim_assembly #(
     input  logic            shade,
     input  logic            texture,
     input  logic            persp,
-    input  logic            mip,
     input  logic            two,           // two textures: counts only with `texture`
-    input  logic [15:0]     lod_base,      // the LOD base, for place 61
 
     output logic [IW+3:0]   rd_at,         // the vertex buffer: a vertex's index, and the word within it
                                            //   (from a register)
@@ -115,13 +112,13 @@ module rast_prim_assembly #(
     output logic            swapped        // with `done`, and until the next `go`: the three from top
                                            //   to bottom have the other winding than in index order
 );
-    localparam logic [6:0] P_Z = 7'd19, P_RGB = 7'd25, P_U = 7'd43, P_V = 7'd49, P_Q = 7'd55, P_LOD = 7'd61,
+    localparam logic [6:0] P_Z = 7'd19, P_RGB = 7'd25, P_U = 7'd43, P_V = 7'd49, P_Q = 7'd55,
                            P_U2 = 7'd62, P_V2 = 7'd68;
     localparam logic [3:0] V_Z = 4'd2, V_B = 4'd4, V_U = 4'd5, V_V = 4'd7, V_V_HIGH = 4'd8, V_W = 4'd9,
                            V_U2 = 4'd11, V_V2 = 4'd13, V_V2_HIGH = 4'd14;
 
     typedef enum logic [3:0] {
-        S_IDLE, S_KEYS, S_COMPARE, S_ORDER, S_COPY, S_DRAIN, S_W, S_SCALE, S_Q, S_UV, S_LOD, S_END
+        S_IDLE, S_KEYS, S_COMPARE, S_ORDER, S_COPY, S_DRAIN, S_W, S_SCALE, S_Q, S_UV, S_END
     } state_t;
 
     state_t     state;
@@ -371,7 +368,7 @@ module rast_prim_assembly #(
 
             S_DRAIN: begin
                 t <= 4'd1;
-                if (t[0]) state <= texture ? S_LOD : S_END;
+                if (t[0]) state <= S_END;
             end
 
             // Six halves, and three clocks more for the last of them.
@@ -421,18 +418,9 @@ module rast_prim_assembly #(
                     part <= next_part;
                     if (last_part) begin
                         k <= k + 2'd1;
-                        if (k == 2'd2) state <= S_LOD;
+                        if (k == 2'd2) state <= S_END;
                     end
                 end
-            end
-
-            S_LOD: begin
-                if (mip) begin
-                    put      <= 1'b1;
-                    put_at   <= P_LOD;
-                    put_word <= lod_base;
-                end
-                state <= S_END;
             end
 
             S_END: begin
