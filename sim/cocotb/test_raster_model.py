@@ -1894,6 +1894,105 @@ def test_scissor():
         r.scissor(0, 0, 1025, 10)
 
 
+def test_blend_modes():
+    """The multiplying and the premultiplied blend modes, by what they
+    must give; and that a premultiplied pixel is not put in fog."""
+    rng = random.Random(81)
+    mem, model, link, r = setup()
+    r.depth(test=False, write=False)
+    r.dither(False)
+
+    def drawn(there, colour, **more):
+        """The pixel at 0, 0 alone, with a colour of 8 bits a part."""
+        dict.__setitem__(mem, 0, there)
+        r.triangle((0, 0, 0), (1, 0, 0), (0, 2, 0), colors=[colour] * 3, **more)
+        return rm.expand565(mem[0])
+
+    cut = lambda parts: rm.expand565(rm.to565(*parts, 0, 0, False))  # noqa: E731
+    white, black = (255, 255, 255), (0, 0, 0)
+    colours = [white, black, (100, 150, 200), (8, 252, 16), (128, 127, 129)] + [
+        tuple(rng.randrange(256) for _ in range(3)) for _ in range(10)]
+    words = [0xFFFF, 0, 0x8410] + [rng.getrandbits(16) for _ in range(10)]
+
+    # Multiplying: what is there times the pixel, part by part; the alpha is not looked at.
+    for alpha in (255, 0, 77):
+        r.blend(True, alpha, mode="multiply")
+        assert model.read(rm.BLEND) == rm.BLEND_ON | rm.BLEND_MULTIPLY << rm.BLEND_MODE_SHIFT | alpha == 0x500 | alpha
+        for there in words:
+            was = rm.expand565(there)
+            assert drawn(there, white) == was and drawn(there, black) == black
+            for colour in colours:
+                want = [math.floor(d * Fraction(c + (c >> 7), 256)) for c, d in zip(colour, was)]
+                assert drawn(there, colour) == cut(want)
+                assert all(abs(part - d * c / 255) < 3 and part <= d for part, c, d in zip(want, colour, was))   # (as the alpha's weight)
+    assert len(model.dst_reads) == 3 * len(words) * (len(colours) + 2)       # read like any blended pixel
+
+    # Premultiplied: the pixel as it is, plus the rest of its alpha of what is there.
+    r.blend(True, 255, mode="premultiplied")
+    assert model.read(rm.BLEND) == 0x7FF
+    assert all(drawn(there, colour) == cut(colour) for there in words for colour in colours)
+    r.blend(alpha=0, mode="premultiplied")
+    for there in words:
+        assert drawn(there, black) == rm.expand565(there)                    # transparent and no colour: nothing
+        for colour in colours:                                               # transparent with a colour: added
+            assert drawn(there, colour) == cut([min(255, c + d) for c, d in zip(colour, rm.expand565(there))])
+    for alpha in (128, 127, 1, 254, 64, 200):
+        r.blend(alpha=alpha, mode="premultiplied")
+        weight = Fraction(alpha + (alpha >> 7), 256)
+        for there in words:
+            for colour in colours:
+                want = [min(255, c + d + math.floor(-d * weight)) for c, d in zip(colour, rm.expand565(there))]
+                assert drawn(there, colour) == cut(want), (alpha, there, colour)
+                # And it is alpha blending, for a colour multiplied by its alpha beforehand: the
+                # same as "over" with the colour as it was, to within the rounding of the two.
+                plain = tuple(min(255, round(c / weight)) for c in colour)
+                if all(c <= 255 * weight for c in colour):
+                    r.blend(alpha=alpha, mode="over")
+                    over = drawn(there, plain)
+                    r.blend(alpha=alpha, mode="premultiplied")
+                    assert all(abs(a - b) <= 8 + 2 for a, b in zip(over, cut(want))), (alpha, there, colour)
+
+    # In fog: every blend mode but the premultiplied one. (A white fog of half.)
+    r.fog(True, 0xFFFF, [128] * 64)
+    for mode in raster.BLEND_MODES:
+        r.blend(True, 255, mode=mode)
+        r.fog(True)
+        fogged = drawn(0x8410, (40, 40, 40))        # (on a middle grey: no mode stops at white or at black there)
+        r.fog(False)
+        assert (drawn(0x8410, (40, 40, 40)) == fogged) == (mode == "premultiplied"), mode
+    r.blend(False, 255, mode="premultiplied")       # off: the mode says nothing, and the fog is back
+    assert model.read(rm.BLEND) == 255
+    model.write(rm.BLEND, 0x6FF)                    # (the mode's bits without the blending)
+    r.fog(True)
+    fogged = drawn(0, (40, 40, 40))
+    r.fog(False)
+    assert drawn(0, (40, 40, 40)) != fogged == cut([40 + math.floor((255 - 40) * Fraction(129, 256))] * 3)
+    model.write(rm.BLEND, 255)
+
+    # The library's names.
+    r.blend(True, 9, mode="add")
+    assert model.read(rm.BLEND) == rm.BLEND_ON | rm.BLEND_ADD | 9
+    r.blend(True, add=True)
+    assert model.read(rm.BLEND) == rm.BLEND_ON | rm.BLEND_ADD | 9
+    r.blend(True)
+    assert model.read(rm.BLEND) == rm.BLEND_ON | 9
+    for wrong in ({"mode": "screen"}, {"mode": "multiply", "add": True}):
+        with pytest.raises(ValueError):
+            r.blend(True, **wrong)
+
+    # A texture's colours multiplied by their alpha, in every mip level.
+    rows = [[raster.argb4444(255, 136, 0, 255), raster.argb4444(255, 136, 0, 136)],
+            [raster.argb4444(255, 136, 0, 0), raster.argb4444(255, 136, 0, 136)]]
+    plain, multiplied = raster.texture_words(rows, format="argb4444"), raster.texture_words(rows, format="argb4444",
+                                                                                           premultiplied=True)
+    assert plain[:4] == [rows[0][0], rows[0][1], rows[1][0], rows[1][1]]            # (Morton order: across, then down)
+    assert multiplied[:4] == [0xFF80, 0x8840, 0x0000, 0x8840]                       # 15, 8, 0 times 15/15, 8/15, 0, 8/15
+    assert plain[4] == 0x8F80 and multiplied[4] == 0x8840                           # the mean alpha 8/15; the same colour, times it
+    cut_out = [[raster.argb1555(200, 100, 50, 255), raster.argb1555(200, 100, 50, 0)]] * 2
+    assert raster.texture_words(cut_out, levels=False, format="argb1555", premultiplied=True)[:2] == [cut_out[0][0], 0]
+    assert raster.texture_words([[0x1234, 0x5678]] * 2, levels=False, premultiplied=True) == [0x1234, 0x5678] * 2  # no alpha: as it is
+
+
 def test_capabilities():
     """What the library learns of a design: from the three registers, with
     nothing written; and of a design from before those registers, by
@@ -1903,7 +2002,7 @@ def test_capabilities():
     caps = raster.capabilities(link)
     assert link.sent == []                                          # nothing was written
     assert caps == raster.Capabilities(1, frozenset(raster.CAPABILITIES), 256, 1024, 256, 64, rm.DEPTH_WORDS)
-    assert model.read(rm.CAPS) == 1 << 24 | 0xFF and model.read(rm.LIMITS) == 0x6808 | rm.CACHE_SETS << 4
+    assert model.read(rm.CAPS) == 1 << 24 | 0x1FF and model.read(rm.LIMITS) == 0x6808 | rm.CACHE_SETS << 4
     for addr in (rm.CAPS, rm.LIMITS, rm.DEPTH_WORDS_REG):          # read only
         before = model.read(addr)
         model.write(addr, 0x5A5A5A5A)
@@ -1912,9 +2011,9 @@ def test_capabilities():
     assert raster.capabilities(ModelLink(small))[2:] == (32, 16, 256, 64, 3000)
     assert raster.format_of(link) == "indexed" and all(
         ask(link) for ask in (raster.has_edge_setup, raster.has_depth_state, raster.has_blend, raster.has_alpha_test,
-                              raster.has_scissor, raster.has_clamp))
+                              raster.has_scissor, raster.has_clamp, raster.has_blend_modes))
     text = raster.capabilities_text(caps)
-    assert "version 1" in text and text.count("yes") == 8 and "76800 words" in text and "NEWER" not in text
+    assert "version 1" in text and text.count("yes") == 9 and "76800 words" in text and "NEWER" not in text
     assert "NEWER" in raster.capabilities_text(caps._replace(version=2))
 
     # Designs from before the capability register, each without the
@@ -1936,7 +2035,7 @@ def test_capabilities():
                 return super().read(addr) & mask if offset < first_missing else 0
         return Older(model)
 
-    names = raster.CAPABILITIES
+    names = raster.CAPABILITIES[:8]     # (what came after the register is not tried for)
     model.write(rm.MODE, 3)             # (a mode that the oldest of them can be in)
     for first_missing, masks, want in [
             (rm.CAPS, {}, names),                                                    # everything but the register

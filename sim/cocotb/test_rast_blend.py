@@ -35,6 +35,10 @@ def expected(mode, alpha, color, dither, there, dithering=True):
         was = rm.expand565(there)
         if mode == "add":
             parts = [min(255, d + ((c * weight) >> 8)) for c, d in zip(parts, was)]
+        elif mode == "multiply":
+            parts = [(d * (c + (c >> 7))) >> 8 for c, d in zip(parts, was)]
+        elif mode == "premultiplied":
+            parts = [min(255, c + d + ((-d * weight) >> 8)) for c, d in zip(parts, was)]
         else:
             parts = [d + (((c - d) * weight) >> 8) for c, d in zip(parts, was)]
     r, g, b = parts
@@ -59,7 +63,7 @@ class Bench:
         cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
         dut.rst.value = 1
         dut.blend.value = int(mode != "off")
-        dut.add.value = int(mode == "add")
+        dut.blend_mode.value = {"add": 1, "multiply": 2, "premultiplied": 3}.get(mode, 0)
         dut.dither.value = int(dithering)
         dut.in_valid.value = 0
         dut.req_ready.value = 0
@@ -198,6 +202,34 @@ async def added_to_what_is_there(dut):
             await check(dut, "add", alpha, seed, count=300, offer=offer, ready=ready)
     assert expected("add", 255, 0xFFFFFF, 0, 0x8410, False) == 0xFFFF     # stops at white
     assert expected("add", 255, 0x000000, 0, 0x8410, False) == 0x8410
+
+
+@cocotb.test()
+async def multiplied_with_what_is_there(dut):
+    """The multiplying blend mode: what is there times the pixel, whatever
+    the alpha."""
+    seed = 50
+    for alpha in (255, 0, 128):
+        for offer, ready in ((1.0, 1.0), (0.4, 0.6)):
+            seed += 1
+            await check(dut, "multiply", alpha, seed, count=300, offer=offer, ready=ready)
+    assert expected("multiply", 0, 0xFFFFFF, 0, 0x8410, False) == 0x8410      # white leaves what is there
+    assert expected("multiply", 255, 0x000000, 0, 0xFFFF, False) == 0         # black makes it black
+    assert expected("multiply", 77, 0x808080, 0, 0xFFFF, False) == 0x8410     # half of white (128 * 255 / 256, cut)
+
+
+@cocotb.test()
+async def premultiplied(dut):
+    """The premultiplied blend mode: the pixel as it is, plus the rest of
+    its alpha of what is there, stopping at white."""
+    seed = 70
+    for alpha in (255, 0, 128, 127, 1, 254, 77):
+        for offer, ready in ((1.0, 1.0), (0.5, 0.7)):
+            seed += 1
+            await check(dut, "premultiplied", alpha, seed, count=300, offer=offer, ready=ready)
+    assert expected("premultiplied", 255, 0x123456, 0, 0xFFFF, False) == expected("off", 0, 0x123456, 0, 0, False)
+    assert expected("premultiplied", 0, 0x000000, 0, 0xABCD, False) == 0xABCD
+    assert expected("premultiplied", 0, 0xFFFFFF, 0, 0x8410, False) == 0xFFFF  # alpha 0 and a colour: added
 
 
 @cocotb.test()

@@ -268,6 +268,8 @@ DEPTH_FAR = 0xFFFF            # the farthest depth: what a depth clear writes un
 RAST_BLEND = RAST + 0x58      # blend state: [7:0] alpha, [8] alpha blending on, [9] additive
 BLEND_ON = 1 << 8
 BLEND_ADD = 1 << 9
+BLEND_MODE_SHIFT = 9          # RAST_BLEND bits 10:9: the blend mode, the place of its name in BLEND_MODES
+BLEND_MODES = ("over", "add", "multiply", "premultiplied")
 RAST_ALPHA_TEST = RAST + 0x5C  # alpha test: [7:0] the alpha reference value, [10:8] the alpha compare function
 RAST_CAPS = RAST + 0x68       # read only: [31:24] the version of what the registers mean, [23:0] a bit a capability
 RAST_LIMITS = RAST + 0x6C     # read only: sizes as powers of two: [3:0] the largest texture's side, [7:4] the cache's
@@ -631,7 +633,7 @@ def argb4444(r, g, b, a=255):
 TEXEL_BITS = {"rgb565": (0, 5, 6, 5), "argb1555": (1, 5, 5, 5), "argb4444": (4, 4, 4, 4)}
 
 
-def texture_words(rows, size=None, levels=True, format="rgb565"):
+def texture_words(rows, size=None, levels=True, format="rgb565", premultiplied=False):
     """A texture's words as the FPGA wants them in the memory, to be written
     at an address that is a multiple of 64: the picture in the FPGA's order
     (see place_in), followed, with `levels`, by its mip levels, each in
@@ -648,7 +650,12 @@ def texture_words(rows, size=None, levels=True, format="rgb565"):
     alpha a mip level's texel has the mean alpha of those it covers
     (with one bit: opaque if at least half of them are), and its colour is
     their mean weighted by their alpha (plain if all are transparent), so
-    that the colour behind a cut-out's holes does not show at its edges."""
+    that the colour behind a cut-out's holes does not show at its edges.
+
+    `premultiplied`, for a texture with alpha: every texel's colour, of
+    the picture and of each mip level, is multiplied by its alpha (as the
+    word keeps it), for Raster.blend(mode="premultiplied"). `rows` are
+    given as ever, not multiplied."""
     words = [word for row in rows for word in row] if size is None else list(rows)
     width, height = sides((len(rows[0]), len(rows)) if size is None else size)
     if len(words) != width * height:
@@ -678,14 +685,20 @@ def texture_words(rows, size=None, levels=True, format="rgb565"):
         a = a >= 0.5 if bits[0] == 1 else a                     # (one bit: at least half)
         return sum(round(part * ((1 << n) - 1)) << shift for part, shift, n in zip((a, r, g, b), shifts, bits))
 
+    def pack_out(r, g, b, a):
+        if not premultiplied:
+            return pack(r, g, b, a)
+        kept = (a >= 0.5) if bits[0] == 1 else round(a * ((1 << bits[0]) - 1)) / ((1 << bits[0]) - 1) if bits[0] else 1
+        return pack(r * kept, g * kept, b * kept, a)
+
     # Red, green, blue and alpha as fractions.
     level = [unpack(word) for word in words]
-    out = in_order(words, width, height)
+    out = in_order([pack_out(*texel) for texel in level] if premultiplied else words, width, height)
     for half_w, half_h in level_sizes((width, height), levels)[1:]:
         across, down = width // half_w, height // half_h      # texels of the level before under each: 2 or 1
         level = [mean([level[(down * y + dy) * width + across * x + dx] for dy in range(down) for dx in range(across)])
                  for y in range(half_h) for x in range(half_w)]
-        out += in_order([pack(*texel) for texel in level], half_w, half_h)
+        out += in_order([pack_out(*texel) for texel in level], half_w, half_h)
         width, height = half_w, half_h
     return out
 
@@ -817,17 +830,19 @@ class Textures:
         self.all.append(texture)
         return texture
 
-    def add(self, rows, size=None, levels=True, format="rgb565"):
+    def add(self, rows, size=None, levels=True, format="rgb565", premultiplied=False):
         """Put a picture into the memory as a texture (rows of 16-bit
         words, or all the words in one list with `size`), with `levels`
         its mip levels after it, and tell the FPGA that texture words
         have changed. `format`: what the words are, RGB565 or, for a
         texture with alpha, "argb1555" or "argb4444" (see argb1555,
-        argb4444, and Raster.alpha_test, Raster.blend). Returns the
-        Texture, for Raster.texture."""
+        argb4444, and Raster.alpha_test, Raster.blend). `premultiplied`:
+        its colours are multiplied by their alpha on the way, for
+        Raster.blend(mode="premultiplied"). Returns the Texture, for
+        Raster.texture."""
         if format not in TEX_FORMATS:
             raise ValueError(f"a texel format is one of {', '.join(TEX_FORMATS)}")
-        words = texture_words(rows, size, levels, format)
+        words = texture_words(rows, size, levels, format, premultiplied)
         texture = self.room((len(rows[0]), len(rows)) if size is None else size, levels, format)
         self.raster.link.mem_write(texture.base, words)
         self.raster.textures_changed()
@@ -930,7 +945,8 @@ def _probe_alpha_test(link):
 
 
 # The capabilities that a design might not have: the name of RAST_CAPS bit n is CAPABILITIES[n].
-CAPABILITIES = ("edge_setup", "attr_setup", "indexed", "depth_state", "blend", "alpha_test", "scissor", "clamp")
+CAPABILITIES = ("edge_setup", "attr_setup", "indexed", "depth_state", "blend", "alpha_test", "scissor", "clamp",
+                "blend_modes")
 
 Capabilities = collections.namedtuple("Capabilities", "version has max_texture cache_blocks vertices tex_block depth_words")
 Capabilities.__doc__ = """What the design on the board is and has, as capabilities(link) reads it.
@@ -959,6 +975,7 @@ def capabilities(link):
                             link.read(RAST_DEPTH_WORDS))
     fmt = _probe_format(link)
     has = set(CAPABILITIES[:FORMATS.index(fmt)])                     # each format came with the one before it
+    # (What is newer than the capability register is not tried for: such a design has the register.)
     for name, probe in (("depth_state", _probe_depth_state), ("blend", _probe_blend), ("alpha_test", _probe_alpha_test),
                         ("scissor", _probe_scissor), ("clamp", _probe_clamp)):
         if probe(link):
@@ -1005,6 +1022,12 @@ def has_clamp(link):
     """Whether the design on the board can clamp texture coordinates
     (RAST_TEX_SIZE bits 11 and 12)."""
     return "clamp" in capabilities(link).has
+
+
+def has_blend_modes(link):
+    """Whether the design on the board has the multiplying and the
+    premultiplied blend modes (RAST_BLEND bit 10)."""
+    return "blend_modes" in capabilities(link).has
 
 
 def has_edge_setup(link):
@@ -1521,13 +1544,33 @@ class Raster:
             self._set(RAST_FOG_COLOR, color)
         self._set_mode((MODE_FOG,), (on,))
 
-    def blend(self, on=True, alpha=None, add=False):
+    def blend(self, on=True, alpha=None, add=False, mode=None):
         """Alpha blending: whether pixels are mixed with what is already in
         the picture: the pixel's alpha, 0 to 255, of its own colour and the
         rest of what is there (255: the pixel alone; 128: half and half).
         With `add` the blending is additive: that share of the pixel is
         added to what is there, which only ever makes it brighter: for
         light.
+
+        `mode` is the blend mode by name, one of BLEND_MODES: "over" (the
+        first above, and what it is if nothing is said), "add" (the same
+        as add=True), and for a design that has them (has_blend_modes(link)
+        says whether):
+        "multiply": what is there times the pixel's colour, part by part:
+        white leaves it, grey darkens it, black makes it black. The alpha
+        is not used. For light maps (draw the wall, then draw it again
+        with its light map in this mode and depth(func="equal")) and for
+        shadows. In fog, give the second pass a white fog.
+        "premultiplied": alpha blending for a colour that has already been
+        multiplied by its alpha (Textures.add(..., premultiplied=True)
+        does that to a texture): the pixel as it is, plus the rest of its
+        alpha of what is there. Filtering such a texture does not darken
+        the edges of what it shows, and a texel with alpha 0 and a colour
+        adds light, so one texture can cover in one place and glow in
+        another. The constant `alpha` then only says how much shows
+        through: to fade the whole thing, give the triangle a colour that
+        is darker by as much. A pixel drawn in this mode is not put in
+        fog.
 
         A pixel's alpha is the constant `alpha` given here (it stays as it
         is when not given, and is 255 to begin with) times the alpha of its
@@ -1549,7 +1592,11 @@ class Raster:
             if not 0 <= alpha <= 255:
                 raise ValueError("alpha is 0 to 255")
             self._blend = self._blend & ~0xFF | int(alpha)
-        self._blend = self._blend & 0xFF | (BLEND_ON if on else 0) | (BLEND_ADD if on and add else 0)
+        if mode is None:
+            mode = "add" if add else "over"
+        elif mode not in BLEND_MODES or (add and mode != "add"):
+            raise ValueError(f"a blend mode is one of {', '.join(BLEND_MODES)}")
+        self._blend = self._blend & 0xFF | (BLEND_ON | BLEND_MODES.index(mode) << BLEND_MODE_SHIFT if on else 0)
         self._set(RAST_BLEND, self._blend)
 
     def clear_depth(self, value=DEPTH_FAR):
@@ -2380,7 +2427,8 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
     fmt = fmt or format_of(link)
     blending, depth_state = has_blend(link), has_depth_state(link)     # an older design has neither,
     pixel_alpha = has_alpha_test(link)                                 #   nor an alpha for each pixel,
-    scissoring, clamping = has_scissor(link), has_clamp(link)          #   a scissor rectangle, clamped textures
+    scissoring, clamping = has_scissor(link), has_clamp(link)          #   a scissor rectangle, clamped textures,
+    blend_modes = BLEND_MODES if has_blend_modes(link) else BLEND_MODES[:2]   #   or more than two blend modes
 
     class Both:
         """Register writes go to the board and to the models, and memory
@@ -2471,7 +2519,8 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
                 r.fog(rng.random() < 0.7, rng.getrandbits(16),
                       [rng.getrandbits(8) for _ in range(64)] if rng.random() < 0.3 else None)
             elif pick < 0.32 and blending:
-                r.blend(rng.random() < 0.7, rng.choice([255, 0, 128, rng.randrange(256)]), add=rng.random() < 0.3)
+                r.blend(rng.random() < 0.7, rng.choice([255, 0, 128, rng.randrange(256)]),
+                        mode=rng.choice(blend_modes) if rng.random() < 0.5 else "over")
             elif pick < 0.35 and depth_state:
                 r.depth(test=rng.random() < 0.8, write=rng.random() < 0.7, func=rng.choice(DEPTH_FUNCS),
                         only=rng.random() < 0.1)

@@ -100,19 +100,48 @@ With the constant at 255 (the reset value) that is the texture's alpha alone.
 
 ## Alpha blending
 
-`RAST_BLEND` (+0x58): bits 7:0 the constant alpha, bit 8 blending on, bit 9 additive. After reset
-0xFF: off, constant alpha 255. Bit 9 without bit 8 does nothing.
+`RAST_BLEND` (+0x58): bits 7:0 the constant alpha, bit 8 blending on, bits 10:9 the blend mode.
+After reset 0xFF: off, constant alpha 255. The blend mode without bit 8 does nothing.
 
 A blended pixel reads the framebuffer word at its place, widens it to 8 bits a part, and mixes,
-for each of red, green and blue:
+for each of red, green and blue, by the blend mode:
 
-    weight = alpha + (alpha >> 7)                          0 .. 256
-    over:      there + (((part - there) * weight) >> 8)
-    additive:  min(255, there + ((part * weight) >> 8))
+    weight = alpha + (alpha >> 7)                                    0 .. 256
+    0 over:           there + (((part - there) * weight) >> 8)
+    1 additive:       min(255, there + ((part * weight) >> 8))
+    2 multiplying:    (there * (part + (part >> 7))) >> 8
+    3 premultiplied:  min(255, part + there + ((-there * weight) >> 8))
 
 With alpha 255 "over" gives the pixel's colour exactly, with 0 what was there exactly. Dithering
 and the cut to RGB565 come after the mixing. The framebuffer has no alpha of its own: nothing is
 stored but the colour.
+
+**Multiplying (BLD-10)** is what is there times the pixel: white leaves it, grey darkens it,
+black makes it black. The alpha plays no part in the mix (the alpha test still looks at it). It
+is for light maps and shadows: draw the wall with its texture, then once more with its light map
+in this mode, with the depth compare function "equal". In fog, the second pass wants a white fog
+colour, so that it fades to "leaves what is there".
+
+**Premultiplied alpha (BLD-16)** is "over" for a colour that was multiplied by its alpha
+beforehand, in the texture (`Textures.add(..., premultiplied=True)` does it, in every mip
+level): the pixel as it is, plus the rest of its alpha of what is there. Two things come of it.
+The filter no longer mixes the colour of a transparent texel into its neighbours, because that
+colour is black and counts for nothing, so the note above about the colour of holes does not
+apply. And a texel may have a colour with an alpha of 0: it is then added, so one texture can
+cover in one place and glow in another. The constant alpha here only says how much of what is
+there shows through; to fade the whole thing the colour has to be darker by as much (the
+triangle's colour does that). **A premultiplied pixel is not put in fog**, whatever the mode
+register says: fog would give the fog's colour to transparent pixels, and that would be added.
+
+In the blender all four are one sum and one product a part, `base + (term * weight >> 8)`; the
+blend mode chooses the three operands, and nothing after that stage knows the mode:
+
+| Blend mode | base | term | weight |
+| --- | --- | --- | --- |
+| over | there | part - there | the alpha |
+| additive | there | part | the alpha |
+| multiplying | 0 | there | the pixel's own part |
+| premultiplied | there + part | -there | the alpha |
 
 **The order is the program's.** A blended pixel is mixed with what is there *when it is drawn*,
 so what is seen through something must be drawn before it:
@@ -159,8 +188,9 @@ out the same either way.
 | `texture_words(rows, size, levels, format)` | The words with their mip levels, as `Textures.add` writes them |
 | `Raster.texture(texture)` | Binds it, format included (`RAST_TEX_SIZE`) |
 | `Raster.alpha_test(func="gequal", ref=128)` | Sets the test; `alpha_test(False)` is "always" |
-| `Raster.blend(on=True, alpha=None, add=False)` | Blending on or off, the constant alpha (kept when not given), additive |
-| `has_blend(link)`, `has_alpha_test(link)` | Whether the design on the board has `RAST_BLEND`; `RAST_ALPHA_TEST` and the texel formats |
+| `Raster.blend(on=True, alpha=None, add=False, mode=None)` | Blending on or off, the constant alpha (kept when not given), and the blend mode: `"over"`, `"add"` (or `add=True`), `"multiply"`, `"premultiplied"` |
+| `Textures.add(..., premultiplied=True)` | The texture's colours multiplied by their alpha, for the premultiplied blend mode |
+| `has_blend(link)`, `has_alpha_test(link)`, `has_blend_modes(link)` | Whether the design on the board has `RAST_BLEND`; `RAST_ALPHA_TEST` and the texel formats; the multiplying and premultiplied blend modes |
 
 `python sw/host/raster.py demo` shows all three: a ball of glass (constant alpha), a wooden
 lattice (ARGB1555 and the alpha test) and a glow (ARGB4444, additive). `--no-glass` and
@@ -235,9 +265,9 @@ has three); 158 block RAMs, as before the pixel's alpha.
 - **Alpha per vertex.** Postponed: it is an eighth interpolant, one more word per vertex and
   more triangle setup, and belongs with the setup work of `goal-10k-tris.md`. It would be a
   third factor in the product above.
-- **Other blend modes.** There are two. A multiplying one (the framebuffer times the
-  pixel, for light maps and shadows) would need no alpha; destination alpha would need a
-  framebuffer that stores one.
+- **Other blend modes.** There are four. Configurable blend factors (BLD-11) would need a
+  second multiplier a colour part; destination alpha would need a framebuffer that stores
+  one.
 - **Drawing into a texture with alpha.**
 - **A stipple ("screen door") mask**, which thins a surface out by a pattern with no read at
   all: noted in `plan.md`.

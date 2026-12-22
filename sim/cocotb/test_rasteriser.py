@@ -329,10 +329,10 @@ async def registers(dut):
         assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after reset"
     assert await bench.read(rm.SCISSOR_MIN) == 0 and await bench.read(rm.SCISSOR_MAX) == 0x04000400   # everything
 
-    # What the design is and has: version 1, all eight capabilities, and the
+    # What the design is and has: version 1, all nine capabilities, and the
     # sizes that this build was given. Read only: a write changes nothing,
     # here or anywhere else.
-    constants = {rm.CAPS: 0x010000FF, rm.LIMITS: TEX_BITS | CACHE_SETS << 4 | 8 << 8 | 6 << 12, rm.DEPTH_WORDS_REG: DEPTH_WORDS}
+    constants = {rm.CAPS: 0x010001FF, rm.LIMITS: TEX_BITS | CACHE_SETS << 4 | 8 << 8 | 6 << 12, rm.DEPTH_WORDS_REG: DEPTH_WORDS}
     others = [*range(0, 0x34, 4), rm.FOG_COLOR, rm.DEPTH, rm.BLEND, rm.ALPHA_TEST, rm.SCISSOR_MIN, rm.SCISSOR_MAX, rm.PRIM,
               rm.VTX_ADDR]
     before = [await bench.read(addr) for addr in others]
@@ -512,7 +512,8 @@ async def any_parameters(dut, stall):
             if rng.random() < 0.1:     # any word: an entry and its amount
                 r.link.write(raster.RAST_FOG_TABLE, rng.getrandbits(32))
             if rng.random() < 0.2:     # blending: off, over, additive, any alpha; any word
-                r._set(raster.RAST_BLEND, rng.choice([0xFF, 0x1FF, 0x180, 0x100, 0x300 | rng.getrandbits(8), rng.getrandbits(32)]))
+                r._set(raster.RAST_BLEND, rng.choice([0xFF, 0x1FF, 0x180, 0x100, 0x300 | rng.getrandbits(8), 0x500 | rng.getrandbits(8),
+                                                      0x700 | rng.getrandbits(8), rng.getrandbits(32)]))
             shade, texture, persp, mip = (rng.random() < 0.5 for _ in range(4))
             r._set_mode((raster.MODE_SHADE, raster.MODE_TEXTURE, raster.MODE_FILTER, raster.MODE_PERSP, raster.MODE_MIP,
                          raster.MODE_MORTON, raster.MODE_FOG, raster.MODE_TRILINEAR),
@@ -1779,7 +1780,7 @@ async def blended(dut, stall):
         for n in range(45):
             if n % 5 == 0:
                 r.blend(rng.random() < 0.85, rng.choice([255, 0, 128, 127, 1, 254, rng.randrange(256)]),
-                        add=rng.random() < 0.35)
+                        mode=rng.choice(raster.BLEND_MODES) if rng.random() < 0.6 else "over")
             if rng.random() < 0.2:
                 r.depth(test=rng.random() < 0.6, write=rng.random() < 0.5)
             if rng.random() < 0.2:
@@ -1903,7 +1904,8 @@ async def pixel_alpha(dut, stall):
                 r.alpha_test(rng.choice(raster.DEPTH_FUNCS + ("gequal", "gequal", "greater", "less")),
                              rng.choice([128, 128, 0, 255, 1, 254, rng.randrange(256)]))
             if n % 5 == 0:
-                r.blend(rng.random() < 0.4, rng.choice([255, 255, 255, 128, 0, rng.randrange(256)]), add=rng.random() < 0.3)
+                r.blend(rng.random() < 0.4, rng.choice([255, 255, 255, 128, 0, rng.randrange(256)]),
+                        mode=rng.choice(raster.BLEND_MODES) if rng.random() < 0.5 else "over")
             if rng.random() < 0.15:
                 r.depth(test=rng.random() < 0.8, write=rng.random() < 0.8)
             if rng.random() < 0.1:

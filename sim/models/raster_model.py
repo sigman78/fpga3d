@@ -67,7 +67,7 @@ They are read only, and a write to one does nothing.
                  a program written for the version before would draw
                  something else; a new capability alone does not change it.
                  [23:0] a bit for each capability that a design might not
-                 have (CAP_...): this model has the first eight. What every
+                 have (CAP_...): this model has the first nine. What every
                  design with this register has is not listed.
     LIMITS       sizes, each the power of two it is: [3:0] the largest
                  texture's side (8: 256 texels), [7:4] the blocks that the
@@ -230,16 +230,32 @@ depth test, and is not drawn "depth only": otherwise nothing is read),
 widens it to 8 bits a part like any 16-bit colour, and mixes. How much of
 the pixel's own colour goes in is the pixel's alpha, 0 to 255 (see "What
 happens to a pixel": the BLEND register's constant alpha in bits 7..0, times
-the texture's alpha); bit 8 of the register turns blending on, and bit 9
-makes it additive.
+the texture's alpha); bit 8 of the register turns blending on, and bits
+10..9 are the blend mode:
 
     weight = alpha + (alpha >> 7)                          0 .. 256
-    part   = there + (((part - there) * weight) >> 8)      bit 9 clear: over what is there
-    part   = min(255, there + ((part * weight) >> 8))      bit 9 set: added to what is there
+    0  alpha blending, the pixel over what is there:
+       part = there + (((part - there) * weight) >> 8)
+    1  additive, the pixel added to what is there:
+       part = min(255, there + ((part * weight) >> 8))
+    2  multiplying, what is there times the pixel:
+       part = (there * (part + (part >> 7))) >> 8
+    3  premultiplied alpha, the pixel over what is there, its colour taken
+       as already multiplied by its alpha:
+       part = min(255, part + there + ((-there * weight) >> 8))
 
-With alpha 255 the first is the pixel's colour exactly and with 0 what was
-there exactly. The dithering comes after the mixing. Bit 9 without bit 8
-does nothing. The reads are part of what the model defines: one for each
+With alpha 255 mode 0 is the pixel's colour exactly and with 0 what was
+there exactly. Mode 2 takes no notice of the alpha (the alpha test does, as
+ever): a white pixel leaves what is there, a black one makes it black; it
+is for light maps and shadows. Mode 3 is mode 0 for a colour that has been
+multiplied by its alpha beforehand, in the texture: what is there times
+the rest of the alpha, plus the pixel as it is; a texel of alpha 0 then
+adds its colour, and one of alpha 255 covers. A pixel drawn in mode 3 is
+not put in fog, whatever mode bit 9 says: fog would give the fog's colour
+to pixels that are transparent, and that would be added.
+
+The dithering comes after the mixing. The mode bits without bit 8 do
+nothing. The reads are part of what the model defines: one for each
 blended pixel that is drawn, in the pixels' order (`dst_reads`). After
 reset the register is 0xFF: blending off, alpha 255.
 
@@ -505,7 +521,8 @@ CAP_BLEND = 1 << 4       # BLEND: alpha blending and additive blending
 CAP_ALPHA_TEST = 1 << 5  # ALPHA_TEST, and texel formats with alpha
 CAP_SCISSOR = 1 << 6     # SCISSOR_MIN, SCISSOR_MAX
 CAP_CLAMP = 1 << 7       # TEX_SIZE bits 11 and 12: clamped texture coordinates
-CAPS_ALL = 0xFF          # this model has all of them
+CAP_BLEND_MODES = 1 << 8  # BLEND bit 10: the multiplying and the premultiplied blend modes
+CAPS_ALL = 0x1FF         # this model has all of them
 SCISSOR_MIN = 0x60       # the scissor rectangle: [10:0] its left column, [26:16] its top row
 SCISSOR_MAX = 0x64       #   [10:0] the first column right of it, [26:16] the first row below it
 SCISSOR_MASK = 0x07FF07FF
@@ -531,8 +548,10 @@ DEPTH_MASK = 0xFFFFF     # the bits that the hardware keeps
 DEPTH_RESET = DEPTH_LESS << DEPTH_FUNC_SHIFT | FAR
 BLEND = 0x58             # blend state: [7:0] the constant alpha, [8] alpha blending on, [9] additive
 BLEND_ON = 1 << 8        # mix the pixel with what is in the memory there
-BLEND_ADD = 1 << 9       # with BLEND_ON: add to it
-BLEND_MASK = 0x3FF       # the bits that the hardware keeps
+BLEND_ADD = 1 << 9       # with BLEND_ON: add to it (blend mode 1)
+BLEND_MODE_SHIFT = 9     # bits 10..9, with BLEND_ON: the blend mode
+BLEND_OVER, BLEND_ADDITIVE, BLEND_MULTIPLY, BLEND_PREMULT = 0, 1, 2, 3
+BLEND_MASK = 0x7FF       # the bits that the hardware keeps
 BLEND_RESET = 0xFF       # off; alpha 255
 ALPHA_TEST = 0x5C        # alpha test: [7:0] the alpha reference value, [10:8] the alpha compare function
 ALPHA_FUNC_SHIFT = 8     #   (the same numbers as the depth compare function: DEPTH_NEVER .. DEPTH_ALWAYS)
@@ -1254,7 +1273,8 @@ class RasterModel:
         parts = [(v >> 16) & 0xFF for v in here[1:4]] if shade else expand565(self.color)
         if texel:
             parts = [(t * (c + 1)) >> 8 for t, c in zip(texel, parts)]
-        if self.mode & MODE_FOG:
+        blend_mode = (self.blend_state >> BLEND_MODE_SHIFT) & 3 if self.blend_state & BLEND_ON else None
+        if self.mode & MODE_FOG and blend_mode != BLEND_PREMULT:
             weight = fog_weight(self.fog_table, depth)
             parts = [c + (((f - c) * weight) >> 8) for c, f in zip(parts, expand565(self.fog_color))]
         addr = (self.dst_base + at) & MASK
@@ -1262,8 +1282,12 @@ class RasterModel:
             self.dst_reads.append(addr)
             there = expand565(self._mem_read(addr))
             weight = alpha + (alpha >> 7)
-            if self.blend_state & BLEND_ADD:
+            if blend_mode == BLEND_ADDITIVE:
                 parts = [min(255, d + ((c * weight) >> 8)) for c, d in zip(parts, there)]
+            elif blend_mode == BLEND_MULTIPLY:
+                parts = [(d * (c + (c >> 7))) >> 8 for c, d in zip(parts, there)]
+            elif blend_mode == BLEND_PREMULT:
+                parts = [min(255, c + d + ((-d * weight) >> 8)) for c, d in zip(parts, there)]
             else:
                 parts = [d + (((c - d) * weight) >> 8) for c, d in zip(parts, there)]
         self.mem[addr] = to565(*parts, x, row, bool(self.mode & MODE_DITHER))

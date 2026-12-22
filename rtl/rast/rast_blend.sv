@@ -34,8 +34,20 @@
 // The mixing (sim/models/raster_model.py, "Blending"), for each part:
 //
 //   weight = alpha + alpha[7]                          0 .. 256; the pixel's own alpha
-//   over:    there + ((part - there) * weight >> 8)
-//   add:     there + (part * weight >> 8), stopping at 255
+//   0 over:           there + ((part - there) * weight >> 8)
+//   1 additive:       there + (part * weight >> 8), stopping at 255
+//   2 multiplying:    there * (part + part[7]) >> 8
+//   3 premultiplied:  part + there + (-there * weight >> 8), stopping at 255
+//
+// All four are one sum and one product for each part, base + (term * weight
+// >> 8): the blend mode chooses the three (stage 1), and the multiplier and
+// the adder after it do not know which mode it is.
+//
+//                    base            term            weight
+//   0 over           there           part - there    the alpha
+//   1 additive       there           part            the alpha
+//   2 multiplying    0               there           the pixel's own part
+//   3 premultiplied  there + part    -there          the alpha
 //
 // Room. The mix cannot wait, so a pixel is let in only while this unit holds
 // fewer than LIMIT pixels in all: that is less than either FIFO holds, so
@@ -48,7 +60,7 @@
 // meets its pixel, and the waiting FIFO shows a pixel two clocks after it
 // went in. (That clock is also there so that the memory's answer, which
 // comes late in its clock, has only a register to reach.)
-// `blend`, `add` and `dither` must not change while `busy`.
+// `blend`, `blend_mode` and `dither` must not change while `busy`.
 module rast_blend #(
     parameter int unsigned AW    = 24,
     parameter int unsigned DEPTH = 64       // of each FIFO: a power of two, at least 16
@@ -57,7 +69,7 @@ module rast_blend #(
     input  logic          rst,        // synchronous, active high
 
     input  logic          blend,      // mix with what is there
-    input  logic          add,        //   by adding to it
+    input  logic [1:0]    blend_mode, //   0 the pixel over it, 1 added to it, 2 times it, 3 over it, premultiplied
     input  logic          dither,     // dithering is on
 
     input  logic          in_valid,   // a pixel from the engine
@@ -100,9 +112,9 @@ module rast_blend #(
 
     // `there` plus a 256th of `share`, rounded down, stopped at 255.
     /* verilator lint_off UNUSEDSIGNAL */
-    function automatic logic [7:0] added(input logic [7:0] there, input logic signed [18:0] share);
+    function automatic logic [7:0] added(input logic [8:0] base, input logic signed [18:0] share);
         logic signed [10:0] sum;
-        sum = $signed({3'b000, there}) + 11'(share >>> 8);
+        sum = $signed({2'b00, base}) + 11'(share >>> 8);
         return sum[8] ? 8'hFF : sum[7:0];
     endfunction
     /* verilator lint_on UNUSEDSIGNAL */
@@ -168,9 +180,10 @@ module rast_blend #(
     logic [7:0]         alpha_0;            //   and alpha
     logic [15:0]        there_0;            // the memory's word
     logic [2:0]         t [0:3];            // the dithering number
-    logic [7:0]         there_1 [3];        // the memory's colour, part by part,
-    logic signed [8:0]  term_1 [3];         //   and what is to be added to it, times the weight
-    logic [7:0]         there_2 [3];
+    logic [8:0]         base_1 [3];         // part by part: what the sum starts from,
+    logic signed [8:0]  term_1 [3];         //   what is added to it, times the weight,
+    logic [8:0]         weight_1 [3];       //   and the weight, 0 .. 256
+    logic [8:0]         base_2 [3];
     /* verilator lint_off UNUSEDSIGNAL */
     logic signed [18:0] share_2 [3];        // the product; 256 times too large
     /* verilator lint_on UNUSEDSIGNAL */
@@ -179,7 +192,6 @@ module rast_blend #(
     logic [23:0]        c_4;                // dithered
     /* verilator lint_on UNUSEDSIGNAL */
     logic [15:0]        c_5;                // as the memory takes it
-    logic [8:0]         weight_1;           // the alpha as 0 .. 256
 
     wire [23:0] there_w0 = wide(there_0);
 
@@ -195,21 +207,40 @@ module rast_blend #(
         t[0]    <= blend ? w_dither : in_dither;
         there_0 <= r_data;
 
-        // 1: what is mixed. Without blending: the colour, and nothing added.
-        weight_1 <= {1'b0, alpha_0} + {8'd0, alpha_0[7]};
+        // 1: what is mixed, by the blend mode (see the top).
+        // Without blending: the colour, and nothing added.
         for (int part = 0; part < 3; part++) begin
-            there_1[part] <= blend ? there_w0[8*part +: 8] : c_0[8*part +: 8];
-            if (!blend)   term_1[part] <= 9'sd0;
-            else if (add) term_1[part] <= $signed({1'b0, c_0[8*part +: 8]});
-            else          term_1[part] <= $signed({1'b0, c_0[8*part +: 8]}) - $signed({1'b0, there_w0[8*part +: 8]});
+            weight_1[part] <= (blend_mode == 2'd2) ? {1'b0, c_0[8*part +: 8]} + {8'd0, c_0[8*part + 7]}
+                                                   : {1'b0, alpha_0} + {8'd0, alpha_0[7]};
+            if (!blend) begin
+                base_1[part] <= {1'b0, c_0[8*part +: 8]};
+                term_1[part] <= 9'sd0;
+            end else unique case (blend_mode)
+                2'd0: begin
+                    base_1[part] <= {1'b0, there_w0[8*part +: 8]};
+                    term_1[part] <= $signed({1'b0, c_0[8*part +: 8]}) - $signed({1'b0, there_w0[8*part +: 8]});
+                end
+                2'd1: begin
+                    base_1[part] <= {1'b0, there_w0[8*part +: 8]};
+                    term_1[part] <= $signed({1'b0, c_0[8*part +: 8]});
+                end
+                2'd2: begin
+                    base_1[part] <= 9'd0;
+                    term_1[part] <= $signed({1'b0, there_w0[8*part +: 8]});
+                end
+                2'd3: begin
+                    base_1[part] <= {1'b0, there_w0[8*part +: 8]} + {1'b0, c_0[8*part +: 8]};
+                    term_1[part] <= -$signed({1'b0, there_w0[8*part +: 8]});
+                end
+            endcase
         end
 
         // 2: times the weight (a multiplier block each). 3: added, rounded
         // down; not below 0 by what went in, and stopped at 255.
         for (int part = 0; part < 3; part++) begin
-            there_2[part]    <= there_1[part];
-            share_2[part]    <= term_1[part] * $signed({1'b0, weight_1});
-            c_3[8*part +: 8] <= added(there_2[part], share_2[part]);
+            base_2[part]     <= base_1[part];
+            share_2[part]    <= term_1[part] * $signed({1'b0, weight_1[part]});
+            c_3[8*part +: 8] <= added(base_2[part], share_2[part]);
         end
 
         // 4: dithered. (Without dithering the pattern's number is 0, and

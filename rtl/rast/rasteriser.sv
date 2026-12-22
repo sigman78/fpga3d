@@ -77,7 +77,8 @@ module rasteriser #(
     logic                 depth_test, depth_write, shade, dither, texture, filter, persp, mip, morton, fog;
     logic                 trilin;
     logic [2:0]           depth_func;
-    logic                 blend, add;
+    logic                 blend;
+    logic [1:0]           blend_mode;
     logic [7:0]           alpha;
     logic [2:0]           alpha_func;
     logic [7:0]           alpha_ref;
@@ -141,8 +142,16 @@ module rasteriser #(
 
     always_ff @(posedge clk) persp_e <= persp;
 
+    // And the fog's bit, with the one case in which it does not count: a
+    // pixel blended as premultiplied alpha is not put in fog (the fog's
+    // colour would be added where the pixel is transparent).
+    logic fog_e;
+
+    always_ff @(posedge clk) fog_e <= fog && !(blend && blend_mode == 2'd3);
+
     rast_engine #(.AW(AW), .DEPTH_WORDS(DEPTH_WORDS), .DAW(DAW), .TB(TB), .BLOCK(BLOCK), .PARAMS(PARAMS)) u_engine (
         .persp(persp_e),
+        .fog(fog_e),
         .req_valid(eng_valid),
         .req_ready(eng_ready),
         .req_addr  (eng_addr),
@@ -175,7 +184,7 @@ module rasteriser #(
         .clk      (clk),
         .rst      (rst),
         .blend    (blend),
-        .add      (add),
+        .blend_mode(blend_mode),
         .dither   (dither),
         .in_valid (px_valid),
         .in_ready (px_ready),

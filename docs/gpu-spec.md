@@ -65,7 +65,7 @@ does triangle setup itself and has a small vertex buffer with indexed lists, str
 | --- | --- |
 | Device | ULX3S, Lattice ECP5 LFE5U-85F; 32 MB SDRAM (16 M words of 16 bits) |
 | System clock | 83.33 MHz |
-| Size | about 21,700 LUTs, 13,000 flip-flops, 156 of 208 block RAMs, 32 of 156 multipliers |
+| Size | about 22,000 LUTs, 13,000 flip-flops, 156 of 208 block RAMs, 32 of 156 multipliers |
 | Host interface | registers over USB serial at 3 Mbaud (`command-stream.md`) |
 | Display | 640x480 at 60 Hz, DVI |
 
@@ -252,13 +252,13 @@ alpha test and depth test; depth write; blend; dither; write.
 | BLD-03 | Stencil test | **No?** | TGT-20 |
 | BLD-04 | Blending off | **Done** | 1.11 clocks a pixel |
 | BLD-05 | Alpha blending: the pixel's alpha of it over what is there | **Done** | `RAST_BLEND` bit 8; 2.59 clocks a pixel |
-| BLD-06 | Additive blending: the pixel's alpha of it added | **Done** | `RAST_BLEND` bit 9; stops at white |
+| BLD-06 | Additive blending: the pixel's alpha of it added | **Done** | `RAST_BLEND` bits 10:9 = 1; stops at white |
 | BLD-07 | Alpha from: a constant | **Done** | `RAST_BLEND` bits 7:0 |
 | BLD-08 | Alpha from: the texture | **Done** | A texel format with alpha (TEX-07, TEX-08); TEX-25 |
 | BLD-09 | Alpha from: the vertices | **Planned** | ATT-06 |
-| BLD-10 | Blend mode: multiplying (what is there times the pixel) | **Missing** | For light maps and shadows; needs no alpha. Listed in `alpha.md` as not built. Fits the blender's one multiplier a colour part |
-| BLD-16 | Blend mode: premultiplied alpha (the pixel, plus what is there times the rest of its alpha) | **Missing** | Added 2026-12-21, asked about by the user. Fits the one multiplier too, with one more adder. Goes wrong with fog on (the fog's colour would be added where the pixel is transparent) |
-| BLD-11 | Configurable blend factors: a source factor and a destination factor, each chosen from a list | **Missing** | The general form (`glBlendFunc`). It needs two multipliers a colour part where the blend modes need one. Only if something wants a combination that no blend mode gives |
+| BLD-10 | Blend mode: multiplying (what is there times the pixel) | **Done** | `RAST_BLEND` bits 10:9 = 2. For light maps and shadows; the alpha is not used. In fog the second pass wants a white fog colour |
+| BLD-16 | Blend mode: premultiplied alpha (the pixel, plus what is there times the rest of its alpha) | **Done** | `RAST_BLEND` bits 10:9 = 3. The library multiplies a texture's colours by their alpha (`Textures.add(premultiplied=True)`). A pixel drawn in this mode is not put in fog (decided 2026-12-21) |
+| BLD-11 | Configurable blend factors: a source factor and a destination factor, each chosen from a list | **Missing** | The general form (`glBlendFunc`). It needs two multipliers a colour part where the four blend modes need one. Only if something wants a combination that no blend mode gives |
 | BLD-12 | Subtractive blending | **No?** | |
 | BLD-13 | Blending with destination alpha | **No?** | TGT-15 |
 | BLD-14 | Sorting of translucent triangles | **No** | The program's business (`alpha.md`) |
@@ -281,7 +281,7 @@ alpha test and depth test; depth write; blend; dither; write.
 | CMD-02 | Commands sent back to back without polling | **Done** | A write waits while the unit is busy |
 | CMD-03 | Busy bit | **Done** | `RAST_CTRL` bit 0 |
 | CMD-04 | Counters: triangles, pixels, pixels written, texture blocks fetched, busy clocks, cache clocks | **Done** | `RAST_TRIANGLES` and on |
-| CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (1) and a bit for each capability a design might lack; `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
+| CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (1) and a bit for each capability a design might lack (nine so far); `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
 | CMD-06 | Several state items in one command | **Missing** | 7 bytes an item (`command-stream.md`, rough edge 5) |
 | CMD-07 | Packets, a command FIFO, display lists in the SDRAM | **Missing** | Notes in `command-stream.md`; nothing decided |
 | CMD-08 | A faster link than 3 Mbaud | **Planned** | `plan.md` phase 7. The link is what limits the triangle rate today: the FPGA is busy 9 % of the time at 17,200 triangles a second |
@@ -314,7 +314,7 @@ eight functions, write switch, clear value, depth only; indexed lists, strips an
 restart, culling in every submission format, three formats of single triangles, setup in the FPGA, sub-pixel
 positions, guard band; Gouraud and constant colour; one texture of up to 256x256 in three
 formats, repeat, nearest, bilinear, mip levels, trilinear, perspective correction; table fog;
-alpha test; alpha and additive blending; dithering; 2D fill, box and copy; counters; a
+alpha test; four blend modes (alpha, additive, multiplying, premultiplied alpha); dithering; 2D fill, box and copy; counters; a
 scissor rectangle; clamp addressing for each of u and v; a capability and version register.
 
 **Planned:** vertex alpha (ATT-06, BLD-09) and, with it, perspective-correct colour (ATT-07);
@@ -323,9 +323,8 @@ frame with overlapping setup (SPD-08, SPD-09, SPD-12); more pixels a clock (SPD-
 
 **Missing**, in the order proposed for the plan:
 
-1. BLD-10: the multiplying blend mode; with it, if wanted, BLD-16, premultiplied alpha.
-   (BLD-11, configurable blend factors, only if something needs a combination that no blend
-   mode gives.)
+1. BLD-11: configurable blend factors, only if something needs a combination that none of
+   the four blend modes gives.
 2. TEX-26: a colour combine register (add, decal, texture alpha only).
 3. GEO-18: the LOD base worked out in the FPGA. It makes the index stream regular.
 4. DEP-08: depth bias.

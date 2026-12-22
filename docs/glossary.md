@@ -44,8 +44,9 @@ sentences around the terms.
 | depth clear value | What a depth clear writes into every word (`RAST_DEPTH` bits 15:0) | "far" |
 | depth-only pass | Drawing that writes depths and leaves the surface's colours (`RAST_DEPTH` bit 19): a colour write mask of one bit | (new) |
 | alpha blending | Mixing a pixel with what the framebuffer has at its place: alpha of the pixel, the rest of what is there (`RAST_BLEND` bit 8) | mixing with what is there |
-| blend mode | One of the fixed ways a pixel is combined with what the framebuffer has: alpha blending, additive; not built: multiplying (BLD-10), premultiplied alpha (BLD-16). Chosen by bits of `RAST_BLEND` | "table of blend factors" (wrong: there is no table) |
+| blend mode | One of the fixed ways a pixel is combined with what the framebuffer has: alpha blending, additive, multiplying (BLD-10), premultiplied alpha (BLD-16). Chosen by `RAST_BLEND` bits 10:9 | "table of blend factors" (wrong: there is no table) |
 | blend factors: source factor, destination factor | The general form of blending: the pixel times one factor plus what is there times another, each factor chosen from a list (zero, one, a colour, an alpha). "Configurable blend factors" when the design lets a program choose them (BLD-11, not built) | "factor table". *Table* is for a real table of values: the fog table, the reciprocal table |
+| premultiplied alpha | A colour that has already been multiplied by its alpha, in the texture; and the blend mode that takes it so: the pixel plus the rest of its alpha of what is there | (new) |
 | additive blending | Alpha of the pixel added to what is there, saturating (`RAST_BLEND` bit 9) | adding |
 | alpha | A pixel's opacity, 0 to 255: the blend weight, and what the alpha test compares. Here the constant alpha times the texture's alpha | (unchanged) |
 | constant alpha | The alpha that is one value for everything drawn while it stands (`RAST_BLEND` bits 7:0) | (new) |

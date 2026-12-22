@@ -158,8 +158,15 @@
 //                                the memory has at its place, its alpha of it
 //                                and the rest of what is there
 //                                (rtl/rast/rast_blend.sv)
-//                        [9]     with [8], additive blending: its alpha of
-//                                the pixel is added to what is there
+//                        [10:9]  with [8], the blend mode:
+//                                0 alpha blending, as above
+//                                1 additive: its alpha of the pixel is added
+//                                  to what is there
+//                                2 multiplying: what is there times the
+//                                  pixel (the alpha is not used)
+//                                3 premultiplied alpha: the pixel as it is,
+//                                  plus the rest of its alpha of what is
+//                                  there. Such a pixel is not put in fog
 //   +0x5C RAST_ALPHA_TEST [7:0]  the alpha reference value
 //                        [10:8]  the alpha compare function: a pixel is drawn
 //                                only if its alpha is [8] less than, [9] equal
@@ -195,6 +202,8 @@
 //                                    with alpha
 //                                [6] the scissor rectangle
 //                                [7] clamped texture coordinates
+//                                [8] the multiplying and the premultiplied
+//                                    blend modes (RAST_BLEND bit 10)
 //   +0x6C RAST_LIMITS    sizes, each the power of two it is:
 //                        [3:0]   the largest texture's side
 //                        [7:4]   the blocks the texture cache keeps
@@ -339,7 +348,7 @@ module rast_regs #(
     output logic                   fog,
     output logic                   trilin,     // with mip levels: trilinear filtering
     output logic                   blend,       // RAST_BLEND [8]: mix pixels with what is in the memory,
-    output logic                   add,         //   [9] by adding
+    output logic [1:0]             blend_mode,  //   [10:9] the blend mode
     output logic [7:0]             alpha,       //   [7:0]: the constant alpha
     output logic [2:0]             alpha_func,  // RAST_ALPHA_TEST [10:8]
     output logic [7:0]             alpha_ref,   //   [7:0]
@@ -382,7 +391,7 @@ module rast_regs #(
     localparam logic [7:0] A_LIMITS      = 8'h6C;
     localparam logic [7:0] A_DEPTH_WORDS = 8'h70;
     localparam logic [7:0]  VERSION = 8'd1;            // see RAST_CAPS at the top
-    localparam logic [23:0] CAPS    = 24'h0000FF;      // all eight: nothing here can be left out of a build
+    localparam logic [23:0] CAPS    = 24'h0001FF;      // all nine: nothing here can be left out of a build
     localparam int unsigned COUNTERS  = 6;
 
     // The last word of the depth, of the colours, of the texture
@@ -801,7 +810,7 @@ module rast_regs #(
             trilin      <= 1'b0;
             fog_color   <= '0;
             blend       <= 1'b0;
-            add         <= 1'b0;
+            blend_mode  <= '0;
             alpha       <= 8'hFF;
             alpha_func  <= 3'd7;        // always: every pixel passes
             alpha_ref   <= '0;
@@ -830,7 +839,7 @@ module rast_regs #(
                 A_MODE:  {attr_on, edge_on, trilin, fog, morton, mip, persp, filter, texture, dither, shade, depth_write, depth_test}
                              <= bus_wdata[12:0];
                 A_DEPTH: {depth_only, depth_func, depth_clear} <= bus_wdata[19:0];
-                A_BLEND: {add, blend, alpha} <= bus_wdata[9:0];
+                A_BLEND: {blend_mode, blend, alpha} <= bus_wdata[10:0];
                 A_ALPHA_TEST: {alpha_func, alpha_ref} <= bus_wdata[10:0];
                 A_SCISSOR_MIN: {sc_y0, sc_x0} <= {bus_wdata[26:16], bus_wdata[10:0]};
                 A_SCISSOR_MAX: {sc_y1, sc_x1} <= {bus_wdata[26:16], bus_wdata[10:0]};
@@ -908,7 +917,7 @@ module rast_regs #(
             A_MODE:     bus_rdata = {19'd0, attr_on, edge_on, trilin, fog, morton, mip, persp, filter, texture, dither, shade,
                                      depth_write, depth_test};
             A_DEPTH:    bus_rdata = {12'd0, depth_only, depth_func, depth_clear};
-            A_BLEND:    bus_rdata = {22'd0, add, blend, alpha};
+            A_BLEND:    bus_rdata = {21'd0, blend_mode, blend, alpha};
             A_ALPHA_TEST: bus_rdata = {21'd0, alpha_func, alpha_ref};
             A_SCISSOR_MIN: bus_rdata = {5'd0, sc_y0, 5'd0, sc_x0};
             A_SCISSOR_MAX: bus_rdata = {5'd0, sc_y1, 5'd0, sc_x1};

@@ -66,7 +66,9 @@ perspective 1/w (32 bits).
 greater: 1 is less, 3 less or equal, 7 always), bit 19 depth only (no colour write).
 
 **Blend state:** `RAST_BLEND` (+0x58): bits 7:0 the constant alpha; bit 8 alpha blending on (alpha
-of the pixel over what is in the framebuffer); bit 9 additive (alpha of the pixel added to it). A
+of the pixel over what is in the framebuffer); bits 10:9 the blend mode: 0 that, 1 additive
+(alpha of the pixel added to it), 2 multiplying (what is there times the pixel), 3 premultiplied
+alpha (the pixel, plus the rest of its alpha of what is there; such a pixel is not put in fog). A
 pixel's alpha is the constant alpha times its texture's alpha, if the texture has one.
 
 **Alpha test:** `RAST_ALPHA_TEST` (+0x5C): bits 7:0 the alpha reference value, bits 10:8 the alpha
@@ -86,7 +88,8 @@ registers, parameter words and commands mean (1 now; it goes up when one of them
 meaning, not when a capability is added), bits 23:0 a bit for each capability that a design
 might lack: 0 edge setup, 1 attribute setup, 2 the vertex buffer with indexed triangles and
 culling, 3 `RAST_DEPTH`, 4 `RAST_BLEND`, 5 `RAST_ALPHA_TEST` and texel formats with alpha, 6
-the scissor rectangle, 7 clamped texture coordinates. `RAST_LIMITS` (+0x6C): sizes as powers
+the scissor rectangle, 7 clamped texture coordinates, 8 the multiplying and premultiplied
+blend modes. `RAST_LIMITS` (+0x6C): sizes as powers
 of two: bits 3:0 the largest texture's side, 7:4 the texture cache's blocks, 11:8 the vertex
 buffer's vertices, 15:12 the multiple a texture's address is. `RAST_DEPTH_WORDS` (+0x70): the
 words of the depth buffer. A design from before them reads 0 in all three.

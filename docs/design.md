@@ -417,7 +417,9 @@ units away to 20, has five entries to itself. That is enough for a smooth ramp, 
 
 **Alpha blending.** A translucent pixel does not replace what the framebuffer has at its place
 but is mixed with it (`rtl/rast/rast_blend.sv`, `RAST_BLEND`): alpha of the pixel and the rest of
-what is there, or, additive, alpha of the pixel added to what is there. The order is the
+what is there, or, additive, alpha of the pixel added to what is there; or multiplied with it
+(light maps, shadows); or, premultiplied, added to the rest of its alpha of what is there, for
+textures whose colours were multiplied by their alpha beforehand (`alpha.md`). The order is the
 program's: opaque things first, then the translucent ones from far to near with the depth write
 off.
 
