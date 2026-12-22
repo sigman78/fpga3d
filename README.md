@@ -74,6 +74,7 @@ python sw/host/raster.py demo   # lit, textured solids turning through each othe
                                 #    rectangle and a texture clamped at its edges, four ways in turn,
                                 #  --slow: watch a frame being made, triangle by triangle,
                                 #  --plain: no textures, --blocky: no filtering, --flat: one colour a triangle)
+python sw/host/raster.py caps   # what the design on the board is and has: version, capabilities, sizes
 python sw/host/raster.py check  # random triangles, compared with the reference model
                                 # (--screen: drawn on the screen instead of off it, --slow: one at a time)
 python sim/models/cache_study.py  # no board: how many texture fetches a frame costs, for several caches

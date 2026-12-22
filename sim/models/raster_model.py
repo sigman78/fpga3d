@@ -57,6 +57,27 @@ the whole surface. A pixel outside the rectangle is as one outside the
 surface: not drawn, not counted, it only moves the interpolants along. (The
 depth buffer's clear is not held to the rectangle.)
 
+What the design has
+-------------------
+Three registers say what the design is, so that a program need not try.
+They are read only, and a write to one does nothing.
+
+    CAPS         [31:24] the version: 1. It goes up when a register, a
+                 parameter word or a command changes its meaning, so that
+                 a program written for the version before would draw
+                 something else; a new capability alone does not change it.
+                 [23:0] a bit for each capability that a design might not
+                 have (CAP_...): this model has the first eight. What every
+                 design with this register has is not listed.
+    LIMITS       sizes, each the power of two it is: [3:0] the largest
+                 texture's side (8: 256 texels), [7:4] the blocks that the
+                 texture cache keeps (10: 1024), [11:8] the vertices of the
+                 vertex buffer (8: 256), [15:12] the words that a texture's
+                 address is a multiple of (6: 64).
+    DEPTH_WORDS  the words of the depth buffer (76,800).
+
+A design from before these registers reads 0 in all three: version 0.
+
 With the depth test on, it
 is drawn only if its depth passes the depth compare function against the
 depth buffer's value there: after reset, if it is less; the DEPTH register
@@ -468,6 +489,23 @@ TEX_FETCHES = 0x20       # hardware only: blocks of texture fetched from the mem
 # blocks of texture fetched (CachedRasterModel only). And two that only the
 # hardware has, which read 0 here: clocks busy, clocks waiting for the cache.
 TRIANGLES, PIXELS, WRITTEN, FETCHED, CLOCKS, CACHE_CLOCKS = 0x24, 0x28, 0x2C, 0x30, 0x34, 0x38
+# What the design is and has. Read only: a write does nothing.
+CAPS = 0x68              # [31:24] the version of the registers' meaning; [23:0] a bit for each capability
+LIMITS = 0x6C            # sizes, each as a power of two: [3:0] the largest texture's side, [7:4] the blocks the
+                         #   texture cache keeps, [11:8] the vertices of the vertex buffer, [15:12] the words
+                         #   that a texture's address is a multiple of
+DEPTH_WORDS_REG = 0x70   # the words of the depth buffer
+VERSION = 1              # goes up when a register, a parameter word or a command changes its meaning, so that
+                         #   a program written for the version before would draw something else
+CAP_EDGE_SETUP = 1 << 0  # MODE bit 11: a triangle as its three vertex positions
+CAP_ATTR_SETUP = 1 << 1  # MODE bit 12: the attributes as they are at the vertices
+CAP_INDEXED = 1 << 2     # the vertex buffer and indexed triangles, with culling: VTX_ADDR, VTX_DATA, PRIM, INDEX
+CAP_DEPTH_STATE = 1 << 3  # DEPTH: depth compare functions, depth clear value, depth only
+CAP_BLEND = 1 << 4       # BLEND: alpha blending and additive blending
+CAP_ALPHA_TEST = 1 << 5  # ALPHA_TEST, and texel formats with alpha
+CAP_SCISSOR = 1 << 6     # SCISSOR_MIN, SCISSOR_MAX
+CAP_CLAMP = 1 << 7       # TEX_SIZE bits 11 and 12: clamped texture coordinates
+CAPS_ALL = 0xFF          # this model has all of them
 SCISSOR_MIN = 0x60       # the scissor rectangle: [10:0] its left column, [26:16] its top row
 SCISSOR_MAX = 0x64       #   [10:0] the first column right of it, [26:16] the first row below it
 SCISSOR_MASK = 0x07FF07FF
@@ -970,6 +1008,7 @@ class RasterModel:
         self.alpha_state = ALPHA_RESET
         self.tex_format = TEX_RGB565     # what a texel's bits are
         self.tex_clamp = 0               # TEX_CLAMP_U, TEX_CLAMP_V
+        self.cache_sets = CACHE_SETS     # what LIMITS says of the texture cache (this model has none: the board's)
         self.scissor_min, self.scissor_max = 0, SCISSOR_ALL
         self.dst_reads = []              # addresses read for blending, in order
         self.color = 0
@@ -1126,6 +1165,10 @@ class RasterModel:
                       | self.tex_format << TEX_FORMAT_SHIFT | self.tex_clamp,
             SCISSOR_MIN: self.scissor_min,
             SCISSOR_MAX: self.scissor_max,
+            CAPS: VERSION << 24 | CAPS_ALL,
+            LIMITS: self.tex_bits | self.cache_sets << 4 | (VTX_COUNT.bit_length() - 1) << 8
+                    | (TEX_BLOCK.bit_length() - 1) << 12,
+            DEPTH_WORDS_REG: len(self.depth),
             **self.counters,
         }.get(addr, 0)
 
@@ -1341,6 +1384,7 @@ class CachedRasterModel(RasterModel):
 
     def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, sets=CACHE_SETS, ways=1):
         super().__init__(mem, depth_words, tex_bits)
+        self.cache_sets = sets
         self.cache = BlockCache(sets, ways)
         self.fetched = []        # numbers of the blocks fetched, in order
         self.since_flush = 0     # what TEX_FETCHES reads

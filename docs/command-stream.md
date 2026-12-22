@@ -80,6 +80,17 @@ binding a texture, like its size. (`alpha.md` has all three in full.)
 is. Without, the coordinate wraps around and the texture repeats. Also part of binding a
 texture.
 
+**What the design has (CMD-05):** three read-only registers, so that a program reads what a
+bitstream can do and need not try. `RAST_CAPS` (+0x68): bits 31:24 the version of what the
+registers, parameter words and commands mean (1 now; it goes up when one of them changes its
+meaning, not when a capability is added), bits 23:0 a bit for each capability that a design
+might lack: 0 edge setup, 1 attribute setup, 2 the vertex buffer with indexed triangles and
+culling, 3 `RAST_DEPTH`, 4 `RAST_BLEND`, 5 `RAST_ALPHA_TEST` and texel formats with alpha, 6
+the scissor rectangle, 7 clamped texture coordinates. `RAST_LIMITS` (+0x6C): sizes as powers
+of two: bits 3:0 the largest texture's side, 7:4 the texture cache's blocks, 11:8 the vertex
+buffer's vertices, 15:12 the multiple a texture's address is. `RAST_DEPTH_WORDS` (+0x70): the
+words of the depth buffer. A design from before them reads 0 in all three.
+
 **Scissor rectangle:** `RAST_SCISSOR_MIN` (+0x60): bits 10:0 its left column, bits 26:16 its top
 row. `RAST_SCISSOR_MAX` (+0x64): the first column right of it and the first row below it, in the
 same bits. Triangles draw only inside it, and inside the target. After reset 0, 0 and 1024,

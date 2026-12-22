@@ -280,7 +280,7 @@ alpha test and depth test; depth write; blend; dither; write.
 | CMD-02 | Commands sent back to back without polling | **Done** | A write waits while the unit is busy |
 | CMD-03 | Busy bit | **Done** | `RAST_CTRL` bit 0 |
 | CMD-04 | Counters: triangles, pixels, pixels written, texture blocks fetched, busy clocks, cache clocks | **Done** | `RAST_TRIANGLES` and on |
-| CMD-05 | Capability or version register | **Missing** | There is an ID with a version number that has never changed (`0x56470001`). The library finds out what a bitstream has by writing registers and reading them back |
+| CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (1) and a bit for each capability a design might lack; `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
 | CMD-06 | Several state items in one command | **Missing** | 7 bytes an item (`command-stream.md`, rough edge 5) |
 | CMD-07 | Packets, a command FIFO, display lists in the SDRAM | **Missing** | Notes in `command-stream.md`; nothing decided |
 | CMD-08 | A faster link than 3 Mbaud | **Planned** | `plan.md` phase 7. The link is what limits the triangle rate today: the FPGA is busy 9 % of the time at 17,200 triangles a second |
@@ -314,7 +314,7 @@ restart, culling in every submission format, three formats of single triangles, 
 positions, guard band; Gouraud and constant colour; one texture of up to 256x256 in three
 formats, repeat, nearest, bilinear, mip levels, trilinear, perspective correction; table fog;
 alpha test; alpha and additive blending; dithering; 2D fill, box and copy; counters; a
-scissor rectangle; clamp addressing for each of u and v.
+scissor rectangle; clamp addressing for each of u and v; a capability and version register.
 
 **Planned:** vertex alpha (ATT-06, BLD-09) and, with it, perspective-correct colour (ATT-07);
 640x480 with its depth buffer (TGT-04, DEP-07); a faster link (CMD-08); 10,000 triangles a
@@ -325,13 +325,12 @@ frame with overlapping setup (SPD-08, SPD-09, SPD-12); more pixels a clock (SPD-
 1. BLD-10, BLD-11: a multiplying blend, and with it a table of blend factors.
 2. TEX-26: a colour combine register (add, decal, texture alpha only).
 3. GEO-18: the LOD base worked out in the FPGA. It makes the index stream regular.
-4. CMD-05: a capability and version register.
-5. DEP-08: depth bias.
-6. TEX-17: separate filters for enlarging and reducing.
-7. SHD-03, SHD-04, GEO-08: flat shading from the first vertex; a stated vertex format;
+4. DEP-08: depth bias.
+5. TEX-17: separate filters for enlarging and reducing.
+6. SHD-03, SHD-04, GEO-08: flat shading from the first vertex; a stated vertex format;
    `draw(first, count)`.
-8. TGT-09, TGT-18: drawing into a texture with alpha; the stipple pattern.
-9. GEO-09, CMD-06, CMD-07: more than 256 vertices; several state items in a command; packets
+7. TGT-09, TGT-18: drawing into a texture with alpha; the stipple pattern.
+8. GEO-09, CMD-06, CMD-07: more than 256 vertices; several state items in a command; packets
    and a command FIFO. These depend on the link and on `goal-10k-tris.md`.
 
 **No, decided:** transform and lighting (GEO-21), viewport transform (GEO-20), clipping to
@@ -369,7 +368,7 @@ None of them is reached by the library, the demos or the checks as they are.
 | DEF-06 | An edge at x = -32768 walked to the left: the hardware draws a row from the right, the model nothing | **Open** | `review-2026-12-19.md`. Only the `gradients` format can say it, and the library does not |
 | DEF-07 | Flow control is by replies: every 4,000 bytes the PC waits for a read to come back. Most likely what limits strips with attributes | **Open** | `command-stream.md`, rough edge 6. Goes with the faster link (CMD-08) |
 | DEF-08 | A filtered pixel at a clamped edge (TEX-12) still reads the texel of the opposite edge, with a weight of 0: on textures above 8x8 a cache block can be fetched for nothing | **Open** | `hist/2026-12-21-scissor-and-clamp.md`. Not measured. Two more bits through the pixel queue would stop the neighbour at the edge |
-| DEF-09 | A target of more than 76,800 pixels has no depth beyond that many (LIM-02): pixels there are drawn as if the depth test were off, and nothing says so | **Open** | The model does the same, so it is defined, but a program is not told. Goes with DEP-07 |
+| DEF-09 | A target of more than 76,800 pixels has no depth beyond that many (LIM-02): pixels there are drawn as if the depth test were off, and nothing says so | **Open** | The model does the same, so it is defined. Since CMD-05 a program can read the buffer's size (`RAST_DEPTH_WORDS`); the library does not yet hold a target against it. Goes with DEP-07 |
 | DEF-10 | The index stream is not only indices: with texture and mip levels on, a word of LOD base follows each index that completes a triangle, so its layout depends on the mode | **Open** | `command-stream.md`, rough edge 2. GEO-18 removes it |
 
 The review's list of where a fault could hide with every test passing (verification gaps,

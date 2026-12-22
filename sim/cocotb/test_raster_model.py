@@ -1894,6 +1894,69 @@ def test_scissor():
         r.scissor(0, 0, 1025, 10)
 
 
+def test_capabilities():
+    """What the library learns of a design: from the three registers, with
+    nothing written; and of a design from before those registers, by
+    trying each register that it might have."""
+    mem, model, link, r = setup()
+    link.sent.clear()
+    caps = raster.capabilities(link)
+    assert link.sent == []                                          # nothing was written
+    assert caps == raster.Capabilities(1, frozenset(raster.CAPABILITIES), 256, 1024, 256, 64, rm.DEPTH_WORDS)
+    assert model.read(rm.CAPS) == 1 << 24 | 0xFF and model.read(rm.LIMITS) == 0x6808 | rm.CACHE_SETS << 4
+    for addr in (rm.CAPS, rm.LIMITS, rm.DEPTH_WORDS_REG):          # read only
+        before = model.read(addr)
+        model.write(addr, 0x5A5A5A5A)
+        assert model.read(addr) == before
+    small = rm.CachedRasterModel({}, 3000, 5, 4)
+    assert raster.capabilities(ModelLink(small))[2:] == (32, 16, 256, 64, 3000)
+    assert raster.format_of(link) == "indexed" and all(
+        ask(link) for ask in (raster.has_edge_setup, raster.has_depth_state, raster.has_blend, raster.has_alpha_test,
+                              raster.has_scissor, raster.has_clamp))
+    text = raster.capabilities_text(caps)
+    assert "version 1" in text and text.count("yes") == 8 and "76800 words" in text and "NEWER" not in text
+    assert "NEWER" in raster.capabilities_text(caps._replace(version=2))
+
+    # Designs from before the capability register, each without the
+    # registers from some address on (their writes go nowhere, they read 0),
+    # the oldest with a mode register that keeps no setup bits and a
+    # TEX_SIZE that keeps no clamp bits: found by trying, with every
+    # register left as it was.
+    def older(first_missing, mode_mask=0xFFFFFFFF, size_mask=0xFFFFFFFF):
+        class Older(ModelLink):
+            def write(self, addr, value):
+                offset = addr - raster.RAST
+                if offset < first_missing:
+                    value &= mode_mask if offset == rm.MODE else size_mask if offset == rm.TEX_SIZE else 0xFFFFFFFF
+                    super().write(addr, value)
+
+            def read(self, addr):
+                offset = addr - raster.RAST
+                mask = mode_mask if offset == rm.MODE else size_mask if offset == rm.TEX_SIZE else 0xFFFFFFFF
+                return super().read(addr) & mask if offset < first_missing else 0
+        return Older(model)
+
+    names = raster.CAPABILITIES
+    model.write(rm.MODE, 3)             # (a mode that the oldest of them can be in)
+    for first_missing, masks, want in [
+            (rm.CAPS, {}, names),                                                    # everything but the register
+            (rm.SCISSOR_MIN, {}, names[:6] + ("clamp",)),
+            (rm.SCISSOR_MIN, {"size_mask": 0x7FF}, names[:6]),
+            (rm.ALPHA_TEST, {"size_mask": 0x7FF}, names[:5]),
+            (rm.BLEND, {"size_mask": 0x7FF}, names[:4]),
+            (rm.DEPTH, {"size_mask": 0x7FF}, names[:3]),
+            (rm.VTX_ADDR, {"size_mask": 0x7FF}, names[:2]),
+            (rm.VTX_ADDR, {"size_mask": 0x7FF, "mode_mask": 0xFFF}, names[:1]),
+            (rm.VTX_ADDR, {"size_mask": 0x7FF, "mode_mask": 0x7FF}, ())]:
+        state = [model.read(addr) for addr in range(0, 0x68, 4)]
+        old = raster.capabilities(older(first_missing, **masks))
+        assert old.version == 0 and old.has == frozenset(want), (hex(first_missing), masks, sorted(old.has))
+        assert old.vertices == (256 if "indexed" in want else 0) and old.depth_words == 320 * 240
+        assert [model.read(addr) for addr in range(0, 0x68, 4)] == state
+        assert raster.format_of(older(first_missing, **masks)) == raster.FORMATS[min(len(want), 3)]
+    assert "found by trying" in raster.capabilities_text(old) and raster.capabilities_text(old).count("yes") == 0
+
+
 def test_the_demo_window():
     """The demo's window (raster.draw_window): whatever it draws is inside
     its outline, all of that is drawn, it leaves no scissor rectangle

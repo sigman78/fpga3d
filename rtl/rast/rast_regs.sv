@@ -177,6 +177,32 @@
 // pixels outside it are stepped over, as those off the surface are. The
 // depth buffer's clear is not held to it.
 //
+// What the design is and has: read only, a write does nothing. A design
+// from before these registers reads 0 in all three.
+//   +0x68 RAST_CAPS      [31:24] the version of what the registers, the
+//                                parameter words and the commands mean: 1.
+//                                It goes up when one of them changes its
+//                                meaning; a new capability alone does not
+//                                change it
+//                        [23:0]  a bit for each capability that a design
+//                                might not have:
+//                                [0] edge setup (RAST_MODE bit 11)
+//                                [1] attribute setup (RAST_MODE bit 12)
+//                                [2] the vertex buffer, indexed triangles
+//                                    and culling (+0x44 to +0x50)
+//                                [3] RAST_DEPTH   [4] RAST_BLEND
+//                                [5] RAST_ALPHA_TEST and texel formats
+//                                    with alpha
+//                                [6] the scissor rectangle
+//                                [7] clamped texture coordinates
+//   +0x6C RAST_LIMITS    sizes, each the power of two it is:
+//                        [3:0]   the largest texture's side
+//                        [7:4]   the blocks the texture cache keeps
+//                        [11:8]  the vertices of the vertex buffer
+//                        [15:12] the words that a texture's address is a
+//                                multiple of
+//   +0x70 RAST_DEPTH_WORDS       the words of the depth buffer
+//
 // The parameter words, in order (sim/models/raster_model.py says what the
 // rasteriser does with them, and has the same list as P_ names):
 //    0       [0] direction: 0 the long edge is the left one, 1 the right one
@@ -260,7 +286,9 @@ module rast_regs #(
     parameter int unsigned TB     = 8,     // the largest texture is 2**TB texels a side
     parameter int unsigned BLOCK  = 6,     // a texture's address is a multiple of 2**BLOCK
     parameter int unsigned PARAMS = 62,
-    parameter int unsigned IW     = 8      // the vertex buffer holds 2**IW vertices
+    parameter int unsigned IW     = 8,     // the vertex buffer holds 2**IW vertices
+    parameter int unsigned DEPTH_WORDS = 320 * 240,   // for RAST_DEPTH_WORDS
+    parameter int unsigned CACHE_SETS  = 10           // for RAST_LIMITS: the texture cache keeps 2**CACHE_SETS blocks
 ) (
     input  logic                   clk,
     input  logic                   rst,        // synchronous, active high
@@ -350,6 +378,11 @@ module rast_regs #(
     localparam logic [7:0] A_ALPHA_TEST = 8'h5C;
     localparam logic [7:0] A_SCISSOR_MIN = 8'h60;
     localparam logic [7:0] A_SCISSOR_MAX = 8'h64;
+    localparam logic [7:0] A_CAPS        = 8'h68;
+    localparam logic [7:0] A_LIMITS      = 8'h6C;
+    localparam logic [7:0] A_DEPTH_WORDS = 8'h70;
+    localparam logic [7:0]  VERSION = 8'd1;            // see RAST_CAPS at the top
+    localparam logic [23:0] CAPS    = 24'h0000FF;      // all eight: nothing here can be left out of a build
     localparam int unsigned COUNTERS  = 6;
 
     // The last word of the depth, of the colours, of the texture
@@ -879,6 +912,9 @@ module rast_regs #(
             A_ALPHA_TEST: bus_rdata = {21'd0, alpha_func, alpha_ref};
             A_SCISSOR_MIN: bus_rdata = {5'd0, sc_y0, 5'd0, sc_x0};
             A_SCISSOR_MAX: bus_rdata = {5'd0, sc_y1, 5'd0, sc_x1};
+            A_CAPS:        bus_rdata = {VERSION, CAPS};
+            A_LIMITS:      bus_rdata = {16'd0, 4'(BLOCK), 4'(IW), 4'(CACHE_SETS), 4'(TB)};
+            A_DEPTH_WORDS: bus_rdata = 32'(DEPTH_WORDS);
             A_FOG_COLOR: bus_rdata = {16'd0, fog_color};
             A_PARAM:    bus_rdata = {26'd0, count};
             A_VTX_ADDR: bus_rdata = {20'd0, vtx_word, 8'(vtx_index)};

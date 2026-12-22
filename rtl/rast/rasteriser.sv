@@ -124,7 +124,8 @@ module rasteriser #(
     logic [15:0]          out_wdata;
     logic                 blend_reading, blend_busy;
 
-    rast_regs #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .AW(AW), .TB(TB), .BLOCK(BLOCK), .PARAMS(PARAMS)) u_regs (
+    rast_regs #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .AW(AW), .TB(TB), .BLOCK(BLOCK), .PARAMS(PARAMS),
+                .DEPTH_WORDS(DEPTH_WORDS), .CACHE_SETS(CACHE_SETS)) u_regs (
         .working(working || clearing || cache_busy || px_valid || blend_busy || req_valid),
         .*
     );

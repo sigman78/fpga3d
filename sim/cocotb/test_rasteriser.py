@@ -328,6 +328,23 @@ async def registers(dut):
     for addr in [*range(0, 0x34, 4), rm.FOG_COLOR, rm.DEPTH, rm.BLEND, rm.ALPHA_TEST, rm.SCISSOR_MIN, rm.SCISSOR_MAX]:
         assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after reset"
     assert await bench.read(rm.SCISSOR_MIN) == 0 and await bench.read(rm.SCISSOR_MAX) == 0x04000400   # everything
+
+    # What the design is and has: version 1, all eight capabilities, and the
+    # sizes that this build was given. Read only: a write changes nothing,
+    # here or anywhere else.
+    constants = {rm.CAPS: 0x010000FF, rm.LIMITS: TEX_BITS | CACHE_SETS << 4 | 8 << 8 | 6 << 12, rm.DEPTH_WORDS_REG: DEPTH_WORDS}
+    others = [*range(0, 0x34, 4), rm.FOG_COLOR, rm.DEPTH, rm.BLEND, rm.ALPHA_TEST, rm.SCISSOR_MIN, rm.SCISSOR_MAX, rm.PRIM,
+              rm.VTX_ADDR]
+    before = [await bench.read(addr) for addr in others]
+    for value in (0, 0xFFFFFFFF, 0x12345678):
+        for addr, constant in constants.items():
+            assert await bench.read(addr) == constant, f"register {addr:#x}"
+            await bench.write(addr, value)
+            assert await bench.read(addr) == constant, f"register {addr:#x} after writing {value:#x}"
+    assert [await bench.read(addr) for addr in others] == before
+    assert await bench.read(rm.DEPTH_WORDS_REG + 4) == 0
+    cached = rm.CachedRasterModel({}, DEPTH_WORDS, TEX_BITS, CACHE_SETS)
+    assert all(cached.read(addr) == constant for addr, constant in constants.items())       # the model says the same
     assert await bench.read(rm.DEPTH) == 0x1FFFF      # less; a clear writes the farthest depth
     assert await bench.read(rm.BLEND) == 0xFF         # blending off; alpha 255
     assert await bench.read(rm.ALPHA_TEST) == 0x700   # always

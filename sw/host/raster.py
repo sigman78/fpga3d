@@ -269,6 +269,11 @@ RAST_BLEND = RAST + 0x58      # blend state: [7:0] alpha, [8] alpha blending on,
 BLEND_ON = 1 << 8
 BLEND_ADD = 1 << 9
 RAST_ALPHA_TEST = RAST + 0x5C  # alpha test: [7:0] the alpha reference value, [10:8] the alpha compare function
+RAST_CAPS = RAST + 0x68       # read only: [31:24] the version of what the registers mean, [23:0] a bit a capability
+RAST_LIMITS = RAST + 0x6C     # read only: sizes as powers of two: [3:0] the largest texture's side, [7:4] the cache's
+                              #   blocks, [11:8] the vertex buffer's vertices, [15:12] the multiple a texture's address is
+RAST_DEPTH_WORDS = RAST + 0x70  # read only: the words of the depth buffer
+VERSION = 1                   # the version of the registers' meaning that this library is written for
 RAST_SCISSOR_MIN = RAST + 0x60  # the scissor rectangle: [10:0] its left column, [26:16] its top row
 RAST_SCISSOR_MAX = RAST + 0x64  #   [10:0] the first column right of it, [26:16] the first row below it
 SCISSOR_ALL = 1024 << 16 | 1024   # RAST_SCISSOR_MAX for no scissor rectangle (with RAST_SCISSOR_MIN 0)
@@ -851,7 +856,7 @@ SENT_AS = {"gradients": "edge parameters and gradients", "positions": "vertex po
            "vertices": "vertices with their attributes", "indexed": "indices into the vertex buffer"}
 
 
-def format_of(link):
+def _probe_format(link):
     """The last of FORMATS that the design on the board has: its mode
     register keeps bit 11 if it has edge setup, and takes a triangle as its
     three vertex positions (docs/edge-setup.md), and bit 12 if it has
@@ -871,7 +876,7 @@ def format_of(link):
     return "indexed" if keeps else "vertices" if kept & MODE_ATTR_SETUP else "positions" if kept & MODE_EDGE_SETUP else "gradients"
 
 
-def has_depth_state(link):
+def _probe_depth_state(link):
     """Whether the design on the board has the register RAST_DEPTH: a depth
     compare function, a depth clear value and depth-only drawing. The
     register is left as it was."""
@@ -882,7 +887,7 @@ def has_depth_state(link):
     return keeps
 
 
-def has_blend(link):
+def _probe_blend(link):
     """Whether the design on the board has the register RAST_BLEND: alpha
     blending. The register is left as it was."""
     before = link.read(RAST_BLEND)
@@ -892,7 +897,7 @@ def has_blend(link):
     return keeps
 
 
-def has_scissor(link):
+def _probe_scissor(link):
     """Whether the design on the board has the scissor rectangle
     (RAST_SCISSOR_MIN and RAST_SCISSOR_MAX). The register is left as it
     was."""
@@ -903,7 +908,7 @@ def has_scissor(link):
     return keeps
 
 
-def has_clamp(link):
+def _probe_clamp(link):
     """Whether the design on the board can clamp texture coordinates
     (RAST_TEX_SIZE bits 11 and 12). The register is left as it was."""
     before = link.read(RAST_TEX_SIZE)
@@ -913,7 +918,7 @@ def has_clamp(link):
     return keeps
 
 
-def has_alpha_test(link):
+def _probe_alpha_test(link):
     """Whether the design on the board has the register RAST_ALPHA_TEST: the
     alpha test, and with it textures with alpha and an alpha for each pixel
     in blending. The register is left as it was."""
@@ -924,10 +929,101 @@ def has_alpha_test(link):
     return keeps
 
 
+# The capabilities that a design might not have: the name of RAST_CAPS bit n is CAPABILITIES[n].
+CAPABILITIES = ("edge_setup", "attr_setup", "indexed", "depth_state", "blend", "alpha_test", "scissor", "clamp")
+
+Capabilities = collections.namedtuple("Capabilities", "version has max_texture cache_blocks vertices tex_block depth_words")
+Capabilities.__doc__ = """What the design on the board is and has, as capabilities(link) reads it.
+`version`: of what its registers mean (RAST_CAPS; 0: a design from before
+that register, whose capabilities were found by trying). `has`: the names of
+its capabilities, of CAPABILITIES. Its sizes: `max_texture`, the largest
+texture's side in texels; `cache_blocks`, the blocks of 64 words that its
+texture cache keeps; `vertices`, of its vertex buffer (0: none);
+`tex_block`, the words that a texture's address is a multiple of;
+`depth_words`, of its depth buffer."""
+
+
+def capabilities(link):
+    """What the design on the board is and has: a Capabilities. Three
+    registers are read and nothing is written. A design from before those
+    registers (they read 0) is asked the old way, by writing each register
+    that it might have and reading it back, which leaves them as they were
+    (but restarts a strip or fan that was begun); its sizes are those that
+    all such designs had."""
+    caps = link.read(RAST_CAPS)
+    if caps:
+        limits = link.read(RAST_LIMITS)
+        has = frozenset(name for bit, name in enumerate(CAPABILITIES) if caps >> bit & 1)
+        return Capabilities(caps >> 24, has, 1 << (limits & 15), 1 << (limits >> 4 & 15),
+                            1 << (limits >> 8 & 15) if "indexed" in has else 0, 1 << (limits >> 12 & 15),
+                            link.read(RAST_DEPTH_WORDS))
+    fmt = _probe_format(link)
+    has = set(CAPABILITIES[:FORMATS.index(fmt)])                     # each format came with the one before it
+    for name, probe in (("depth_state", _probe_depth_state), ("blend", _probe_blend), ("alpha_test", _probe_alpha_test),
+                        ("scissor", _probe_scissor), ("clamp", _probe_clamp)):
+        if probe(link):
+            has.add(name)
+    return Capabilities(0, frozenset(has), 256, 1024, 256 if "indexed" in has else 0, TEX_BLOCK, 320 * 240)
+
+
+def format_of(link):
+    """The last of FORMATS that the design on the board has: "indexed" if
+    it has a vertex buffer (docs/vertex-buffer.md), else "vertices" if it
+    has attribute setup (docs/attribute-setup.md), else "positions" if it
+    has edge setup (docs/edge-setup.md), else "gradients"."""
+    has = capabilities(link).has
+    return "indexed" if "indexed" in has else "vertices" if "attr_setup" in has else "positions" if "edge_setup" in has \
+        else "gradients"
+
+
+def has_depth_state(link):
+    """Whether the design on the board has the register RAST_DEPTH: a depth
+    compare function, a depth clear value and depth-only drawing."""
+    return "depth_state" in capabilities(link).has
+
+
+def has_blend(link):
+    """Whether the design on the board has the register RAST_BLEND: alpha
+    blending."""
+    return "blend" in capabilities(link).has
+
+
+def has_alpha_test(link):
+    """Whether the design on the board has the register RAST_ALPHA_TEST: the
+    alpha test, and with it textures with alpha and an alpha for each pixel
+    in blending."""
+    return "alpha_test" in capabilities(link).has
+
+
+def has_scissor(link):
+    """Whether the design on the board has the scissor rectangle
+    (RAST_SCISSOR_MIN and RAST_SCISSOR_MAX)."""
+    return "scissor" in capabilities(link).has
+
+
+def has_clamp(link):
+    """Whether the design on the board can clamp texture coordinates
+    (RAST_TEX_SIZE bits 11 and 12)."""
+    return "clamp" in capabilities(link).has
+
+
 def has_edge_setup(link):
     """Whether the design on the board has edge setup: whether it takes a
     triangle as its three vertex positions."""
-    return format_of(link) != "gradients"
+    return "edge_setup" in capabilities(link).has
+
+
+def capabilities_text(caps):
+    """A Capabilities, for reading."""
+    version = (f"version {caps.version}" if caps.version else "no capability register (found by trying)")
+    if caps.version > VERSION:
+        version += f": NEWER than this library, which knows version {VERSION}"
+    lines = [f"rasteriser: {version}"]
+    lines += [f"  {'yes' if name in caps.has else 'no ':3}  {name}" for name in CAPABILITIES]
+    lines.append(f"  textures up to {caps.max_texture} x {caps.max_texture}, at multiples of {caps.tex_block} words; "
+                 f"the cache keeps {caps.cache_blocks} blocks")
+    lines.append(f"  vertex buffer: {caps.vertices} vertices; depth buffer: {caps.depth_words} words")
+    return "\n".join(lines)
 
 
 class Raster:
@@ -2531,6 +2627,7 @@ def main():
                         "gradients; three vertices with their attributes; or vertices in the FPGA's vertex buffer, "
                         "and indices (default: the last of these that the design has)")
     p.add_argument("--gradients", action="store_const", dest="format", const="gradients", help="the same as --format gradients")
+    sub.add_parser("caps", help="what the design on the board is and has: its version, capabilities and sizes")
     p = sub.add_parser("check", help="random triangles off screen, compared with the reference model")
     p.add_argument("--format", choices=FORMATS, default=None,
                    help="how a triangle is sent: edge parameters and gradients, set up here; vertex positions and "
@@ -2545,6 +2642,13 @@ def main():
     args = parser.parse_args()
 
     with HostLink(args.port, args.baud) as link:
+        caps = capabilities(link)
+        if args.command == "caps":
+            print(capabilities_text(caps))
+            return 0
+        if caps.version > VERSION:
+            print(f"warning: the design on the board has version {caps.version} of the rasteriser's registers; this library "
+                  f"is written for version {VERSION} and may draw wrongly", file=sys.stderr)
         if args.command == "demo":
             return demo(link, args.frames, args.solids, not args.flat, not args.plain, not args.blocky,
                         not args.affine, not args.no_floor, not args.no_mip, args.floor_bias, args.slow, args.live,
