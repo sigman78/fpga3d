@@ -88,11 +88,12 @@ texture.
 **Second texture:** `RAST_MODE` bit 13, with bit 4 (texture). `RAST_TEX2_BASE` (+0x78) is its address,
 `RAST_TEX2_SIZE` (+0x7C) its size, texel format and clamping in the same bits as `RAST_TEX_SIZE`; bit
 13 bilinear filtering of this one; bits 15:14 the combine mode: 0 modulate, 1 modulate 2x, 2 add, 3 add
-signed. It has no mip levels, and its alpha is not used. (`two-textures.md`.)
+signed. Bit 8: its mip levels follow it; bit 17: trilinear filtering of this one. Its alpha is not used.
+(`two-textures.md`, `second-texture-mip-levels.md`.)
 
 **Mip level selection (GEO-18):** `RAST_TEX_LOD` (+0x80). Triangle setup works out each triangle's LOD, and the FPGA adjusts it for each
 pixel's distance. Bits 11:0 are the LOD bias, signed, in sixteenths of a level. With bit 12 they are a fixed level instead: the LOD
-of every pixel. (`triangle-lod.md`.)
+of every pixel. Bits 27:16 and bit 28 are the same two for the second texture. (`triangle-lod.md`.)
 
 **What the design has (CMD-05):** three read-only registers, so that a program reads what a
 bitstream can do and need not try. `RAST_CAPS` (+0x68): bits 31:24 the version of what the
@@ -102,7 +103,7 @@ added), bits 23:0 a bit for each capability that a design
 might lack: 0 edge setup and 1 attribute setup (together triangle setup), 2 the vertex buffer with indexed triangles and
 culling, 3 `RAST_DEPTH`, 4 `RAST_BLEND`, 5 `RAST_ALPHA_TEST` and texel formats with alpha, 6
 the scissor rectangle, 7 clamped texture coordinates, 8 the multiplying and premultiplied
-blend modes, 9 a second texture. `RAST_LIMITS` (+0x6C): sizes as powers
+blend modes, 9 a second texture, 10 mip levels and trilinear filtering for that one. `RAST_LIMITS` (+0x6C): sizes as powers
 of two: bits 3:0 the largest texture's side, 7:4 the texture cache's blocks, 11:8 the vertex
 buffer's vertices, 15:12 the multiple a texture's address is. `RAST_DEPTH_WORDS` (+0x70): the
 words of the depth buffer. A design from before them reads 0 in all three.

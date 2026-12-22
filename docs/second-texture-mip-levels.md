@@ -1,7 +1,7 @@
 # Mip levels for the second texture: design
 
-*2026-12-22. TEX-36. Agreed with the user; nothing is built yet. Pictures and blocks are from the reference model
-(`sim/models/lod2_study.py`). What is marked "estimate" is read off the code.*
+*2026-12-22. TEX-36. Built, and on the board. Pictures and blocks are from the reference model
+(`sim/models/lod2_study.py`). What is marked "estimate" was read off the code before it was built; what came of it is at the end.*
 
 ## What it is for
 
@@ -109,7 +109,30 @@ argument, against one clock more a pixel and the risk in the count of visits.
 ## The order of the work
 
 1. This design. Done.
-2. The reference model and the library, with the registers above.
-3. The second unit and the level for the second visit, against the model.
-4. Trilinear filtering for the second visit.
-5. 16 placements, then the board: the pictures above against the model, and the corridor with light maps, which must take as many clocks as before.
+2. The reference model and the library, with the registers above. Done.
+3. The second unit and the level for the second visit, against the model. Done.
+4. Trilinear filtering for the second visit. Done together with 3: the random tests write both bits.
+5. Done: 16 placements, then the board: the pictures above against the model, and the corridor with light maps, which must take as many clocks as before.
+
+## On the board
+
+14 of 16 placements meet 83.33 MHz, 81.1 to 92.8 (seed 3, in SRAM). It took 1,295 LUTs, 850 flip-flops and one multiplier more.
+
+The corridor with a detail texture, sixteen ways (both sizes; no levels, nearest, trilinear; LOD bias and fixed level on either texture; all three formats),
+and random triangles in all three formats are the model's picture, every pixel. The clocks here have everything in them, setup and rows too:
+
+| Second texture, 4 texels to one | Its levels | Clocks a pixel | Blocks fetched |
+| --- | --- | --- | --- |
+| 64x64 | none | 3.09 | 222 |
+| | nearest | 3.02 | 172 |
+| | trilinear | 4.02 | 180 |
+| 256x256 | none | **36.8** | **27,461** |
+| | nearest | 3.17 | 270 |
+| | trilinear | 4.25 | 365 |
+
+The corridor with light maps takes as long as before: 247 to 250 thousand clocks in one pass, 247 before. (The same picture differs by about 1 % from
+one time to the next; in the simulation, where nothing else uses the memory, every count without the new settings is the same to the clock.) Triangles a second are the same too.
+
+**The first round of placements failed,** 3 of 16. The slow path was not in anything new. It went from the texture cache's `busy` through the memory's `ready` to the
+FIFO that the blender's writes come from. A write does not wait for that `busy`, and synthesis had found this out by itself until now, and this time not.
+`rast_blend` now has a `ready` for reads and one for writes. The unit's own path, the risk named above, is in the slowest of one placement (90.4 MHz).

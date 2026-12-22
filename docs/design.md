@@ -421,7 +421,7 @@ detail: with mode bit 13 a triangle has a second pair of texture coordinates, an
 that, their sum, the sum less a half). It works as trilinear filtering does: one more visit to the one
 texture unit, after the first texture's one or two, so a clock more a pixel. The first texture's colour is kept, and
 the second texture's visit combines the two and goes on. While two textures are on, each has half of the
-texture cache, so that they cannot push each other out. The second one has no mip levels.
+texture cache, so that they cannot push each other out. The second one has mip levels of its own (TEX-36).
 `two-textures.md` has all of it.
 
 **Fog.** What is far away can fade into one colour, the sky's, say: each pixel's colour is

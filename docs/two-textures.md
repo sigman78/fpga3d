@@ -35,7 +35,7 @@ TEX-34 (the split cache), TEX-35 (how the two are combined), VTX-07 to VTX-10.*
 | --- | --- | --- |
 | Light map: how much light falls on a wall | modulate, modulate 2x | The case below |
 | Glow, reflection, a lamp's cone on a wall | add | |
-| Detail texture: a fine grain over a coarse picture | modulate 2x, add signed | Seen from near only: the second texture has no mip levels, so far away it would shimmer |
+| Detail texture: a fine grain over a coarse picture | modulate 2x, add signed | With its mip levels (TEX-36), or far away it shimmers |
 | Decal, one ground turning into another | a mix by the second texture's alpha | Not in this design: that alpha is not used |
 
 ## What a light map is
@@ -183,12 +183,13 @@ textures on, that holds for 512 blocks of each kind; `crowded` has to count them
 | `RAST_MODE` +0x0C | 13 | Two textures. Counts only with bit 4, texture |
 | `RAST_TEX2_BASE` +0x78 | 23:6 | The second texture's address, a multiple of 64 |
 | `RAST_TEX2_SIZE` +0x7C | 3:0, 7:4 | Its width and height, as powers of two |
-| | 8 | Not kept, reads 0: it has no mip levels |
+| | 8 | Its mip levels follow it (TEX-36, `second-texture-mip-levels.md`; at first not kept) |
 | | 10:9 | Its texel format, as in `RAST_TEX_SIZE`. Its alpha is not used |
 | | 12:11 | Clamp u2, clamp v2 |
 | | 13 | Bilinear filtering of the second texture |
 | | 15:14 | The combine mode (below) |
 | | 16 | Not kept, reads 0: free for more combine modes |
+| | 17 | Trilinear filtering of the second texture (TEX-36) |
 | `RAST_CAPS` +0x68 | 9 | The design has all this |
 
 +0x74 is left for the depth bias (DEP-08). With bit 13 of the mode off, every word means what it
@@ -226,7 +227,7 @@ it stays as it is, with word 15 free.
 | VTX-09 | off | on | x, y, z, u, v, 1/w, u2, v2 | 13 |
 | VTX-10 | on | on | x, y, z, colour, u, v, 1/w, u2, v2 | 15 |
 
-The index stream does not change. A light map has no mip levels, so there is no second triangle LOD.
+The index stream does not change. The triangle LOD for the second texture (TEX-36) is made in the FPGA and not sent.
 
 ### The parameter list
 
@@ -473,8 +474,6 @@ the first. A light map that is added makes nearly everything white.)
 - **A second texture unit** (TEX-33). With the split, each unit would read a half of its own.
 - **A mix by the second texture's alpha,** for decals: it needs that alpha kept and about three multipliers more.
   Bit 16 of `RAST_TEX2_SIZE` is free for it. Ways to combine a texture with the pixel's colour are TEX-26.
-- **Mip levels for the second texture,** which a detail texture would want. They need a triangle LOD of
-  their own, and bit 8 of `RAST_TEX2_SIZE` is kept for them. Designed: `second-texture-mip-levels.md`.
 - **A flush of one half.** Light maps that change every frame would want it. What it must not miss: a
   light map drawn as an ordinary texture can be in either half.
 - **Lit surfaces made once and kept,** which is what Quake 1's own renderer did: the wall's texture

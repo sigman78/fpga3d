@@ -13,7 +13,7 @@ What it gives:
 
 - An index stream that is only indices (DEF-10). It no longer depends on the view, so a program can keep it.
 - One word a triangle less to send, and no logarithm a triangle on the PC.
-- Mip levels for the second texture become cheap: the same unit runs once more, and there is no second word to send.
+- Mip levels for the second texture need no second word. (They need a second unit: one does not have the time to run twice.)
 
 ## The arithmetic
 
@@ -92,7 +92,7 @@ and v; S, T and Q are in the parameter list for both formats. One way for both.
 2. **`indexed` and `unindexed` triangles** no longer have the word. `pc_setup`, which is obsolete, keeps it. The version of
    the registers is 2, as for the change of the triangle formats: no bitstream is made between the two. The library drives version 2
    only; it had support for version 1 for a day, and the user dropped it.
-3. **Mip levels for the second texture** are a step of their own, after this one.
+3. **Mip levels for the second texture** are a step of their own, after this one: `second-texture-mip-levels.md`.
 
 ## On the board
 
@@ -109,7 +109,3 @@ with a bias of 1.25 and -2 and fixed levels 2 and 1.5 are the model's picture, e
 | `indexed`, strips | 16.9, now 14.9 | 17,258, now 19,502 |
 
 Without mip levels, and in the demo, nothing changes: the demo's 104 triangles a frame are few, and the FPGA is busy 3.27 ms as before.
-
-## Not done
-
-- Mip levels for the second texture (TEX-36): `second-texture-mip-levels.md`.

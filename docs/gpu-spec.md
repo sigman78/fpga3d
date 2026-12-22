@@ -221,7 +221,7 @@ Perspective has an effect only with texture.
 | ID | Item | Status | Notes |
 | --- | --- | --- | --- |
 | TEX-01 | One texture unit | **Done** | |
-| TEX-02 | Two textures a pixel, through the one texture unit | **Done** | For light maps, glows, detail: `two-textures.md`, designed 2026-12-21; on the board 2026-12-22. A pixel visits the unit twice; the second texture has no mip levels. Until that date this line read "two or more texture units"; those are TEX-33 now. Meanwhile a light map is a second pass with the multiplying blend mode (BLD-10) |
+| TEX-02 | Two textures a pixel, through the one texture unit | **Done** | For light maps, glows, detail: `two-textures.md`, designed 2026-12-21; on the board 2026-12-22. A pixel visits the unit twice; mip levels for the second texture are TEX-36. Until that date this line read "two or more texture units"; those are TEX-33 now. Meanwhile a light map is a second pass with the multiplying blend mode (BLD-10) |
 | TEX-33 | A second texture unit, working in the same clock | **No?** | Added 2026-12-21, split off from TEX-02. One clock a pixel in place of two; clocks are not what is short. It could follow TEX-02 with the same registers and vertices |
 | TEX-03 | Sizes 1 to 256 a side, powers of two, not only square | **Done** | `RAST_TEX_SIZE` |
 | TEX-04 | Sizes above 256 | **No?** | The per-pixel division gives 8 bits of texel |
@@ -240,7 +240,7 @@ Perspective has an effect only with texture.
 | TEX-17 | Separate filters for enlarging and for reducing | **Missing** | One bit serves both |
 | TEX-18 | Mip levels, the level chosen per pixel | **Done** | `RAST_MODE` bit 7, `RAST_TEX_SIZE` bit 8. From 1/w per pixel plus the triangle LOD (GEO-18) |
 | TEX-19 | Trilinear filter | **Done** | `RAST_MODE` bit 10; two clocks a pixel |
-| TEX-20 | LOD bias, a forced level | **Done** | `RAST_TEX_LOD` (+0x80), in sixteenths of a level. A forced level holds in perspective too |
+| TEX-20 | LOD bias, a forced level | **Done** | `RAST_TEX_LOD` (+0x80), in sixteenths of a level, for each of the two textures. A forced level holds in perspective too |
 | TEX-21 | LOD kept within the levels there are | **Done** | |
 | TEX-22 | Anisotropic filter | **No?** | |
 | TEX-23 | Perspective correction per pixel | **Done** | `RAST_MODE` bit 6; one division a pixel, within 1/16 texel |
@@ -254,7 +254,7 @@ Perspective has an effect only with texture.
 | TEX-31 | Texture cache, flushed by command after a change | **Done** | `RAST_CTRL` bit 1 |
 | TEX-34 | Texture cache split in two halves, one for each texture, while two are on | **Done** | Added 2026-12-21, with TEX-02; on the board 2026-12-22. No block RAM more; one texture still has all of it. Measured on the model against a shared cache: `two-textures.md` |
 | TEX-35 | Two textures combined: modulate, modulate 2x, add, add signed | **Done** | Added 2026-12-21, with TEX-02; the two sums the same day; on the board 2026-12-22. A mix by the second texture's alpha is not in it; room is kept for it |
-| TEX-36 | Mip levels for the second texture | **Planned** | Added 2026-12-22. For detail textures, which are drawn small nearly everywhere; light maps do not need them. Its own triangle LOD, LOD bias and trilinear filtering. Designed: `second-texture-mip-levels.md` |
+| TEX-36 | Mip levels for the second texture | **Done** | Added 2026-12-22, on the board the same day. For detail textures, which are drawn small nearly everywhere; light maps do not need them. Its own triangle LOD (a second unit), LOD bias, fixed level and trilinear filtering. In `pc_setup` level 0 or a fixed level only. `second-texture-mip-levels.md` |
 | TEX-32 | Cube maps, 3D textures, projected textures, bump maps | **No?** | |
 
 ## 8. Fog
@@ -308,7 +308,7 @@ alpha test and depth test; depth write; blend; dither; write.
 | CMD-02 | Commands sent back to back without polling | **Done** | A write waits while the unit is busy |
 | CMD-03 | Busy bit | **Done** | `RAST_CTRL` bit 0 |
 | CMD-04 | Counters: triangles, pixels, pixels written, texture blocks fetched, busy clocks, cache clocks | **Done** | `RAST_TRIANGLES` and on |
-| CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (2, since `RAST_MODE` bit 11 alone is triangle setup and bit 12 free, and no triangle LOD is sent with triangle setup or after an index) and a bit for each capability a design might lack (ten so far); `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
+| CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (2, since `RAST_MODE` bit 11 alone is triangle setup and bit 12 free, and no triangle LOD is sent with triangle setup or after an index) and a bit for each capability a design might lack (eleven so far); `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
 | CMD-06 | Several state items in one command | **Missing** | 7 bytes an item (`command-stream.md`, rough edge 5) |
 | CMD-07 | Packets, a command FIFO, display lists in the SDRAM | **Missing** | Notes in `command-stream.md`; nothing decided |
 | CMD-08 | A faster link than 3 Mbaud | **Planned** | `plan.md` phase 7. The link is what limits the triangle rate today: the FPGA is busy 9 % of the time at 17,200 triangles a second |
@@ -341,7 +341,7 @@ eight functions, write switch, clear value, depth only; indexed lists, strips an
 restart, culling in every submission format, single triangles, setup in the FPGA, sub-pixel
 positions, guard band; Gouraud and constant colour; one texture of up to 256x256 in three
 formats, repeat, nearest, bilinear, mip levels, trilinear, perspective correction; table fog;
-alpha test; four blend modes (alpha, additive, multiplying, premultiplied alpha); dithering; 2D fill, box and copy; counters; a
+alpha test; a second texture with mip levels of its own; four blend modes (alpha, additive, multiplying, premultiplied alpha); dithering; 2D fill, box and copy; counters; a
 scissor rectangle; clamp addressing for each of u and v; a capability and version register.
 
 **Planned:** vertex alpha (ATT-06, BLD-09) and, with it, perspective-correct colour (ATT-07);
@@ -353,14 +353,13 @@ frame with overlapping setup (SPD-08, SPD-09, SPD-12); more pixels a clock (SPD-
 1. BLD-11: configurable blend factors, only if something needs a combination that none of
    the four blend modes gives.
 2. TEX-26: a colour combine register (add, decal, texture alpha only).
-3. TEX-36: mip levels for the second texture, for detail textures.
-4. DEP-08, DEP-12: depth bias, its constant and its slope-scaled term (the choices are in
+3. DEP-08, DEP-12: depth bias, its constant and its slope-scaled term (the choices are in
    section 4).
-5. TEX-17: separate filters for enlarging and reducing.
-6. SHD-03, SHD-04, GEO-08: flat shading from the first vertex; a stated vertex format;
+4. TEX-17: separate filters for enlarging and reducing.
+5. SHD-03, SHD-04, GEO-08: flat shading from the first vertex; a stated vertex format;
    `draw(first, count)`.
-7. TGT-09, TGT-18: drawing into a texture with alpha; the stipple pattern.
-8. GEO-09, CMD-06, CMD-07: more than 256 vertices; several state items in a command; packets
+6. TGT-09, TGT-18: drawing into a texture with alpha; the stipple pattern.
+7. GEO-09, CMD-06, CMD-07: more than 256 vertices; several state items in a command; packets
    and a command FIFO. These depend on the link and on `goal-10k-tris.md`.
 
 **No, decided:** transform and lighting (GEO-21), viewport transform (GEO-20), clipping to
