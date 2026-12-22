@@ -101,9 +101,12 @@ cache starts a fetch from the miss as it was a clock ago. With these, eight plac
 the design reach 88.8 to 96.4 MHz; before, 82.1 to 87.1, four of them below the clock
 (`make seeds` places eight and prints each one's slowest path).
 
-The register bus has a register stage of its own in `rtl/vgafpga_core.sv`: a target takes an
-access in one clock, and the bridge gets the answer from flip-flops in the next, so the address
-decode and the choice among every register's read value do not have to fit in one clock.
+The register bus has two register stages of its own in `rtl/vgafpga_core.sv`. An access, and
+which target it is for, goes to the targets out of flip-flops; a target takes it in one clock,
+and the bridge gets the answer from flip-flops in the next. So neither the address decode with
+the way across the chip, nor the choice among every register's read value, has to fit in a clock
+with anything else. An access takes three clocks where nothing makes it wait, and the serial link
+needs 280 for one byte.
 
 Register addresses are listed at the top of `rtl/host/sys_regs.sv`, `rtl/mem/mem_regs.sv`,
 `rtl/mem/mem_bist.sv`, `rtl/video/fb_regs.sv`, `rtl/blit/blit_regs.sv` and

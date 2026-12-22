@@ -82,9 +82,9 @@ module vgafpga_core #(
     wire frame_tick = vsync_s && !vsync_q;
 
     // ---- host port and register bus ------------------------------------------
-    logic        bus_valid, bus_write, bus_ready;
-    logic [15:0] bus_addr;
-    logic [31:0] bus_wdata, bus_rdata;
+    logic        host_valid, host_write, host_ready;   // the bridge's side of the bus
+    logic [15:0] host_addr;
+    logic [31:0] host_wdata, host_rdata;
     logic        rx_overflow;
 
     host_uart #(.CLK_HZ(CLK_HZ), .BAUD(UART_BAUD), .FIFO_DEPTH(HOST_FIFO_DEPTH)) u_host (
@@ -92,29 +92,50 @@ module vgafpga_core #(
         .rst        (rst),
         .rxd        (uart_rxd),
         .txd        (uart_txd),
-        .bus_valid  (bus_valid),
-        .bus_write  (bus_write),
-        .bus_addr   (bus_addr),
-        .bus_wdata  (bus_wdata),
-        .bus_ready  (bus_ready),
-        .bus_rdata  (bus_rdata),
+        .bus_valid  (host_valid),
+        .bus_write  (host_write),
+        .bus_addr   (host_addr),
+        .bus_wdata  (host_wdata),
+        .bus_ready  (host_ready),
+        .bus_rdata  (host_rdata),
         .rx_overflow(rx_overflow)
     );
 
     // The bridge holds an access until it is answered. Between it and the
-    // targets sits a register stage, for the sake of the 10 ns clock: a
-    // target sees the access (tgt_valid) until it takes it; the clock after
-    // that, the bridge gets its answer from flip-flops (bus_done, one read
-    // value per target, and which target it was) instead of through the
-    // address decoder and every register's read multiplexer in one go.
-    wire         sel_sys  = (bus_addr[15:8] == 8'h00);
-    wire         sel_mem  = (bus_addr[15:8] == 8'h01);
-    wire         sel_bist = (bus_addr[15:8] == 8'h02);
-    wire         sel_fb   = (bus_addr[15:8] == 8'h03);
-    wire         sel_blit = (bus_addr[15:8] == 8'h04);
-    wire         sel_rast = (bus_addr[15:8] == 8'h05);
+    // targets sit two register stages, for the sake of the clock:
+    //  - The way there: the access, and which target it is for, come out of
+    //    flip-flops (bus_*, sel_*). A target sees it (bus_valid) until it
+    //    takes it, and never twice. Without this stage the bridge's address
+    //    went through the choice of the target, and whether that is free,
+    //    into the registers themselves in one clock, which was among the
+    //    slowest paths (docs/hist/2026-12-21-bus-register.md).
+    //  - The way back: the clock after that, the bridge gets its answer from
+    //    flip-flops (bus_done, one read value per target, and which target
+    //    it was) instead of through every register's read multiplexer.
+    // So an access takes three clocks where nothing makes it wait. The
+    // fewest that the serial link leaves between two are far more.
+    logic        bus_valid, bus_write;
+    logic [15:0] bus_addr;
+    logic [31:0] bus_wdata;
+    logic        sel_sys, sel_mem, sel_bist, sel_fb, sel_blit, sel_rast, sel_none;
     logic        sys_ready, mem_ready, bist_ready, fb_ready, blit_ready, rast_ready;
     logic [31:0] sys_rdata, mem_rdata, bist_rdata, fb_rdata, blit_rdata, rast_rdata;
+    logic        bus_done;
+    logic        bus_taken;
+
+    always_ff @(posedge clk) begin
+        bus_valid <= !rst && host_valid && !bus_done && !bus_taken;
+        bus_write <= host_write;
+        bus_addr  <= host_addr;
+        bus_wdata <= host_wdata;
+        sel_sys   <= (host_addr[15:8] == 8'h00);
+        sel_mem   <= (host_addr[15:8] == 8'h01);
+        sel_bist  <= (host_addr[15:8] == 8'h02);
+        sel_fb    <= (host_addr[15:8] == 8'h03);
+        sel_blit  <= (host_addr[15:8] == 8'h04);
+        sel_rast  <= (host_addr[15:8] == 8'h05);
+        sel_none  <= (host_addr[15:8] > 8'h05);
+    end
 
     // The two drawing units take turns: a write to one waits while the other
     // is busy, as it waits while its own unit is. So what the PC sends is
@@ -123,21 +144,19 @@ module vgafpga_core #(
     wire         blit_wait = bus_write && rast_busy;
     wire         rast_wait = bus_write && blit_busy;
 
-    logic        bus_done;
-    wire         tgt_valid = bus_valid && !bus_done;
-    wire         tgt_ready = sel_sys  ? sys_ready
-                           : sel_mem  ? mem_ready
-                           : sel_bist ? bist_ready
-                           : sel_fb   ? fb_ready
-                           : sel_blit ? blit_ready && !blit_wait
-                           : sel_rast ? rast_ready && !rast_wait
-                           :            1'b1;
+    assign bus_taken = bus_valid && ((sel_sys  && sys_ready)
+                                  || (sel_mem  && mem_ready)
+                                  || (sel_bist && bist_ready)
+                                  || (sel_fb   && fb_ready)
+                                  || (sel_blit && blit_ready && !blit_wait)
+                                  || (sel_rast && rast_ready && !rast_wait)
+                                  || sel_none);
 
     logic [5:0]  sel_q;
     logic [31:0] sys_rdata_q, mem_rdata_q, bist_rdata_q, fb_rdata_q, blit_rdata_q, rast_rdata_q;
 
     always_ff @(posedge clk) begin
-        bus_done     <= !rst && tgt_valid && tgt_ready;
+        bus_done     <= !rst && bus_taken;
         sel_q        <= {sel_rast, sel_blit, sel_fb, sel_bist, sel_mem, sel_sys};
         sys_rdata_q  <= sys_rdata;
         mem_rdata_q  <= mem_rdata;
@@ -147,18 +166,18 @@ module vgafpga_core #(
         rast_rdata_q <= rast_rdata;
     end
 
-    assign bus_ready = bus_done;
-    assign bus_rdata = ({32{sel_q[0]}} & sys_rdata_q)
-                     | ({32{sel_q[1]}} & mem_rdata_q)
-                     | ({32{sel_q[2]}} & bist_rdata_q)
-                     | ({32{sel_q[3]}} & fb_rdata_q)
-                     | ({32{sel_q[4]}} & blit_rdata_q)
-                     | ({32{sel_q[5]}} & rast_rdata_q);
+    assign host_ready = bus_done;
+    assign host_rdata = ({32{sel_q[0]}} & sys_rdata_q)
+                      | ({32{sel_q[1]}} & mem_rdata_q)
+                      | ({32{sel_q[2]}} & bist_rdata_q)
+                      | ({32{sel_q[3]}} & fb_rdata_q)
+                      | ({32{sel_q[4]}} & blit_rdata_q)
+                      | ({32{sel_q[5]}} & rast_rdata_q);
 
     sys_regs u_sys_regs (
         .clk         (clk),
         .rst         (rst),
-        .bus_valid   (tgt_valid && sel_sys),
+        .bus_valid   (bus_valid && sel_sys),
         .bus_write   (bus_write),
         .bus_addr    (bus_addr),
         .bus_wdata   (bus_wdata),
@@ -299,7 +318,7 @@ module vgafpga_core #(
     mem_regs u_mem_regs (
         .clk      (clk),
         .rst      (rst),
-        .bus_valid(tgt_valid && sel_mem),
+        .bus_valid(bus_valid && sel_mem),
         .bus_write(bus_write),
         .bus_addr (bus_addr[7:0]),
         .bus_wdata(bus_wdata),
@@ -318,7 +337,7 @@ module vgafpga_core #(
     mem_bist #(.AW(24)) u_mem_bist (
         .clk      (clk),
         .rst      (rst),
-        .bus_valid(tgt_valid && sel_bist),
+        .bus_valid(bus_valid && sel_bist),
         .bus_write(bus_write),
         .bus_addr (bus_addr[7:0]),
         .bus_wdata(bus_wdata),
@@ -337,7 +356,7 @@ module vgafpga_core #(
     blitter #(.WIDTH(H_ACTIVE / 2), .HEIGHT(V_ACTIVE / 2), .AW(24)) u_blitter (
         .clk      (clk),
         .rst      (rst),
-        .bus_valid(tgt_valid && sel_blit && !blit_wait),
+        .bus_valid(bus_valid && sel_blit && !blit_wait),
         .bus_write(bus_write),
         .bus_addr (bus_addr[7:0]),
         .bus_wdata(bus_wdata),
@@ -362,7 +381,7 @@ module vgafpga_core #(
     ) u_rasteriser (
         .clk      (clk),
         .rst      (rst),
-        .bus_valid(tgt_valid && sel_rast && !rast_wait),
+        .bus_valid(bus_valid && sel_rast && !rast_wait),
         .bus_write(bus_write),
         .bus_addr (bus_addr[7:0]),
         .bus_wdata(bus_wdata),
@@ -413,7 +432,7 @@ module vgafpga_core #(
     fb_regs #(.WIDTH(H_ACTIVE / 2), .HEIGHT(V_ACTIVE / 2), .AW(24)) u_fb_regs (
         .clk      (clk),
         .rst      (rst),
-        .bus_valid(tgt_valid && sel_fb),
+        .bus_valid(bus_valid && sel_fb),
         .bus_write(bus_write),
         .bus_addr (bus_addr[7:0]),
         .bus_wdata(bus_wdata),
