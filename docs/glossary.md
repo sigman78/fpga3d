@@ -48,6 +48,8 @@ sentences around the terms.
 | alpha | A pixel's opacity, 0 to 255: the blend weight, and what the alpha test compares. Here the constant alpha times the texture's alpha | (unchanged) |
 | constant alpha | The alpha that is one value for everything drawn while it stands (`RAST_BLEND` bits 7:0) | (new) |
 | texture alpha | The alpha a texel carries, in a texture whose texel format has one | (new) |
+| scissor rectangle | The part of the render target that triangles draw into (`RAST_SCISSOR_MIN`, `RAST_SCISSOR_MAX`) | (new) |
+| texture addressing: repeat, clamp | What a texture coordinate beyond the texture's edge gives: the texture again, or the edge's texel (`RAST_TEX_SIZE` bits 11 and 12, for u and for v) | "wraps around" for repeat |
 | texel format | What a texel's 16 bits are: RGB565, ARGB1555, ARGB4444 (`RAST_TEX_SIZE` bits 10:9) | (new) |
 | alpha test | Drawing a pixel only if its alpha passes a compare function against a reference value (`RAST_ALPHA_TEST`); a failed pixel writes nothing | (new) |
 | alpha reference value, alpha compare function | The two halves of the alpha test: bits 7:0 and 10:8 of `RAST_ALPHA_TEST` | (new) |

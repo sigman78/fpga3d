@@ -325,8 +325,9 @@ async def registers(dut):
     bench = Bench(dut)
     await bench.start()
     model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS)
-    for addr in [*range(0, 0x34, 4), rm.FOG_COLOR, rm.DEPTH, rm.BLEND, rm.ALPHA_TEST]:
+    for addr in [*range(0, 0x34, 4), rm.FOG_COLOR, rm.DEPTH, rm.BLEND, rm.ALPHA_TEST, rm.SCISSOR_MIN, rm.SCISSOR_MAX]:
         assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after reset"
+    assert await bench.read(rm.SCISSOR_MIN) == 0 and await bench.read(rm.SCISSOR_MAX) == 0x04000400   # everything
     assert await bench.read(rm.DEPTH) == 0x1FFFF      # less; a clear writes the farthest depth
     assert await bench.read(rm.BLEND) == 0xFF         # blending off; alpha 255
     assert await bench.read(rm.ALPHA_TEST) == 0x700   # always
@@ -336,12 +337,13 @@ async def registers(dut):
               + [rng.getrandbits(32) for _ in range(6)])
     for value in values:
         for addr in (rm.DST_BASE, rm.DST_SIZE, rm.MODE, rm.COLOR, rm.TEX_BASE, rm.TEX_SIZE, rm.FOG_COLOR, rm.FOG_TABLE, rm.DEPTH,
-                     rm.BLEND, rm.ALPHA_TEST):
-            word = {rm.FOG_COLOR: value ^ 0x5A5A, rm.BLEND: value ^ 0x33, rm.ALPHA_TEST: value ^ 0x2C6}.get(addr, value)   # each its own
+                     rm.BLEND, rm.ALPHA_TEST, rm.SCISSOR_MIN, rm.SCISSOR_MAX):
+            word = {rm.FOG_COLOR: value ^ 0x5A5A, rm.BLEND: value ^ 0x33, rm.ALPHA_TEST: value ^ 0x2C6,
+                    rm.SCISSOR_MIN: value ^ 0x01230456, rm.SCISSOR_MAX: value ^ 0x06540321}.get(addr, value)   # each its own
             await bench.write(addr, word)
             model.write(addr, word)
         for addr in [*range(0, 0x34, 4), rm.FOG_COLOR, rm.FOG_TABLE, rm.FOG_TABLE + 4, rm.DEPTH, rm.BLEND, rm.ALPHA_TEST,
-                     rm.ALPHA_TEST + 4]:
+                     rm.SCISSOR_MIN, rm.SCISSOR_MAX, rm.SCISSOR_MAX + 4]:
             assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after writing {value:#x}"
 
     # The parameter list: the place of the next word counts up, leaves out
@@ -468,7 +470,13 @@ async def any_parameters(dut, stall):
         word = lambda: rng.getrandbits(16)  # noqa: E731
         r.fog(False, word(), [rng.getrandbits(8) for _ in range(64)])
         near = lambda limit: rng.randint(-8, limit + 8) & 0xFFFF  # noqa: E731
+        other = random.Random(r.base)       # (its own numbers: the rest of the drawing is as it was before the scissor)
         for n in range(100):
+            if other.random() < 0.15:  # the scissor rectangle: none, some of the surface, any words
+                low, high = other.choice([(0, 0x04000400), (0x00030005, r.height - 4 << 16 | r.width - 3),
+                                          (other.getrandbits(32), other.getrandbits(32))])
+                r._set(raster.RAST_SCISSOR_MIN, low)
+                r._set(raster.RAST_SCISSOR_MAX, high)
             if rng.random() < 0.1:
                 r.depth(test=rng.random() < 0.5, write=rng.random() < 0.5)
             if rng.random() < 0.1:
@@ -571,6 +579,96 @@ async def shading_turned_off_within_a_list(dut):
     await bench.start()
     assert await compare(bench, draw, 0x900, 16, 16) == 66 + 36
     assert [data for _addr, data in bench.log] == [0x1234] * 66 + [0x4321] * 36
+
+
+@cocotb.test()
+@cocotb.parametrize(stall=[0.0, 0.4])
+async def scissored(dut, stall):
+    """Triangles of every kind inside scissor rectangles: within the
+    surface, over its sides, empty ones, any words in the two registers,
+    and none in between. Rows and pixels outside are stepped over: the
+    hardware writes what the model writes, and counts the same pixels."""
+    def draw(r, rng):
+        r.clear_depth()
+        r.texture(TEX_A, 16, filter=True, levels=True)
+        for n in range(60):
+            if n == 0 or rng.random() < 0.3:
+                pick = rng.random()
+                if pick < 0.15:
+                    r.scissor()
+                elif pick < 0.3:
+                    r._set(raster.RAST_SCISSOR_MIN, rng.getrandbits(32))
+                    r._set(raster.RAST_SCISSOR_MAX, rng.getrandbits(32))
+                else:       # mostly a rectangle; now and then the wrong way round, which is empty
+                    xs, ys = ([rng.randint(0, limit + 6) for _ in range(2)] for limit in (r.width, r.height))
+                    if rng.random() < 0.9:
+                        xs.sort(), ys.sort()
+                    r.scissor(xs[0], ys[0], xs[1], ys[1])
+            if rng.random() < 0.2:
+                r.depth(test=rng.random() < 0.7, write=rng.random() < 0.7)
+            if rng.random() < 0.15:
+                r.blend(rng.random() < 0.5, rng.randrange(256))
+            if rng.random() < 0.1:
+                r.clear_depth()             # all of it, whatever the rectangle
+            # Large ones too: over the whole rectangle and out on every side.
+            reach = rng.choice([0, 0, 30, 200])
+            tri = [(rng.uniform(-reach, r.width + reach), rng.uniform(-reach, r.height + reach), rng.randrange(65536))
+                   for _ in range(3)] if reach else random_triangle(rng, r.width, r.height)
+            kind = rng.random()
+            if kind < 0.4:
+                r.triangle(*tri, color=rng.getrandbits(16))
+            elif kind < 0.7:
+                r.triangle(*tri, colors=random_colours(rng))
+            else:
+                r.triangle(*tri, uvs=[(rng.uniform(-40, 40), rng.uniform(-40, 40)) for _ in range(3)],
+                           ws=[rng.uniform(1, 5) for _ in range(3)] if rng.random() < 0.5 else None)
+
+    bench = Bench(dut, stall=stall, seed=31)
+    await bench.start()
+    for seed, (base, width, height) in enumerate(SURFACES):
+        writes = await compare(bench, draw, base, width, height, seed=seed + 300, textures=some_textures(random.Random(seed)))
+        assert writes > 300
+        # Pixels were left out: every write is inside the surface, and far from every pixel of it was written.
+        assert all((addr - base) % (1 << 24) < width * height for addr, _data in bench.log)
+
+
+@cocotb.test()
+@cocotb.parametrize(stall=[0.0, 0.4])
+async def clamped_textures(dut, stall):
+    """Textures whose u, v or both are clamped at the edges, among ones
+    that repeat: filtered or not, of any size and shape, from one mip
+    level or two, with perspective or without, with coordinates inside the
+    texture and far beyond its edges on both sides."""
+    def draw(r, rng):
+        r.clear_depth()
+        textures = textures_for(r)
+        for n in range(45):
+            if n == 0 or rng.random() < 0.3:
+                at = rng.choice(textures)
+                r.texture(at, rng.choice(TEXTURE_SIZES[at]), filter=rng.random() < 0.6, levels=rng.random() < 0.7,
+                          format=rng.choice(raster.TEX_FORMATS), clamp=(rng.random() < 0.7, rng.random() < 0.7))
+            if rng.random() < 0.15:
+                r.mip(rng.random() < 0.8, bias=rng.choice([0, 0, -1, 0.5, 2]))
+            if rng.random() < 0.15:
+                r.trilinear(rng.random() < 0.5)
+            if rng.random() < 0.2:
+                r.depth(test=rng.random() < 0.6, write=rng.random() < 0.7)
+            tri = random_triangle(rng, r.width, r.height)
+            # Around the texture (most pixels near an edge or just beyond), and far out.
+            size = max(r._tex_size)
+            spread, middle = rng.choice([(size, size / 2), (size, 0), (3 * size, size / 2), (300, 0), (1500, 0)])
+            uvs = [(middle + rng.uniform(-spread, spread), middle + rng.uniform(-spread, spread)) for _ in range(3)]
+            ws = [rng.uniform(1, rng.choice([1.2, 5, 60])) for _ in range(3)] if rng.random() < 0.5 else None
+            if rng.random() < 0.7:
+                r.triangle(*tri, uvs=uvs, ws=ws)
+            else:
+                r.triangle(*tri, uvs=uvs, ws=ws, colors=random_colours(rng))
+
+    bench = Bench(dut, stall=stall, seed=32)
+    await bench.start()
+    for seed, (base, width, height) in enumerate(SURFACES):
+        writes = await compare(bench, draw, base, width, height, seed=seed + 320, textures=some_textures(random.Random(seed)))
+        assert writes > 500 and len(bench.reads) > 1000
 
 
 @cocotb.test()
@@ -2155,11 +2253,11 @@ def test_rasteriser_indexed():
 def test_rasteriser_smallest_cache():
     """Also with the smallest FIFOs in rast_blend: blended pixels are then
     read and written in batches of 8, and the unit is full most of the time."""
-    run(5, 2, blend_fifo=16, only="textured_triangles|texture_sizes|texture_levels|any_parameters|what_is_cached|flushing|drawn_textures|fog|two_levels|not_square|blended|pixel_alpha|cut_out")
+    run(5, 2, blend_fifo=16, only="textured_triangles|clamped_textures|texture_sizes|texture_levels|any_parameters|what_is_cached|flushing|drawn_textures|fog|two_levels|not_square|blended|pixel_alpha|cut_out")
 
 
 def test_rasteriser_as_on_the_board():
     """The sizes that rtl/vgafpga_core.sv builds: textures up to 256 a side,
     1024 blocks kept (the cache's memories are then 16 block RAMs each, and
     which one a word is in is a choice that the smaller builds do not have)."""
-    run(8, 10, only="textured_triangles|texture_sizes|texture_levels|two_levels|drawn_textures|not_square|what_is_cached")
+    run(8, 10, only="textured_triangles|clamped_textures|scissored|texture_sizes|texture_levels|two_levels|drawn_textures|not_square|what_is_cached")

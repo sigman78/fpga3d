@@ -482,7 +482,9 @@ and height, also for the filter's neighbours, so a texture tiles without a seam;
 that is not meant to tile (a decal, a sprite) gets a little of its opposite edge at its
 borders when filtered. Wanted some day:
 
-- **Clamp to the edge**, per direction (two mode bits: a texture can repeat along u and stop
+- **Clamp to the edge**: built 2026-12-21 (`hist/2026-12-21-scissor-and-clamp.md`), nearly as
+  this note has it; the neighbour is not stopped at the edge but given a weight of 0. The note
+  as it was: per direction (two mode bits: a texture can repeat along u and stop
   along v). Not a mode bit alone: after the division the hardware keeps 8 whole bits of u and
   v, enough to wrap and not enough to know that a texture coordinate is outside a texture 256 wide.
   It needs a few more bits kept from the multiplier's product (which has them), a comparison with

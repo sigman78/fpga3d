@@ -21,7 +21,10 @@
 //   S_SPAN   walk along the row, one pixel a clock: to the right if the long
 //            edge is the left one, else to the left.
 //
-// The walk. It starts at the long edge even if that is outside the surface:
+// The walk. Pixels are drawn inside a rectangle of the surface (`clip_`:
+// all of it, or what the scissor rectangle leaves of it), and "outside"
+// below means outside of that.
+// The walk starts at the long edge even if that is outside:
 // pixels outside are stepped through without drawing, they only move the
 // interpolants along. Every other pixel goes into the pipeline below. The
 // walk waits when too many pixels are on their way. Whether there is a pixel
@@ -148,7 +151,10 @@ module rast_engine #(
     /* verilator lint_on UNUSEDSIGNAL */
     input  logic [AW-1:0]        dst_base,
     input  logic [10:0]          dst_w,
-    input  logic [10:0]          dst_h,
+    input  logic [10:0]          clip_x0,    // where pixels are drawn: columns clip_x0 to clip_x1 - 1 and
+    input  logic [10:0]          clip_x1,    //   rows clip_y0 to clip_y1 - 1. The scissor rectangle as far
+    input  logic [10:0]          clip_y0,    //   as it is on the surface: clip_x1 is at most dst_w, and
+    input  logic [10:0]          clip_y1,    //   clip_y1 at most dst_h
     input  logic [3:0]           dst_turns,  // in Morton order: the bits that x and y take turns for
     input  logic                 depth_test,
     input  logic                 depth_write,
@@ -179,6 +185,7 @@ module rast_engine #(
     input  logic [3:0]           tex_nv,     //   and 2**tex_nv high,
     input  logic                 tex_levels, //   and its mip levels follow it
     input  logic [1:0]           tex_format, // its texels: 0 RGB565, 1 ARGB1555, 2 or 3 ARGB4444
+    input  logic [1:0]           tex_clamp,  // [0] u is clamped at the texture's edges, not wrapped around; [1] v
     output logic                 working,
     output logic                 pixel_in,   // one clock: a pixel has left the walk, for the counters
     output logic                 pixel_out,  // one clock: a pixel goes on to the memory
@@ -268,13 +275,14 @@ module rast_engine #(
     /* verilator lint_on PINCONNECTEMPTY */
 
     // ---- the walk along a row ---------------------------------------------------
-    logic               visible;     // the row is on the surface
+    logic               visible;     // the row is one of those that are drawn
     logic signed [15:0] px;          // the pixel the walk is at
     logic signed [15:0] stop;        // where the walk ends: walking right, the first pixel not
                                      //   to draw; walking left, the last one to draw
     logic signed [16:0] left;        // pixels still to walk, this one included (negative: none)
     logic               more;        // there are any
-    logic               beyond;      // walking left: the pixel is right of the surface
+    logic               beyond;      // walking left: the pixel is right of what is drawn
+    logic               early;       // walking right: it is left of it
     logic [9:0]         row_now;     // the row being walked
     logic [20:0]        product;     // row * width
     logic [20:0]        at;          // row * width + px: the pixel's number on the surface
@@ -283,7 +291,8 @@ module rast_engine #(
     logic [CW-1:0] on_the_way;       // pixels between the walk and the memory
     wire           room = (on_the_way != CW'(FIFO_DEPTH));
 
-    wire signed [15:0] width = $signed({5'd0, dst_w});
+    wire signed [15:0] x_from = $signed({5'd0, clip_x0});     // the first column that is drawn
+    wire signed [15:0] x_to   = $signed({5'd0, clip_x1});     // the first after the last
 
     // With trilinear filtering every pixel goes into the pipeline twice:
     // `again` says that it has gone in once, and the walk moves on after the
@@ -292,7 +301,7 @@ module rast_engine #(
     logic again;
 
     wire walking  = (state == S_SPAN) && more;
-    wire outside  = p_dir ? beyond : px[15];
+    wire outside  = p_dir ? beyond : early;
     wire emit     = walking && !outside && room;
     wire advance  = walking && (outside || (room && (!two || again)));
 
@@ -300,15 +309,15 @@ module rast_engine #(
         unique case (state)
             S_IDLE: ;
             S_ROW: begin
-                visible <= (y < 16'(dst_h));
+                visible <= (y >= 16'(clip_y0)) && (y < 16'(clip_y1));
                 product <= 21'(y[9:0]) * 21'(dst_w);
                 row_now <= y[9:0];
                 if (p_dir) begin
                     px   <= x_major - 16'd1;
-                    stop <= x_minor[15] ? 16'sd0 : x_minor;
+                    stop <= ($signed(x_minor) < x_from) ? x_from : x_minor;
                 end else begin
                     px   <= x_major;
-                    stop <= ($signed(x_minor) < width) ? x_minor : width;
+                    stop <= ($signed(x_minor) < x_to) ? x_minor : x_to;
                 end
                 if (more_rows) begin
                     rows  <= rows - 16'd1;
@@ -329,7 +338,8 @@ module rast_engine #(
             S_STEP: begin
                 y      <= y + 16'd1;
                 more   <= visible && (left > 17'sd0);
-                beyond <= (px >= width);
+                beyond <= (px >= x_to);
+                early  <= (px < x_from);
                 state  <= S_SPAN;
             end
             S_SPAN: begin
@@ -340,10 +350,11 @@ module rast_engine #(
                     if (p_dir) begin
                         px     <= px - 16'sd1;
                         at     <= at - 21'd1;
-                        beyond <= (px > width);
+                        beyond <= (px > x_to);
                     end else begin
                         px <= px + 16'sd1;
                         at <= at + 21'd1;
+                        early  <= (px + 16'sd1 < x_from);
                     end
                 end
             end
@@ -414,7 +425,7 @@ module rast_engine #(
     localparam int unsigned DIV = 20;           // clocks the division takes: see rtl/rast/rast_persp.sv
     localparam logic [31:0] Q_ONE = 32'h1000_0000;
 
-    logic [11:0] u_div, v_div;                  // 8 whole bits, 4 of the fraction: texels of the level
+    logic signed [19:0] u_div, v_div;           // texels of the level: 16 whole bits with the sign, 4 of the fraction
     logic [3:0]  level_div;                     // the level: 0 is the texture itself
     logic [3:0]  frac_div;                      // sixteenths of the way to the next level
 
@@ -574,7 +585,7 @@ module rast_engine #(
     );
 
     /* verilator lint_off UNUSEDSIGNAL */
-    logic [11:0]    uq_20, vq_20;      // u and v: 8 whole bits, 4 of the fraction
+    logic signed [19:0] uq_20, vq_20;  // u and v: 16 whole bits with the sign, 4 of the fraction
     /* verilator lint_on UNUSEDSIGNAL */
     logic [3:0]     ku_20, kv_20;      // the level is 2**ku_20 texels wide and 2**kv_20 high,
     logic [TB-1:0]  across_20;         //   and those less 1
@@ -587,6 +598,12 @@ module rast_engine #(
 
     // A level is half as wide and half as high as the one before, but not
     // less than one texel.
+    // Clamped: a whole number below 0 is taken as 0, and the level's last
+    // texel or any beyond it as the last; the fraction is then 0. (So the
+    // neighbour to the right or below, which is still read with bilinear
+    // filtering, weighs nothing.)
+    wire            u_edge_20 = tex_clamp[0] && (uq_20[19] || uq_20[18:4] >= 15'(across_20));
+    wire            v_edge_20 = tex_clamp[1] && (vq_20[19] || vq_20[18:4] >= 15'(down_20));
     wire [3:0]      ku_div = (tex_nu > level_div) ? tex_nu - level_div : 4'd0;
     wire [3:0]      kv_div = (tex_nv > level_div) ? tex_nv - level_div : 4'd0;
 
@@ -794,8 +811,8 @@ module rast_engine #(
         // 20: bilinear filtering takes the texels whose *centres* are around
         // the pixel, and a texel's centre is half a texel in from its corner.
         // Half a texel is 8 in the fraction's 4 bits.
-        uq_20   <= filter ? u_div - 12'd8 : u_div;
-        vq_20   <= filter ? v_div - 12'd8 : v_div;
+        uq_20   <= filter ? u_div - 20'sd8 : u_div;
+        vq_20   <= filter ? v_div - 20'sd8 : v_div;
         ku_20     <= ku_div;
         kv_20     <= kv_div;
         fl_20     <= frac_div;
@@ -807,10 +824,10 @@ module rast_engine #(
         kv_21    <= kv_20;
         turns_21 <= (ku_20 < kv_20) ? ku_20 : kv_20;
         fl_21    <= fl_20;
-        u0_21    <= TB'(uq_20[11:4]) & across_20;
-        v0_21    <= TB'(vq_20[11:4]) & down_20;
-        fu_21 <= filter ? uq_20[3:0] : 4'd0;
-        fv_21 <= filter ? vq_20[3:0] : 4'd0;
+        u0_21    <= !u_edge_20 ? TB'(uq_20[11:4]) & across_20 : uq_20[19] ? '0 : across_20;
+        v0_21    <= !v_edge_20 ? TB'(vq_20[11:4]) & down_20   : vq_20[19] ? '0 : down_20;
+        fu_21 <= (filter && !u_edge_20) ? uq_20[3:0] : 4'd0;
+        fv_21 <= (filter && !v_edge_20) ? vq_20[3:0] : 4'd0;
 
         // After the queue. A miss empties stages 25 to 29: the queue gives
         // those pixels again.

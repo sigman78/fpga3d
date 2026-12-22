@@ -1504,14 +1504,14 @@ def test_division_by_one_changes_nothing():
     rng = random.Random(1)
     for n in range(20000):
         s, t = rng.getrandbits(32), rng.getrandbits(32)
-        assert rm.perspective(s, t, rm.Q_ONE) == [(s >> 12) & 0xFFF, (t >> 12) & 0xFFF]
+        assert [part & 0xFFF for part in rm.perspective(s, t, rm.Q_ONE)] == [(s >> 12) & 0xFFF, (t >> 12) & 0xFFF]
     # And for any Q that is a power of two the division is exact.
     for bit in range(32):
         for n in range(500):
             s = rng.randint(-(1 << 31), (1 << 31) - 1)
             want = math.floor(exact_sixteenths(s, 1 << bit))
-            if abs(want) < 1 << 16:              # u fits
-                assert rm.perspective(s, -s, 1 << bit) == [want & 0xFFF, math.floor(exact_sixteenths(-s, 1 << bit)) & 0xFFF]
+            if abs(want) < 1 << 16:              # u fits: below 4096 texels, and then all 20 bits are right
+                assert rm.perspective(s, -s, 1 << bit) == [want, math.floor(exact_sixteenths(-s, 1 << bit))]
 
 
 def test_reciprocal():
@@ -1537,7 +1537,7 @@ def test_division_is_close():
         s = rng.choice([rng.randint(-limit, limit), rng.randint(-limit, limit) >> rng.randint(0, 20), limit, -limit])
         exact = exact_sixteenths(s, q)
         got = rm.perspective(s, 0, q)[0]
-        error = ((got - math.floor(exact) + 0x800) & 0xFFF) - 0x800     # got is known modulo 4096 only
+        error = got - math.floor(exact)          # all 20 bits of it: the sign and the texels above 256 as well
         error += math.floor(exact) - exact
         slack = abs(exact) / 32768
         assert -2 - slack < error <= slack, f"S {s}, Q {q}: {got}, exactly {float(exact)}"
@@ -1741,7 +1741,7 @@ def test_texture_in_the_memory():
     # This model's largest texture is 32 x 32.
     r.texture(TEX_AT, 64)
     assert link.read(raster.RAST_TEX_SIZE) == 0x55
-    link.write(raster.RAST_TEX_SIZE, 0xFFFFF8FF)        # (all but "has mip levels" and the texel format)
+    link.write(raster.RAST_TEX_SIZE, 0xFFFFE0FF)        # (all but "has mip levels", the texel format and the clamping)
     assert link.read(raster.RAST_TEX_SIZE) == 0x55
     link.write(raster.RAST_TEX_SIZE, 0x1F3)
     assert link.read(raster.RAST_TEX_SIZE) == 0x153
@@ -1750,6 +1750,150 @@ def test_texture_in_the_memory():
 
 
 # ---- mip levels ----------------------------------------------------------------
+def test_clamped_texture():
+    """A texture whose coordinates are clamped is there once: beyond its
+    edges every pixel has the texel of the nearest edge. u and v each have
+    their own bit; with perspective it is the same; and the library does
+    not move a clamped coordinate by whole textures."""
+    rng = random.Random(61)
+    edge = lambda at, size: min(max(at, 0), size - 1)  # noqa: E731
+    for size in (8, (16, 4), (2, 8), 1):
+        width, height = both(size)
+        texels = random_texture(rng, size)
+        for w in FACING:
+            for clamp_u, clamp_v in ((True, True), (True, False), (False, True), (False, False)):
+                mem, model, link, r = setup(24, 24)
+                r.depth(test=False, write=False)
+                put_texture(mem, texels)
+                r.texture(TEX_AT, size, clamp=(clamp_u, clamp_v))
+                assert link.read(raster.RAST_TEX_SIZE) >> 11 == clamp_u | clamp_v << 1
+                # The picture's texel 0, 0 at pixel 5, 7: one pixel a texel.
+                quad(r, 0, 0, 24, 24, -5, -7, 19, 17, w=w)
+                want = [texels[edge(y - 7, height) if clamp_v else (y - 7) % height]
+                              [edge(x - 5, width) if clamp_u else (x - 5) % width] for y in range(24) for x in range(24)]
+                assert [mem[at] for at in range(24 * 24)] == want, (size, w, clamp_u, clamp_v)
+
+    # Far from 0: clamped, it is the edge's texel; not clamped, the texture
+    # repeats there as anywhere (and the library may move it to 0).
+    texels = random_texture(rng, 8)
+    for w in FACING:
+        for u0, column in ((1000, 7), (-1000, 0), (2040, 7), (-2040, 0)):
+            mem, model, link, r = setup(8, 8)
+            r.depth(test=False, write=False)
+            put_texture(mem, texels)
+            r.texture(TEX_AT, 8, clamp=(True, False))
+            quad(r, 0, 0, 8, 8, u0, 16, u0 + 8, 24, w=w)
+            assert [mem[at] for at in range(64)] == [texels[y][column] for y in range(8) for x in range(8)], (w, u0)
+            r.texture(TEX_AT, 8)
+            quad(r, 0, 0, 8, 8, u0, 16, u0 + 8, 24, w=w)
+            assert [mem[at] for at in range(64)] == sum(texels, []), (w, u0)
+    import pytest
+    r.texture(TEX_AT, 8, clamp=(False, True))
+    quad(r, 0, 0, 8, 8, 3000, 16, 3008, 24)             # u is not clamped: anywhere
+    with pytest.raises(ValueError):
+        quad(r, 0, 0, 8, 8, 16, 3000, 24, 3008)
+
+
+def test_clamped_texture_filtered():
+    """Bilinear filtering of a clamped texture: within half a texel of an
+    edge a pixel is that edge's texel alone, where a repeating texture
+    mixes in the opposite edge's; everywhere else the two are the same."""
+    rng = random.Random(62)
+    for size in (4, 8, (16, 4)):
+        width, height = both(size)
+        # Left column black, right column white, random between: at the
+        # edges a mix with the opposite side cannot be missed.
+        texels = [[0] + [rng.getrandbits(16) for _ in range(width - 2)] + [0xFFFF] for _ in range(height)]
+        pictures = {}
+        for clamp in (False, True):
+            for w in FACING:
+                mem, model, link, r = setup(4 * width, height)
+                r.depth(test=False, write=False)
+                put_texture(mem, texels)
+                r.texture(TEX_AT, size, filter=True, clamp=(clamp, False))
+                quad(r, 0, 0, 4 * width, height, 0, 0, width, height, w=w)        # four pixels a texel across
+                picture = [[mem[y * 4 * width + x] for x in range(4 * width)] for y in range(height)]
+                assert pictures.setdefault(clamp, picture) == picture, (size, w)
+        wrapped, clamped = pictures[False], pictures[True]
+        for y in range(height):
+            # The first two pixels are left of texel 0's centre, the last two right of the last texel's.
+            assert clamped[y][:2] == [0, 0] and clamped[y][-2:] == [0xFFFF, 0xFFFF]
+            assert all(0 < word for word in wrapped[y][:2]) and all(word < 0xFFFF for word in wrapped[y][-2:])
+            assert clamped[y][2:-2] == wrapped[y][2:-2]
+
+    # With mip levels the edge is each level's own: the texture drawn at
+    # half its size, from level 1.
+    levels = random_levels(rng, 8)
+    for filtered in (False, True):
+        mem, model, link, r = setup(12, 12)
+        r.depth(test=False, write=False)
+        put_levels(mem, levels)
+        r.texture(TEX_AT, 8, filter=filtered, levels=True, clamp=True)
+        r.mip(True)
+        quad(r, 0, 0, 12, 12, -8, -8, 16, 16)       # level 1's texel 0, 0 at pixel 4, 4
+        near = lambda at: min(max(at - 4, 0), 3)  # noqa: E731
+        assert [mem[at] for at in range(144)] == [levels[1][near(y)][near(x)] for y in range(12) for x in range(12)]
+
+
+def test_scissor():
+    """The scissor rectangle: what is drawn inside it is what is drawn
+    without it, and nothing is drawn outside; it is cut off at the
+    surface's sides; pixels outside are not counted; an empty one draws
+    nothing; and the depth buffer's clear takes no notice."""
+    rng = random.Random(63)
+    texels = random_texture(rng, 16)
+    width, height = 40, 30
+    assert rm.RasterModel({}).read(rm.SCISSOR_MIN) == 0 and rm.RasterModel({}).read(rm.SCISSOR_MAX) == 1024 << 16 | 1024
+
+    def scene(rectangle):
+        mem, model, link, r = setup(width, height)
+        put_texture(mem, texels)
+        r.texture(TEX_AT, 16)
+        r.clear_depth()
+        if rectangle:
+            r.scissor(*rectangle)
+        scene_rng = random.Random(7)
+        for n in range(40):
+            point = lambda: (scene_rng.uniform(-10, width + 10), scene_rng.uniform(-10, height + 10), scene_rng.randrange(65536))  # noqa: E731
+            has = scene_rng.randrange(8)
+            r.triangle(point(), point(), point(), color=scene_rng.getrandbits(16),
+                       colors=[[scene_rng.randrange(256) for _ in range(3)] for _ in range(3)] if has & 1 else None,
+                       uvs=[(scene_rng.uniform(-40, 40), scene_rng.uniform(-40, 40)) for _ in range(3)] if has & 2 else None,
+                       ws=[scene_rng.uniform(1, 4) for _ in range(3)] if has & 4 else None)
+        return mem, model, r
+
+    whole, whole_model, _ = scene(None)
+    for x0, y0, x1, y1 in [(5, 3, 30, 20), (0, 0, width, height), (12, 0, 13, height), (0, 29, 1024, 1024), (39, 0, 40, 1),
+                           (20, 10, 20, 25), (20, 10, 12, 25), (7, 9, 30, 9), (40, 0, 1024, 30), (0, 30, 40, 1024),
+                           *[(rng.randint(0, 45), rng.randint(0, 35), rng.randint(0, 45), rng.randint(0, 35)) for _ in range(30)]]:
+        mem, model, r = scene((x0, y0, x1, y1))
+        inside = lambda x, y: x0 <= x < x1 and y0 <= y < y1  # noqa: E731,B023
+        for y in range(height):
+            for x in range(width):
+                at = y * width + x
+                assert mem.get(at) == (whole.get(at) if inside(x, y) else None), (x0, y0, x1, y1, x, y)
+                # The depth buffer too: outside it is as the clear left it.
+                assert model.depth[at] == (whole_model.depth[at] if inside(x, y) else rm.FAR)
+        assert model.counters[rm.TRIANGLES] == whole_model.counters[rm.TRIANGLES]
+        assert model.counters[rm.PIXELS] <= whole_model.counters[rm.PIXELS]
+        assert (model.counters[rm.PIXELS] == 0) == (x0 >= min(x1, width) or y0 >= min(y1, height))
+        if (x0, y0) == (0, 0) and x1 >= width and y1 >= height:
+            assert model.counters == whole_model.counters
+        # No rectangle again: everything is drawn.
+        r.scissor()
+        r.depth(test=False)
+        r.triangle((0, 0, 0), (2 * width, 0, 0), (0, 2 * height, 0), color=0x1357)
+        assert all(mem[at] == 0x1357 for at in range(width * height))
+
+    # The clear of the depth buffer is not held to the rectangle.
+    mem, model, r = scene((5, 3, 30, 20))
+    r.clear_depth()
+    assert model.depth[:width * height] == [rm.FAR] * (width * height)
+    import pytest
+    with pytest.raises(ValueError):
+        r.scissor(0, 0, 1025, 10)
+
+
 def put_levels(mem, levels, base=TEX_AT):
     """Put a texture's mip levels into the memory, one after the other.
     `levels` is a list of pictures, each a list of rows."""

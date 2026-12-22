@@ -71,7 +71,8 @@ module rasteriser #(
     logic                 pixel_in, pixel_out, fetched;   // for the counters
     logic [16*PARAMS-1:0] params;
     logic [AW-1:0]        dst_base;
-    logic [10:0]          dst_w, dst_h;
+    logic [10:0]          dst_w;
+    logic [10:0]          clip_x0, clip_x1, clip_y0, clip_y1;
     logic [3:0]           dst_turns;
     logic                 depth_test, depth_write, shade, dither, texture, filter, persp, mip, morton, fog;
     logic                 trilin;
@@ -81,6 +82,7 @@ module rasteriser #(
     logic [2:0]           alpha_func;
     logic [7:0]           alpha_ref;
     logic [1:0]           tex_format;
+    logic [1:0]           tex_clamp;
     logic                 depth_only;
     logic [15:0]          depth_clear;
     logic [15:0]          fog_color;

@@ -30,7 +30,7 @@ does triangle setup itself and has a small vertex buffer with indexed lists, str
 | --- | --- |
 | Device | ULX3S, Lattice ECP5 LFE5U-85F; 32 MB SDRAM (16 M words of 16 bits) |
 | System clock | 83.33 MHz |
-| Size | about 21,000 LUTs, 12,900 flip-flops, 156 of 208 block RAMs, 32 of 156 multipliers |
+| Size | about 21,700 LUTs, 13,000 flip-flops, 156 of 208 block RAMs, 32 of 156 multipliers |
 | Host interface | registers over USB serial at 3 Mbaud (`command-stream.md`) |
 | Display | 640x480 at 60 Hz, DVI |
 
@@ -43,7 +43,7 @@ does triangle setup itself and has a small vertex buffer with indexed lists, str
 | Vertex position | x and y signed 12.4: -2048 to +2047.9375 pixels, 1/16 pixel steps |
 | Depth | 16 bits, 0 (near) to 65,535 (far) |
 | Colour at a vertex | 8 bits each of red, green, blue |
-| Texture coordinates | signed 16.16, in texels; in perspective within 2,048 texels of 0 |
+| Texture coordinates | signed 16.16, in texels; in perspective within 2,048 texels of 0 (the library moves a repeating texture's there); clamped ones within 2,048 texels of 0 |
 | 1/w | 32 bits, not signed; 2**31 is the near plane; within a triangle the distances within a factor of 4,096 |
 | Vertex buffer | 256 vertices, 8-bit indices |
 | Texture size | 1 to 256 texels a side, powers of two, any two of them (256x1 to 1x256) |
@@ -69,7 +69,7 @@ does triangle setup itself and has a small vertex buffer with indexed lists, str
 | Drawing into a texture with alpha | **Missing** | The written pixel has no alpha. Listed in `alpha.md` as not built |
 | Reading the target back | **Done** | through the memory registers, 150,000 words a second |
 | Clipping of pixels to the target | **Done** | Pixels outside are stepped over, not drawn |
-| Scissor rectangle | **Missing** | Only the target's own bounds. Needed for split screens, windows, user interface |
+| Scissor rectangle | **Done** | `RAST_SCISSOR_MIN`, `RAST_SCISSOR_MAX`: left and top, and the first column and row beyond. No enable bit: 0, 0 to 1024, 1024 (the reset value) is everything. For triangles only: the depth clear and the 2D unit take no notice. A row outside costs 4 clocks, a pixel left of it 1, as off the target |
 | Colour write off (depth only) | **Done** | `RAST_DEPTH` bit 19 |
 | Write mask for each of red, green, blue | **No?** | Costs a read of every pixel |
 | Destination alpha | **No?** | The target has no bits for it |
@@ -172,8 +172,8 @@ Perspective has an effect only with texture.
 | Texel format ARGB4444 | **Done** | |
 | 8-bit formats: palette, intensity, alpha with intensity | **No?** | Would halve texture memory and traffic; a second texel path |
 | Compressed formats | **No?** | |
-| Addressing: repeat | **Done** | The only mode |
-| Addressing: clamp to edge | **Missing** | Sprites, sky, user interface and light maps show the opposite edge under bilinear filtering without it |
+| Addressing: repeat | **Done** | The default |
+| Addressing: clamp to edge | **Done** | `RAST_TEX_SIZE` bit 11 for u, bit 12 for v, so a texture can repeat one way and stop the other. Per mip level; with bilinear filtering no texel of the opposite edge is mixed in |
 | Addressing: mirror | **No?** | |
 | Border colour | **No?** | |
 | Nearest filter | **Done** | |
@@ -278,24 +278,23 @@ eight functions, write switch, clear value, depth only; indexed lists, strips an
 restart, culling in every submission format, three formats of single triangles, setup in the FPGA, sub-pixel
 positions, guard band; Gouraud and constant colour; one texture of up to 256x256 in three
 formats, repeat, nearest, bilinear, mip levels, trilinear, perspective correction; table fog;
-alpha test; alpha and additive blending; dithering; 2D fill, box and copy; counters.
+alpha test; alpha and additive blending; dithering; 2D fill, box and copy; counters; a
+scissor rectangle; clamp addressing for each of u and v.
 
 **Planned:** vertex alpha and, with it, perspective-correct colour; 640x480 with its depth buffer; a faster link; 10,000 triangles a
 frame with overlapping setup; more pixels a clock.
 
 **Missing**, in the order proposed for the plan:
 
-1. Clamp addressing for textures. Small, and sprites and user interface are wrong without it.
-2. A scissor rectangle.
-3. A multiplying blend, and with it a table of blend factors.
-4. A colour combine register (add, decal, texture alpha only).
-5. The LOD base worked out in the FPGA: it makes the index stream regular.
-6. A capability and version register.
-7. Depth bias.
-8. Separate filters for enlarging and reducing.
-9. Flat shading from the first vertex; a stated vertex format; `draw(first, count)`.
-10. Drawing into a texture with alpha; the stipple pattern.
-11. More than 256 vertices; packets and a command FIFO. These depend on the link and on
+1. A multiplying blend, and with it a table of blend factors.
+2. A colour combine register (add, decal, texture alpha only).
+3. The LOD base worked out in the FPGA: it makes the index stream regular.
+4. A capability and version register.
+5. Depth bias.
+6. Separate filters for enlarging and reducing.
+7. Flat shading from the first vertex; a stated vertex format; `draw(first, count)`.
+8. Drawing into a texture with alpha; the stipple pattern.
+9. More than 256 vertices; packets and a command FIFO. These depend on the link and on
     `goal-10k-tris.md`.
 
 **No, decided:** transform and lighting, viewport transform, clipping to the view volume,

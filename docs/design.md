@@ -220,6 +220,13 @@ depths first. `Raster.depth(test, write, func, only)` and `Raster.clear_depth(va
 the pipeline it is one more comparison for equality beside the one there was, and a three-way
 choice.
 
+**Scissor rectangle.** Triangles draw only inside a rectangle of the surface:
+`RAST_SCISSOR_MIN` has its left column and top row, `RAST_SCISSOR_MAX` the first column and row
+beyond it (`Raster.scissor(x0, y0, x1, y1)`; after reset, and with `scissor()`, it is the whole
+surface). It costs nothing in the pipeline: the walk over a triangle's rows already steps over
+rows and pixels that are off the surface, and now does so for those outside the rectangle. The
+depth clear and the 2D unit take no notice of it.
+
 **Colour.** With shading, red, green and blue are interpolated like the depth
 (`rtl/rast/rast_attr.sv`, one for each attribute), with 8 whole bits each. The memory has 5, 6 and
 5 bits. Cutting the lower bits off shows as bands on a smooth slope, so there is **dithering** (a
@@ -235,7 +242,14 @@ filtered, is not speckled.
 Its width and its height are each a power of two, and need not be the same: 128×16, 4×64, 256×1.
 Textures live in the SDRAM, at any address that is a multiple of 64, as many as fit; the PC
 puts them there. u and v count in texels and wrap around at the texture's width and height, so
-a texture repeats.
+a texture repeats. Or, a bit each for u and v (`RAST_TEX_SIZE` bits 11 and 12), they are
+**clamped**: beyond an edge a pixel gets the texel at that edge, and bilinear filtering near an
+edge does not mix in the opposite one. That is what a sprite, a sign or a sky wants. The
+per-pixel division gives u and v as signed numbers of 20 bits for this (it gave the lowest 12,
+which is all that wrapping needs), and one stage after it a clamped coordinate whose whole
+part is below 0, or at the level's last texel or beyond, becomes that edge's texel with a
+fraction of 0. Nothing later in the pipeline knows about it: the neighbour that filtering
+reads is still the next texel, wrapped, and weighs nothing.
 
 A pixel needs its texels within a few clocks, every clock, and the SDRAM takes several clocks
 for a word and has other customers. So the rasteriser keeps copies of the parts of the textures

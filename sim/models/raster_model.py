@@ -49,7 +49,15 @@ parameters, all 16.16 fixed point:
 
 What happens to a pixel
 -----------------------
-It is drawn only inside the destination surface. With the depth test on, it
+It is drawn only inside the destination surface, and there only inside the
+scissor rectangle: SCISSOR_MIN has its left column in bits 10..0 and its top
+row in bits 26..16, SCISSOR_MAX the first column right of it and the first
+row below it, in the same bits. After reset they are 0, 0 and 1024, 1024:
+the whole surface. A pixel outside the rectangle is as one outside the
+surface: not drawn, not counted, it only moves the interpolants along. (The
+depth buffer's clear is not held to the rectangle.)
+
+With the depth test on, it
 is drawn only if its depth passes the depth compare function against the
 depth buffer's value there: after reset, if it is less; the DEPTH register
 has a bit each for less, equal and greater, which makes the usual eight
@@ -163,6 +171,18 @@ the old or the new, and the model does not say which.
 u and v are counted in texels, u to the right and v down, with texel (0, 0)
 covering 0..1 in both. They wrap around at the texture's size, so that the
 texture repeats in all directions.
+
+Or they are clamped: with bit 11 of TEX_SIZE u is, with bit 12 v. A pixel
+beyond the texture's edge that way then gets the texel at that edge, and
+with bilinear filtering a pixel within half a texel of the edge gets the
+edge's texel alone, not a mix with the one at the opposite edge. In
+numbers, for the level a pixel is drawn from, which is `size` texels that
+way: the texel's whole number (after the half texel that filtering takes
+off) below 0 becomes 0, and size - 1 or more becomes size - 1; in both
+cases the fraction becomes 0. (So the neighbour that filtering reads is
+still the next texel, wrapped: it is read and weighs nothing.) For this
+the division's result is taken with 20 bits, signed, in place of the
+lowest 12: it is right for u and v below 4,096 texels either way.
 
 Fog
 ---
@@ -448,6 +468,10 @@ TEX_FETCHES = 0x20       # hardware only: blocks of texture fetched from the mem
 # blocks of texture fetched (CachedRasterModel only). And two that only the
 # hardware has, which read 0 here: clocks busy, clocks waiting for the cache.
 TRIANGLES, PIXELS, WRITTEN, FETCHED, CLOCKS, CACHE_CLOCKS = 0x24, 0x28, 0x2C, 0x30, 0x34, 0x38
+SCISSOR_MIN = 0x60       # the scissor rectangle: [10:0] its left column, [26:16] its top row
+SCISSOR_MAX = 0x64       #   [10:0] the first column right of it, [26:16] the first row below it
+SCISSOR_MASK = 0x07FF07FF
+SCISSOR_ALL = MAX_SIZE << 16 | MAX_SIZE      # SCISSOR_MAX after reset (SCISSOR_MIN: 0)
 FOG_COLOR = 0x3C         # the fog's colour, 16 bits
 FOG_TABLE = 0x40         # write only: [13:8] an entry of the fog table, [7:0] the amount of fog there
 FOG_ENTRIES = 64
@@ -483,6 +507,8 @@ CTRL_ZERO = 4            # the counters to 0
 TEX_LEVELS = 256         # TEX_SIZE: the texture's mip levels follow it
 TEX_FORMAT_SHIFT = 9     #   [10:9] the texel format:
 TEX_RGB565, TEX_ARGB1555, TEX_ARGB4444 = range(3)
+TEX_CLAMP_U = 1 << 11    # TEX_SIZE: u is clamped at the texture's edges, not wrapped around
+TEX_CLAMP_V = 1 << 12    #   and v
 TEX_BLOCK = 64           # words the hardware fetches at a time; TEX_BASE is a multiple of it
 MODE_DEPTH_TEST = 1
 MODE_DEPTH_WRITE = 2
@@ -904,8 +930,9 @@ def surface_turns(width, height):
 
 def perspective(s, t, q):
     """u = S / Q and v = T / Q for one pixel, as the hardware divides (see
-    "A pixel's texture coordinates" at the top). Returns the lowest 12
-    bits of each, in sixteenths of a texel."""
+    "A pixel's texture coordinates" at the top). Returns each in sixteenths
+    of a texel, as a signed number of 20 bits: -8192 to just below 8192
+    texels. (Wrapping around looks at the lowest 12 bits of it only.)"""
     q &= M32
     n = leading_zeros(q)
     r = reciprocal(((q << n) >> 16) & 0x7FFF)
@@ -913,7 +940,8 @@ def perspective(s, t, q):
     for value in (s, t):
         window = ((signed32(value) << n) >> 15) & 0x3FFFF      # 18 bits, signed
         window -= (window & 0x20000) << 1
-        out.append(((window * r) >> 16) & 0xFFF)
+        wide = ((window * r) >> 16) & 0xFFFFF
+        out.append(wide - ((wide & 0x80000) << 1))
     return out
 
 
@@ -941,6 +969,8 @@ class RasterModel:
         self.blend_state = BLEND_RESET
         self.alpha_state = ALPHA_RESET
         self.tex_format = TEX_RGB565     # what a texel's bits are
+        self.tex_clamp = 0               # TEX_CLAMP_U, TEX_CLAMP_V
+        self.scissor_min, self.scissor_max = 0, SCISSOR_ALL
         self.dst_reads = []              # addresses read for blending, in order
         self.color = 0
         self.params = [0] * PARAMS
@@ -1020,6 +1050,11 @@ class RasterModel:
             self.tex_nv = min((value >> 4) & 0xF, self.tex_bits)
             self.tex_levels = bool(value & TEX_LEVELS)
             self.tex_format = (value >> TEX_FORMAT_SHIFT) & 3
+            self.tex_clamp = value & (TEX_CLAMP_U | TEX_CLAMP_V)
+        elif addr == SCISSOR_MIN:
+            self.scissor_min = value & SCISSOR_MASK
+        elif addr == SCISSOR_MAX:
+            self.scissor_max = value & SCISSOR_MASK
         elif addr == PARAM:
             self.params[self.count] = value & M16
             # (>= and not ==: the mode may have been changed within a list.)
@@ -1088,7 +1123,9 @@ class RasterModel:
             FOG_COLOR: self.fog_color,
             TEX_BASE: self.tex_base,
             TEX_SIZE: self.tex_nu | self.tex_nv << 4 | (TEX_LEVELS if self.tex_levels else 0)
-                      | self.tex_format << TEX_FORMAT_SHIFT,
+                      | self.tex_format << TEX_FORMAT_SHIFT | self.tex_clamp,
+            SCISSOR_MIN: self.scissor_min,
+            SCISSOR_MAX: self.scissor_max,
             **self.counters,
         }.get(addr, 0)
 
@@ -1113,12 +1150,16 @@ class RasterModel:
         per_row = [p[at + 2] | p[at + 3] << 16 for at in places]
         per_px = [p[at + 4] | p[at + 5] << 16 for at in places]
 
+        # Where pixels are drawn: the scissor rectangle, as far as it is on the surface.
+        x_from, y_from = self.scissor_min & 0x7FF, self.scissor_min >> 16
+        x_to, y_to = min(self.scissor_max & 0x7FF, self.dst_w), min(self.scissor_max >> 16, self.dst_h)
+
         for i in range(rows1 + rows2):
             if i == rows1:                                           # on to the second minor edge
                 minor = P_MINOR2
                 x_minor, e_minor = p[minor], p[minor + 2]
             row = signed16(y)
-            if 0 <= row < self.dst_h:
+            if y_from <= row < y_to:
                 if left:
                     first, count = signed16(x_major) - 1, signed16(x_major) - max(signed16(x_minor), 0)
                 else:
@@ -1126,7 +1167,7 @@ class RasterModel:
                 here = list(value)
                 for k in range(count):
                     x = first - k if left else first + k
-                    if 0 <= x < self.dst_w:        # the others only move the interpolants along
+                    if x_from <= x < x_to:         # the others only move the interpolants along
                         self._pixel(x, row, here, shade, texture)
                     here = [(v - s if left else v + s) & M32 for v, s in zip(here, per_px)]
             y = (y + 1) & M16
@@ -1217,8 +1258,8 @@ class RasterModel:
 
     def texels_around(self, u, v, level=0):
         """The memory addresses of the texels that make the texture's colour
-        at u, v (which are 12 bits each and count in sixteenths of a texel
-        of level 0) in the given level: upper left, upper right, lower left,
+        at u, v (which count in sixteenths of a texel of level 0, as
+        perspective() gives them) in the given level: upper left, upper right, lower left,
         lower right; and the fractions to weight them by. Without filtering
         only the upper left one counts, and the others are not given."""
         ku, kv = level_sides(self.tex_nu, self.tex_nv, level)     # the level is 1 << ku by 1 << kv texels
@@ -1228,15 +1269,22 @@ class RasterModel:
         if self.mode & MODE_FILTER:
             u, v = u - 8, v - 8                    # from the texels' corners to their centres
             fu, fv = u & 15, v & 15
-        u0, v0 = (u >> 4) & across, (v >> 4) & down
+        u0, v0 = u >> 4, v >> 4
+        # Clamped: a whole number beyond either edge becomes the edge's, and
+        # at the far edge that one itself too; the fraction becomes 0.
+        if self.tex_clamp & TEX_CLAMP_U and not 0 <= u0 < across:
+            u0, fu = (0 if u0 < 0 else across), 0
+        if self.tex_clamp & TEX_CLAMP_V and not 0 <= v0 < down:
+            v0, fv = (0 if v0 < 0 else down), 0
+        u0, v0 = u0 & across, v0 & down
         u1, v1 = (u0 + 1) & across, (v0 + 1) & down
         around = ((v0, u0), (v0, u1), (v1, u0), (v1, u1)) if self.mode & MODE_FILTER else ((v0, u0),)
         return [(self.tex_base + texel_place(self.tex_nu, self.tex_nv, level, x, y)) & MASK for y, x in around], fu, fv
 
     def texel(self, u, v, level=0):
         """The texture's red, green, blue and alpha (8 bits each; 255 for a
-        texture without alpha) at u, v, which are 12 bits each and count in
-        sixteenths of a texel of level 0, taken from the given level."""
+        texture without alpha) at u, v, which count in sixteenths of a texel
+        of level 0, taken from the given level."""
         where, fu, fv = self.texels_around(u, v, level)
         if len(where) == 1:
             return list(texel_parts(self._mem_read(where[0]), self.tex_format))

@@ -55,7 +55,7 @@ async def run(dut, inputs, levels=None):
         # What is at the output now went in LATENCY rising edges ago.
         if len(on_the_way) == LATENCY:
             was = on_the_way.popleft()
-            got = [int(dut.u.value), int(dut.v.value), int(dut.level.value), int(dut.frac.value)]
+            got = [dut.u.value.to_signed(), dut.v.value.to_signed(), int(dut.level.value), int(dut.frac.value)]
             assert got == expected(*was), (f"s {was[0]:#x}, t {was[1]:#x}, q {was[2]:#x}, base {was[3]:#x}, "
                                            f"last {was[4]}, up {was[5]}")
             seen.add(got[2])
@@ -162,7 +162,9 @@ async def no_perspective(dut):
         await FallingEdge(dut.clk)
         if i >= LATENCY:
             s, t, _ = values[i - LATENCY]
-            assert int(dut.u.value) == (s >> 12) & 0xFFF and int(dut.v.value) == (t >> 12) & 0xFFF
+            assert int(dut.u.value) & 0xFFF == (s >> 12) & 0xFFF and int(dut.v.value) & 0xFFF == (t >> 12) & 0xFFF
+            # And above those twelve: S's bits up to 29, the last of them as the sign.
+            assert dut.u.value.to_signed() == ((s >> 12) & 0x3FFFF) - ((s >> 12) & 0x20000) * 2
         if i < len(values):
             dut.s.value, dut.t.value, dut.q.value = values[i]
             dut.base.value, dut.last.value, dut.up.value = 0xFFFF, 0, 0

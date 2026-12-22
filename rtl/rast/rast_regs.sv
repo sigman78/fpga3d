@@ -70,6 +70,12 @@
 //                            each, alpha on top; 3 is taken for 2). A
 //                            texture with alpha gives each pixel an alpha:
 //                            see RAST_BLEND
+//                        [11] u is clamped at the texture's edges: a pixel
+//                            beyond an edge gets the texel at that edge, and
+//                            bilinear filtering does not mix in the texel
+//                            at the opposite edge. Without: u wraps around,
+//                            the texture repeats
+//                        [12] the same for v
 //   +0x20 RAST_TEX_FETCHES read  how many blocks of 64 texture words have been
 //                               fetched from the memory since the last
 //                               flush of the texture cache (or reset)
@@ -161,6 +167,15 @@
 //                                (the same eight functions as the depth's;
 //                                7, always, after reset). A pixel that fails
 //                                writes nothing: no colour, no depth
+//
+// The scissor rectangle: pixels are drawn only inside it (and on the
+// surface). After reset it is 0, 0 to 1024, 1024: everything.
+//   +0x60 RAST_SCISSOR_MIN [10:0] its left column, [26:16] its top row
+//   +0x64 RAST_SCISSOR_MAX [10:0] the first column right of it, [26:16] the
+//                                first row below it
+// A triangle is set up and counted whatever the rectangle is; rows and
+// pixels outside it are stepped over, as those off the surface are. The
+// depth buffer's clear is not held to it.
 //
 // The parameter words, in order (sim/models/raster_model.py says what the
 // rasteriser does with them, and has the same list as P_ names):
@@ -275,7 +290,10 @@ module rast_regs #(
 
     output logic [AW-1:0]          dst_base,
     output logic [10:0]            dst_w,
-    output logic [10:0]            dst_h,
+    output logic [10:0]            clip_x0,    // where pixels are drawn: the scissor rectangle,
+    output logic [10:0]            clip_x1,    //   as far as it is on the surface (columns
+    output logic [10:0]            clip_y0,    //   clip_x0 to clip_x1 - 1, rows clip_y0 to
+    output logic [10:0]            clip_y1,    //   clip_y1 - 1)
     output logic [3:0]             dst_turns,  // for a surface in Morton order: the shorter
                                                //   side's logarithm, rounded up
     output logic                   depth_test,
@@ -306,8 +324,11 @@ module rast_regs #(
     output logic [3:0]             tex_nu,     // the texture is 2**tex_nu texels wide
     output logic [3:0]             tex_nv,     //   and 2**tex_nv high,
     output logic                   tex_levels, //   and its mip levels follow it
-    output logic [1:0]             tex_format  // its texels: 0 RGB565, 1 ARGB1555, 2 or 3 ARGB4444
+    output logic [1:0]             tex_format, // its texels: 0 RGB565, 1 ARGB1555, 2 or 3 ARGB4444
+    output logic [1:0]             tex_clamp   // RAST_TEX_SIZE [12:11]: u, v clamped at the texture's edges
 );
+    logic [10:0] dst_h;     // the surface's height: for edge setup, and for what the scissor leaves (clip_y1)
+
     localparam logic [7:0] A_CTRL     = 8'h00;
     localparam logic [7:0] A_DST_BASE = 8'h04;
     localparam logic [7:0] A_DST_SIZE = 8'h08;
@@ -327,6 +348,8 @@ module rast_regs #(
     localparam logic [7:0] A_DEPTH      = 8'h54;
     localparam logic [7:0] A_BLEND      = 8'h58;
     localparam logic [7:0] A_ALPHA_TEST = 8'h5C;
+    localparam logic [7:0] A_SCISSOR_MIN = 8'h60;
+    localparam logic [7:0] A_SCISSOR_MAX = 8'h64;
     localparam int unsigned COUNTERS  = 6;
 
     // The last word of the depth, of the colours, of the texture
@@ -379,6 +402,18 @@ module rast_regs #(
     always_ff @(posedge clk) begin
         dst_short <= (dst_w < dst_h) ? dst_w : dst_h;
         dst_turns <= log2(dst_short);
+    end
+
+    // The scissor rectangle as written, and what of it is on the surface:
+    // like the turns, worked out a clock after a write and steady long
+    // before a triangle's first row.
+    logic [10:0] sc_x0, sc_y0, sc_x1, sc_y1;
+
+    always_ff @(posedge clk) begin
+        clip_x0 <= sc_x0;
+        clip_y0 <= sc_y0;
+        clip_x1 <= (sc_x1 < dst_w) ? sc_x1 : dst_w;
+        clip_y1 <= (sc_y1 < dst_h) ? sc_y1 : dst_h;
     end
 
     logic       edge_on;     // mode bit 11
@@ -743,6 +778,9 @@ module rast_regs #(
             tex_nv      <= '0;
             tex_levels  <= 1'b0;
             tex_format  <= '0;
+            tex_clamp   <= '0;
+            {sc_y0, sc_x0} <= '0;
+            {sc_y1, sc_x1} <= {11'd1024, 11'd1024};
         end else if (bus_valid && bus_write && !busy) begin
             unique case (bus_addr)
                 A_CTRL: begin
@@ -761,6 +799,8 @@ module rast_regs #(
                 A_DEPTH: {depth_only, depth_func, depth_clear} <= bus_wdata[19:0];
                 A_BLEND: {add, blend, alpha} <= bus_wdata[9:0];
                 A_ALPHA_TEST: {alpha_func, alpha_ref} <= bus_wdata[10:0];
+                A_SCISSOR_MIN: {sc_y0, sc_x0} <= {bus_wdata[26:16], bus_wdata[10:0]};
+                A_SCISSOR_MAX: {sc_y1, sc_x1} <= {bus_wdata[26:16], bus_wdata[10:0]};
                 A_FOG_COLOR: fog_color <= bus_wdata[15:0];
                 A_FOG_TABLE: begin
                     fog_we    <= 1'b1;
@@ -774,6 +814,7 @@ module rast_regs #(
                     tex_nv     <= side(bus_wdata[7:4]);
                     tex_levels <= bus_wdata[8];
                     tex_format <= bus_wdata[10:9];
+                    tex_clamp  <= bus_wdata[12:11];
                 end
                 A_PARAM: begin
                     param_we   <= 1'b1;
@@ -836,13 +877,15 @@ module rast_regs #(
             A_DEPTH:    bus_rdata = {12'd0, depth_only, depth_func, depth_clear};
             A_BLEND:    bus_rdata = {22'd0, add, blend, alpha};
             A_ALPHA_TEST: bus_rdata = {21'd0, alpha_func, alpha_ref};
+            A_SCISSOR_MIN: bus_rdata = {5'd0, sc_y0, 5'd0, sc_x0};
+            A_SCISSOR_MAX: bus_rdata = {5'd0, sc_y1, 5'd0, sc_x1};
             A_FOG_COLOR: bus_rdata = {16'd0, fog_color};
             A_PARAM:    bus_rdata = {26'd0, count};
             A_VTX_ADDR: bus_rdata = {20'd0, vtx_word, 8'(vtx_index)};
             A_PRIM:     bus_rdata = {28'd0, cull, topology};
             A_COLOR:    bus_rdata = {16'd0, color};
             A_TEX_BASE: bus_rdata = 32'(tex_base);
-            A_TEX_SIZE: bus_rdata = {21'd0, tex_format, tex_levels, tex_nv, tex_nu};
+            A_TEX_SIZE: bus_rdata = {19'd0, tex_clamp, tex_format, tex_levels, tex_nv, tex_nu};
             A_FETCHES:  bus_rdata = fetches;
             default:    bus_rdata = '0;
         endcase

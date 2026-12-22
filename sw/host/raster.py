@@ -269,6 +269,9 @@ RAST_BLEND = RAST + 0x58      # blend state: [7:0] alpha, [8] alpha blending on,
 BLEND_ON = 1 << 8
 BLEND_ADD = 1 << 9
 RAST_ALPHA_TEST = RAST + 0x5C  # alpha test: [7:0] the alpha reference value, [10:8] the alpha compare function
+RAST_SCISSOR_MIN = RAST + 0x60  # the scissor rectangle: [10:0] its left column, [26:16] its top row
+RAST_SCISSOR_MAX = RAST + 0x64  #   [10:0] the first column right of it, [26:16] the first row below it
+SCISSOR_ALL = 1024 << 16 | 1024   # RAST_SCISSOR_MAX for no scissor rectangle (with RAST_SCISSOR_MIN 0)
 ALPHA_FUNC_SHIFT = 8          #   (the DEPTH_FUNCS, numbered the same)
 
 CTRL_CLEAR_DEPTH = 1
@@ -292,6 +295,8 @@ MODE_MIP = 128
 TEX_LEVELS = 256     # RAST_TEX_SIZE: the texture's mip levels follow it in the memory
 TEX_FORMATS = ("rgb565", "argb1555", "argb4444")   # RAST_TEX_SIZE [10:9]: what a texel's 16 bits are
 TEX_FORMAT_SHIFT = 9
+TEX_CLAMP_U = 1 << 11  # RAST_TEX_SIZE: u is clamped at the texture's edges, not wrapped around
+TEX_CLAMP_V = 1 << 12  #   and v
 FLAG_DIR = 1         # first parameter word: the long edge is the right one
 
 SUB = 16             # vertex positions are in 1/SUB of a pixel
@@ -302,6 +307,8 @@ M32 = 0xFFFFFFFF
 
 MAX_UV = 16384       # texels: the 16.16 values keep some room above
 MAX_UV_PERSP = 2048  # with perspective, after moving u and v towards 0: S and T keep a bit of room
+MAX_UV_CLAMP = 2048  # a clamped coordinate: it is not moved towards 0, and far beyond that the FPGA no longer
+                     #   knows which side of the texture it is on
 MAX_W_RATIO = 4096   # farthest vertex's w by the nearest's: Q keeps 19 bits at least
 Q_NEAR = 1 << 31     # Q at the vertex nearest the eye
 Q_ONE = 1 << 28      # the Q that the FPGA takes for a triangle without perspective
@@ -420,8 +427,10 @@ def persp_vertices(uvs, ws, wrap=None):
         raise ValueError(f"distances {ws} are too far apart")
     us, vs = [float(uv[0]) for uv in uvs], [float(uv[1]) for uv in uvs]
     if wrap:
+        # (None for one of the two: that one is clamped, and stays where it is.)
         across, down = (wrap, wrap) if isinstance(wrap, int) else wrap
-        us, vs = around_zero(us, across), around_zero(vs, down)
+        us = around_zero(us, across) if across else us
+        vs = around_zero(vs, down) if down else vs
     if max(abs(part) for part in us + vs) > MAX_UV_PERSP:
         raise ValueError(f"texture coordinates {uvs} are out of range")
     return us, vs, [round(Q_NEAR * near_plane / w) for w in ws]
@@ -883,6 +892,27 @@ def has_blend(link):
     return keeps
 
 
+def has_scissor(link):
+    """Whether the design on the board has the scissor rectangle
+    (RAST_SCISSOR_MIN and RAST_SCISSOR_MAX). The register is left as it
+    was."""
+    before = link.read(RAST_SCISSOR_MIN)
+    link.write(RAST_SCISSOR_MIN, before ^ 1)
+    keeps = link.read(RAST_SCISSOR_MIN) == before ^ 1
+    link.write(RAST_SCISSOR_MIN, before)
+    return keeps
+
+
+def has_clamp(link):
+    """Whether the design on the board can clamp texture coordinates
+    (RAST_TEX_SIZE bits 11 and 12). The register is left as it was."""
+    before = link.read(RAST_TEX_SIZE)
+    link.write(RAST_TEX_SIZE, before ^ TEX_CLAMP_U)
+    keeps = link.read(RAST_TEX_SIZE) == before ^ TEX_CLAMP_U
+    link.write(RAST_TEX_SIZE, before)
+    return keeps
+
+
 def has_alpha_test(link):
     """Whether the design on the board has the register RAST_ALPHA_TEST: the
     alpha test, and with it textures with alpha and an alpha for each pixel
@@ -914,6 +944,7 @@ class Raster:
         self._tex_size = None
         self._tex_levels = False
         self._tex_format = "rgb565"
+        self._tex_clamp = (False, False)   # u, v: clamped at the texture's edges
         self._mip = 0        # what is added to the LOD, or None for no mip levels
         self._level = None   # the mip level to draw from whatever the size, see mip()
         self._drawn = False  # triangles have gone to a surface in Morton order: a texture has changed
@@ -935,6 +966,21 @@ class Raster:
         self._set_depth()    # (a design without the register takes no notice)
         self._set(RAST_BLEND, self._blend)
         self._set(RAST_ALPHA_TEST, self._alpha)
+        self.scissor()
+
+    def scissor(self, x0=None, y0=0, x1=1024, y1=1024):
+        """The scissor rectangle: from now on pixels are drawn only in
+        columns `x0` to `x1` - 1 and rows `y0` to `y1` - 1 of the surface
+        (0 to 1024 each). Without arguments: no rectangle, the whole surface
+        again. It stays when the surface changes (target()), and the depth
+        buffer's clear takes no notice of it. (A design without the
+        registers draws everywhere: has_scissor(link) says whether.)"""
+        if x0 is None:
+            x0, y0, x1, y1 = 0, 0, 1024, 1024
+        if not all(0 <= value <= 1024 for value in (x0, y0, x1, y1)):
+            raise ValueError("a scissor rectangle is within 0 to 1024 each way")
+        self._set(RAST_SCISSOR_MIN, y0 << 16 | x0)
+        self._set(RAST_SCISSOR_MAX, y1 << 16 | x1)
 
     def _set_depth(self):
         self._set(RAST_DEPTH, (DEPTH_ONLY if self._depth_only else 0)
@@ -1133,6 +1179,8 @@ class Raster:
         mip = self._mip if texture and self._tex_levels else None
         if mip is not None and self._mode & MODE_TRILINEAR:
             mip -= 0.5                   # (see triangle())
+        if texture:
+            self._check_clamped([(vert.u / 65536, vert.v / 65536) for vert in used])
         if not shade:
             self._set(RAST_COLOR, color & M16)
         self._set_mode((MODE_SHADE, MODE_TEXTURE, MODE_PERSP, MODE_MIP), (shade, texture, persp, mip is not None))
@@ -1160,7 +1208,7 @@ class Raster:
         still = len({(vert.u, vert.v) for vert in three}) == 1
         return mip_base(a, b, c, attrs, mip, still)
 
-    def texture(self, base, size=None, filter=None, levels=False, format="rgb565"):
+    def texture(self, base, size=None, filter=None, levels=False, format="rgb565", clamp=False):
         """Draw textured triangles with a Texture (from Textures), or with
         the picture of `size` x `size` words (or of `size`'s width x height)
         at memory address `base`, a multiple of 64, where it is as
@@ -1168,10 +1216,17 @@ class Raster:
         `filter`: see filter(). `levels`: its mip levels follow it
         there, and triangles are drawn with them: see mip(). `format`: what
         its words are, one of TEX_FORMATS; "argb1555" and "argb4444" are
-        textures with alpha, see alpha_test() and blend(). Going from one
-        texture to another costs nothing."""
+        textures with alpha, see alpha_test() and blend(). `clamp`: its
+        coordinates are clamped at its edges and do not wrap around: the
+        picture is there once, and beyond an edge it goes on in that edge's
+        texels (for sprites, signs, a sky: with bilinear filtering a
+        repeating texture shows a line of the opposite edge along each
+        edge). True for both, or (for u, for v). Clamped coordinates are
+        within 2,048 texels of 0. Going from one texture to another costs
+        nothing."""
         if isinstance(base, Texture):
             base, size, levels, format = base
+        self._tex_clamp = (bool(clamp), bool(clamp)) if isinstance(clamp, (bool, int)) else tuple(bool(c) for c in clamp)
         width, height = sides(size)
         if base % TEX_BLOCK:
             raise ValueError(f"a texture's address is a multiple of {TEX_BLOCK}")
@@ -1184,7 +1239,21 @@ class Raster:
     def _set_tex_size(self):
         width, height = self._tex_size
         self._set(RAST_TEX_SIZE, width.bit_length() - 1 | (height.bit_length() - 1) << 4
-                  | (TEX_LEVELS if self._tex_levels else 0) | TEX_FORMATS.index(self._tex_format) << TEX_FORMAT_SHIFT)
+                  | (TEX_LEVELS if self._tex_levels else 0) | TEX_FORMATS.index(self._tex_format) << TEX_FORMAT_SHIFT
+                  | (TEX_CLAMP_U if self._tex_clamp[0] else 0) | (TEX_CLAMP_V if self._tex_clamp[1] else 0))
+
+    def _wrap(self):
+        """The texture's width and height, for moving a triangle's u and v
+        by whole textures; None for one that is clamped, which must stay
+        where it is."""
+        if self._tex_size is None:
+            return None
+        return tuple(None if clamped else side for side, clamped in zip(self._tex_size, self._tex_clamp))
+
+    def _check_clamped(self, uvs):
+        for at, clamped in enumerate(self._tex_clamp):
+            if clamped and any(abs(uv[at]) > MAX_UV_CLAMP for uv in uvs):
+                raise ValueError(f"clamped texture coordinates are within {MAX_UV_CLAMP} texels of 0")
 
     def alpha_test(self, func="gequal", ref=128):
         """The alpha test: a pixel is drawn only if its alpha passes the
@@ -1442,7 +1511,9 @@ class Raster:
             # Trilinear filtering, a mix of the two levels around the right
             # LOD, wants the LOD as it is.
             mip -= 0.5
-        words = triangle_words(*verts, colors, uvs, self.height, ws, self._tex_size, mip,
+        if uvs is not None:
+            self._check_clamped(uvs)
+        words = triangle_words(*verts, colors, uvs, self.height, ws, self._wrap(), mip,
                                bool(self._mode & MODE_EDGE_SETUP), bool(self._mode & MODE_ATTR_SETUP))
         if words is None:
             return False
@@ -1451,7 +1522,7 @@ class Raster:
             # textures are this triangle's, as in the other formats.
             near = [None] * 3
             if ws is not None:
-                us, vs, near = persp_vertices(uvs, ws, self._tex_size)
+                us, vs, near = persp_vertices(uvs, ws, self._wrap())
                 uvs = list(zip(us, vs))
             self._load_vertices(self._next, [make_vertex(verts[i], colors[i] if colors is not None else None,
                                                 uvs[i] if uvs is not None else None, near[i]) for i in range(3)])
@@ -2147,7 +2218,8 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
 
     fmt = fmt or format_of(link)
     blending, depth_state = has_blend(link), has_depth_state(link)     # an older design has neither,
-    pixel_alpha = has_alpha_test(link)                                 #   nor an alpha for each pixel
+    pixel_alpha = has_alpha_test(link)                                 #   nor an alpha for each pixel,
+    scissoring, clamping = has_scissor(link), has_clamp(link)          #   a scissor rectangle, clamped textures
 
     class Both:
         """Register writes go to the board and to the models, and memory
@@ -2221,7 +2293,8 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
                 across = rng.choice([1, 2, 4, 8, 16, 32, 64, 128, 256])
                 down = across if rng.random() < 0.4 else rng.choice([1, 2, 4, 8, 16, 32, 64, 128, 256])
                 r.texture(texture_at, (across, down), filter=rng.random() < 0.5, levels=rng.random() < 0.7,
-                          format=rng.choice(TEX_FORMATS) if pixel_alpha else "rgb565")
+                          format=rng.choice(TEX_FORMATS) if pixel_alpha else "rgb565",
+                          clamp=(rng.random() < 0.4, rng.random() < 0.4) if clamping else False)
                 r.mip(rng.random() < 0.9, bias=rng.choice([0, 0, 0, -1, 1.5]))
                 r.trilinear(rng.random() < 0.5)
             elif pick < 0.08:
@@ -2244,6 +2317,13 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
             elif pick < 0.39 and pixel_alpha:
                 r.alpha_test(rng.choice(DEPTH_FUNCS + ("gequal", "gequal", "greater", "always", "always")),
                              rng.choice([128, 128, 0, 255, rng.randrange(256)]))
+            elif pick < 0.44 and scissoring:
+                # A scissor rectangle: none, or some of the surface (over its sides too; at times empty).
+                if rng.random() < 0.3:
+                    r.scissor()
+                else:
+                    xs, ys = (sorted(rng.randint(0, limit + 8) for _ in range(2)) for limit in (width, height))
+                    r.scissor(xs[0], ys[0], xs[1], ys[1])
             elif fmt == "indexed" and rng.random() < 0.25:
                 # Vertices that triangles share: loaded once, with any of
                 # colours, texture coordinates and distances, and drawn

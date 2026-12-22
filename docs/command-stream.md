@@ -39,7 +39,7 @@ the PlayStation's or the N64's (a stream of self-describing command packets).
 
 | To do | What is sent | Bytes |
 | --- | --- | --- |
-| Set render state | `W` to `RAST_MODE` (depth test and write, shading, dithering, texture, filtering, perspective, mip, Morton, fog, trilinear, setup stages), `RAST_DEPTH` (depth compare function, depth clear value, depth only), `RAST_BLEND` (alpha blending on, additive, alpha), `RAST_COLOR`, `RAST_DST_BASE`, `RAST_DST_SIZE`, `RAST_TEX_BASE`, `RAST_TEX_SIZE`, `RAST_FOG_COLOR`, `RAST_FOG_TABLE` | 7 each |
+| Set render state | `W` to `RAST_MODE` (depth test and write, shading, dithering, texture, filtering, perspective, mip, Morton, fog, trilinear, setup stages), `RAST_DEPTH` (depth compare function, depth clear value, depth only), `RAST_BLEND` (alpha blending on, additive, alpha), `RAST_COLOR`, `RAST_DST_BASE`, `RAST_DST_SIZE`, `RAST_TEX_BASE`, `RAST_TEX_SIZE` (size, mip levels, texel format, clamping), `RAST_SCISSOR_MIN`, `RAST_SCISSOR_MAX`, `RAST_FOG_COLOR`, `RAST_FOG_TABLE` | 7 each |
 | Clear depth, flush the texture cache, zero the counters | `W` to `RAST_CTRL` | 7 |
 | Draw one triangle, not indexed | `w` to `RAST_PARAM`: the triangle's parameter words, in one of three formats chosen by `RAST_MODE` bits 11 and 12. The last word starts the drawing | see below |
 | Load vertices | `W` to `RAST_VTX_ADDR` (first index; not needed when continuing), then `w` to `RAST_VTX_DATA`: 3 to 11 words a vertex | 5 + 6..22 a vertex |
@@ -75,6 +75,15 @@ pixel whose alpha fails writes nothing, no depth either.
 
 **Texel format:** `RAST_TEX_SIZE` bits 10:9: 0 RGB565, 1 ARGB1555, 2 ARGB4444. It is part of
 binding a texture, like its size. (`alpha.md` has all three in full.)
+
+**Texture addressing:** `RAST_TEX_SIZE` bit 11: u is clamped at the texture's edges; bit 12: v
+is. Without, the coordinate wraps around and the texture repeats. Also part of binding a
+texture.
+
+**Scissor rectangle:** `RAST_SCISSOR_MIN` (+0x60): bits 10:0 its left column, bits 26:16 its top
+row. `RAST_SCISSOR_MAX` (+0x64): the first column right of it and the first row below it, in the
+same bits. Triangles draw only inside it, and inside the target. After reset 0, 0 and 1024,
+1024, which is everything; there is no enable bit. Two writes, 14 bytes, to change it.
 
 Measured on the board, a 15 x 15 grid of quads, triangles a second (bytes a triangle):
 
