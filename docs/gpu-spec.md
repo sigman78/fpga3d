@@ -125,10 +125,29 @@ does triangle setup itself and has a small vertex buffer with indexed lists, str
 | DEP-05 | Depth clear value | **Done** | `RAST_DEPTH` bits 15:0 |
 | DEP-06 | Fast clear | **Done** | 1,024 clocks for the whole buffer |
 | DEP-07 | Depth for a 640x480 target | **Planned** | With phase 7. The buffer is 75 block RAMs now; four times that does not fit, so it moves to the SDRAM or drawing goes in bands |
-| DEP-08 | Depth bias (polygon offset) | **Missing** | For decals and coplanar surfaces. The PC can move z per vertex meanwhile |
+| DEP-08 | Depth bias (polygon offset), constant term: a signed number of depth steps added to a triangle's depth | **Missing** | For decals and coplanar surfaces. The PC can move z per vertex meanwhile. The choices are below the table |
+| DEP-12 | Depth bias, slope-scaled term: more bias the more steeply a triangle's depth changes across the screen | **Missing** | Added 2026-12-21. The larger of the two depth gradients, times a power of two: a shift, no multiplier |
+| DEP-13 | Depth bias limits: a clamp on the total bias, and a stop at the ends of the depth range | **No?** | Added 2026-12-21. The clamp is Direct3D's alone. A stop at 0 and 65535 would be a compare a pixel on an interpolant made wider for it |
+| DEP-14 | Depth bias switched separately for filled triangles, lines and points | **No?** | Added 2026-12-21. OpenGL's three enables. Only filled triangles are drawn, and a bias of 0 is "off" |
 | DEP-09 | W buffer | **No?** | |
 | DEP-10 | 24- or 32-bit depth | **No?** | |
 | DEP-11 | A depth buffer for each target | **No?** | There is one; a program that draws into a texture clears it in between |
+
+**Depth bias: the choices** (DEP-08, DEP-12; written down 2026-12-21, nothing built). The
+graphics APIs give depth bias no modes: it is two numbers added together, `glPolygonOffset`'s
+`units` and `factor`, Direct3D's `DepthBias` and `SlopeScaledDepthBias`.
+
+| Choice | Taken | Instead of |
+| --- | --- | --- |
+| The terms | A constant term (DEP-08) and a slope-scaled term (DEP-12), added together | The constant term alone, which is too little for a surface seen nearly edge-on and too much for one seen face-on |
+| The constant term's unit | One depth step, 1/65536 of the range; signed, 16 bits; negative is towards the eye | A fraction of a step: 16-bit depth has none to give |
+| The slope | The larger of the depth gradient per pixel across and per row down, without its sign | Their sum, or the true length of the gradient (a square root) |
+| The slope's factor | A power of two chosen by a few register bits, with its own sign; 0 is none | Any factor, which would be a multiplier in triangle setup |
+| What is biased | The depth that is compared and the depth that is written, both | The compared depth alone |
+| Where it is added | Once a triangle, to the depth's start value in triangle setup, where the gradients are made (`rast_attr_setup` for the indexed and vertex formats; the library for the two formats in which the PC makes the gradients). Nothing is added per pixel | A per-pixel adder |
+| At the ends of the range | Nothing: a biased depth that leaves 0 to 65535 wraps round, as the interpolant does today. The program leaves room (DEP-13) | A stop at the ends, per pixel |
+| What it applies to | Every triangle drawn while the register is not 0 | Enables by kind of primitive (DEP-14) |
+| The register | One new register of the rasteriser, +0x74, and a capability bit in `RAST_CAPS` (CMD-05). Its fields are fixed when it is built | Bits of `RAST_DEPTH`, which has 12 free: fewer than the constant term's 16 and the factor's |
 
 ## 5. Geometry
 
@@ -327,7 +346,8 @@ frame with overlapping setup (SPD-08, SPD-09, SPD-12); more pixels a clock (SPD-
    the four blend modes gives.
 2. TEX-26: a colour combine register (add, decal, texture alpha only).
 3. GEO-18: the LOD base worked out in the FPGA. It makes the index stream regular.
-4. DEP-08: depth bias.
+4. DEP-08, DEP-12: depth bias, its constant and its slope-scaled term (the choices are in
+   section 4).
 5. TEX-17: separate filters for enlarging and reducing.
 6. SHD-03, SHD-04, GEO-08: flat shading from the first vertex; a stated vertex format;
    `draw(first, count)`.
@@ -345,7 +365,7 @@ library does it).
 | Area | References | What |
 | --- | --- | --- |
 | Target | TGT-14, TGT-15, TGT-16, TGT-17, TGT-19, TGT-20 | colour write masks; destination alpha; 24- or 32-bit colour; logic operations; anti-aliasing; stencil (with BLD-03, BLD-13) |
-| Depth | DEP-09, DEP-10, DEP-11 | a W buffer; 24- or 32-bit depth; a depth buffer for each target |
+| Depth | DEP-09, DEP-10, DEP-11, DEP-13, DEP-14 | a W buffer; 24- or 32-bit depth; a depth buffer for each target; limits on the depth bias; depth bias by kind of primitive |
 | Geometry | GEO-06, GEO-07 | points and lines; quads and polygons |
 | Attributes | ATT-08, ATT-09, ATT-10 | specular colour; fog amount per vertex (with FOG-05); a second set of texture coordinates |
 | Texturing | TEX-02, TEX-04, TEX-05, TEX-09, TEX-10, TEX-13, TEX-14, TEX-22, TEX-27, TEX-32 | a second texture unit; textures above 256 or not powers of two; 8-bit and compressed texel formats; mirror addressing and border colour; anisotropic filtering; texture colour key; cube, 3D, projected and bump maps |
