@@ -334,10 +334,10 @@ async def registers(dut):
         assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after reset"
     assert await bench.read(rm.SCISSOR_MIN) == 0 and await bench.read(rm.SCISSOR_MAX) == 0x04000400   # everything
 
-    # What the design is and has: version 2, the ten capabilities, and the
+    # What the design is and has: version 2, the eleven capabilities, and the
     # sizes that this build was given. Read only: a write changes nothing,
     # here or anywhere else.
-    constants = {rm.CAPS: 0x020003FF, rm.LIMITS: TEX_BITS | CACHE_SETS << 4 | 8 << 8 | 6 << 12, rm.DEPTH_WORDS_REG: DEPTH_WORDS}
+    constants = {rm.CAPS: 0x020007FF, rm.LIMITS: TEX_BITS | CACHE_SETS << 4 | 8 << 8 | 6 << 12, rm.DEPTH_WORDS_REG: DEPTH_WORDS}
     others = [*range(0, 0x34, 4), rm.FOG_COLOR, rm.DEPTH, rm.BLEND, rm.ALPHA_TEST, rm.SCISSOR_MIN, rm.SCISSOR_MAX, rm.PRIM,
               rm.VTX_ADDR, rm.TEX2_BASE, rm.TEX2_SIZE, rm.TEX_LOD]
     before = [await bench.read(addr) for addr in others]
@@ -355,7 +355,7 @@ async def registers(dut):
     assert await bench.read(rm.ALPHA_TEST) == 0x700   # always
 
     rng = random.Random(5)
-    values = ([0, 0xFFFFFFFF, 0x04000400, 0x04010401, 0x03FF03FF, 2, 1, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192]
+    values = ([0, 0xFFFFFFFF, 0x04000400, 0x04010401, 0x03FF03FF, 2, 1, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 1 << 17]
               + [rng.getrandbits(32) for _ in range(6)])
     for value in values:
         for addr in (rm.DST_BASE, rm.DST_SIZE, rm.MODE, rm.COLOR, rm.TEX_BASE, rm.TEX_SIZE, rm.FOG_COLOR, rm.FOG_TABLE, rm.DEPTH,
@@ -369,6 +369,17 @@ async def registers(dut):
                      rm.SCISSOR_MIN, rm.SCISSOR_MAX, rm.SCISSOR_MAX + 4, rm.TEX2_BASE - 4, rm.TEX2_BASE, rm.TEX2_SIZE, rm.TEX_LOD,
                      rm.TEX_LOD + 4]:
             assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after writing {value:#x}"
+
+    # A reset puts every one of them back, whatever it was.
+    settings = (rm.DST_BASE, rm.DST_SIZE, rm.MODE, rm.COLOR, rm.TEX_BASE, rm.TEX_SIZE, rm.FOG_COLOR, rm.DEPTH, rm.BLEND, rm.ALPHA_TEST,
+                rm.SCISSOR_MIN, rm.SCISSOR_MAX, rm.PRIM, rm.TEX2_BASE, rm.TEX2_SIZE, rm.TEX_LOD)
+    model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS)
+    for value in (0xFFFFFFFF, 0x5A5A5A5A):
+        for addr in settings:
+            await bench.write(addr, value)
+        await bench.reset()
+        for addr in settings:
+            assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after {value:#x} and a reset"
 
     # The parameter list: the place of the next word counts up, leaves out
     # what the mode leaves out, and a write to CTRL starts it afresh.
@@ -495,6 +506,7 @@ async def any_parameters(dut, stall):
         r.clear_depth()
         r.texture(TEX_A, 16)
         textures = textures_for(r)
+        r._set(raster.RAST_TEX2_BASE, TEX_A)        # (after a reset it is address 0, which one of the surfaces covers)
         word = lambda: rng.getrandbits(16)  # noqa: E731
         r.fog(False, word(), [rng.getrandbits(8) for _ in range(64)])
         near = lambda limit: rng.randint(-8, limit + 8) & 0xFFFF  # noqa: E731
@@ -584,7 +596,7 @@ async def any_parameters(dut, stall):
                         more[3], more[5] = (other.choice([0, 0xFFFF]) for _ in range(2))
                     words += more
             if texture and mip:                      # the LOD bias, or a fixed level
-                r._set(raster.RAST_TEX_LOD, other.choice([0, other.randint(-60, 60) & 0xFFF, other.getrandbits(13),
+                r._set(raster.RAST_TEX_LOD, other.choice([0, other.randint(-60, 60) & 0xFFF, other.getrandbits(32), (other.randint(-60, 60) & 0xFFF) << 16,
                                                           rm.LOD_FIXED | other.randrange(160)]))
             assert len(words) == rm.list_length(r._mode)
             r.send(words)
@@ -891,8 +903,8 @@ async def two_levels(dut, stall):
 async def two_textures(dut, stall):
     """Two textures on a pixel: each of any size, texel format, filtering
     and clamping of its own, combined in all four ways; the first one with
-    its mip levels or without, from one level or two; the same texture for
-    both among them; with triangles of one texture and of none in between,
+    its mip levels or without, from one level or two, and the second one
+    the same, by settings of its own; the same texture for both among them; with triangles of one texture and of none in between,
     in perspective or not, shaded, in fog, blended, cut out by the first
     one's alpha, behind and in front of each other. Every write and every
     fetch is the model's: the cache is split for the ones and whole for the
@@ -900,6 +912,7 @@ async def two_textures(dut, stall):
     def draw(r, rng):
         r.clear_depth()
         textures = textures_for(r)
+        second = lambda: {"levels": rng.random() < 0.7, "trilinear": rng.random() < 0.5}  # noqa: E731
 
         def one_of_them(**more):
             at = rng.choice(textures)
@@ -908,12 +921,12 @@ async def two_textures(dut, stall):
 
         r.fog(False, rng.getrandbits(16), [rng.getrandbits(8) for _ in range(64)])
         r.texture(**one_of_them(levels=True))
-        r.texture2(**one_of_them())
+        r.texture2(**one_of_them(**second()))
         for n in range(60):
             if rng.random() < 0.3:
                 r.texture(**one_of_them(levels=rng.random() < 0.7))
             if rng.random() < 0.5:
-                r.texture2(**one_of_them(combine=rng.choice(raster.COMBINES)))
+                r.texture2(**one_of_them(combine=rng.choice(raster.COMBINES), **second()))
             if rng.random() < 0.3:
                 r.trilinear(rng.random() < 0.6)
             if rng.random() < 0.2:
@@ -925,7 +938,8 @@ async def two_textures(dut, stall):
             if rng.random() < 0.05:
                 r.textures_changed()
             r.fog(rng.random() < 0.3)
-            r.mip(rng.random() < 0.9, bias=rng.choice([0, 0, -1, 0.5]))
+            r.mip(rng.random() < 0.9, bias=rng.choice([0, 0, -1, 0.5]), bias2=rng.choice([0, 0, 1.25, -2]),
+                  level2=rng.choice([None, None, 0, 0.5, 1.8125, 3, 9]))
             tri = random_triangle(rng, r.width, r.height)
             coordinates = lambda: [(rng.uniform(-spread, spread), rng.uniform(-spread, spread)) for _ in range(3)]  # noqa: E731
             spread = rng.choice([20, 90, 400])
@@ -947,6 +961,76 @@ async def two_textures(dut, stall):
     for seed, (base, width, height) in enumerate(SURFACES):
         writes = await compare(bench, draw, base, width, height, seed=170 + seed, textures=some_textures(random.Random(seed)))
         assert writes > 1500 and len(bench.fetched) > 40, (writes, len(bench.fetched))
+
+
+@cocotb.test()
+@cocotb.parametrize(stall=[0.0, 0.4])
+async def two_textures_with_levels(dut, stall):
+    """Two textures that are alike in nothing, so that what belongs to the one
+    shows if the other gets it: size and shape, how small they are drawn,
+    LOD bias, fixed level or not, trilinear filtering of the one, the
+    other, both or neither, mip levels the same. Large triangles: many
+    pixels in a row whose visits end two in a clock. With the FPGA's
+    triangle setup, edge parameters and gradients in between: the second
+    texture is then at level 0, whatever the triangle before had."""
+    seen, two_ended = set(), 0
+
+    def draw(r, rng):
+        nonlocal two_ended
+        model = r.link.model
+        points, chosen = model.texture_points, []
+
+        def noting(here, second=False):
+            out = points(here, second)
+            chosen.append((second, [level for _u, _v, level in out[0]]))
+            return out
+
+        model.texture_points = noting
+        r.clear_depth()
+        r.depth(test=False, write=True)
+        shapes = [((TEX_A, 16), (TEX_B, (128, 32))), ((TEX_B, (16, 64)), (TEX_A, 8)), ((TEX_B, 64), (TEX_A, (2, 8))),
+                  ((TEX_A, (16, 4)), (TEX_B, 128))]
+        ways = [(levels, levels2, trilinear, trilinear2) for levels in (True, False) for levels2 in (True, False)
+                for trilinear in (False, True) for trilinear2 in (False, True) if levels or levels2]
+        rng.shuffle(ways)
+        turn = 0
+        for n, (levels, levels2, trilinear, trilinear2) in enumerate(ways):
+            (one, size), (two, size2) = shapes[n % 4]
+            r.texture(one, size, filter=rng.random() < 0.5, levels=levels)
+            r.texture2(two, size2, filter=rng.random() < 0.5, levels=levels2, trilinear=trilinear2,
+                       combine=rng.choice(["add", "add_signed", "modulate"]))
+            r.trilinear(trilinear)
+            turn += levels2 and not trilinear2
+            r.mip(bias=rng.choice([0, 1.5, -1]), bias2=rng.choice([0.25, -1.75, 2]), level=rng.choice([None, None, 1.3125]),
+                  level2=rng.choice([None, None, None, 2.6875]) if FPGA_SETUP
+                  else [None, 1.25, 2.6875, 0.5][turn % 4] if not trilinear2 else rng.choice([0.5, 0.5, 1.25]))
+            if n % 6 == 5:         # both have mip levels or one has, and the mode is without them
+                r.mip(False)
+                r._set(raster.RAST_TEX_LOD, 0x00380024)     # (biases, not looked at)
+            for way in (FORMAT, "pc_setup", FORMAT) if FPGA_SETUP and n % 3 == 0 else (FORMAT,):
+                r.send_as(way)
+                small, small2 = rng.choice([(1, 6), (6, 1), (0.5, 3), (4, 12)])     # texels a pixel, about
+                w, h = r.width, r.height
+                corners = [(0, 0), (w, rng.randrange(h // 3)), (rng.randrange(w // 2), h)]
+                at = [[(x * k + 3, y * k - 5) for x, y in corners] for k in (small, small2)]
+                more = {"ws": [rng.uniform(1, rng.choice([1.5, 5])) for _ in range(3)]} if rng.random() < 0.6 else {}
+                chosen.clear()
+                r.triangle(*[(x, y, 500) for x, y in corners], uvs=at[0], uvs2=at[1], **more)
+                assert chosen
+                if way == "pc_setup" and r._level2 is None:
+                    assert {level for second, out in chosen if second for level in out} <= {0, 1 if trilinear2 else 0}
+                seen.update((second, len(out), level) for second, out in chosen for level in out)
+                two_ended += len(chosen) // 2 if trilinear2 and levels2 and r._mip is not None else 0
+
+    bench = Bench(dut, stall=stall, seed=17)
+    await bench.start()
+    for seed, (base, width, height) in enumerate(SURFACES[::2]):
+        await compare(bench, draw, base, width, height, seed=270 + seed, textures=some_textures(random.Random(seed)))
+    dut._log.info(f"{two_ended} pixels with trilinear filtering of the second texture; levels {sorted(seen)}")
+    assert two_ended > 2000
+    # (Without triangle setup the second one's are the fixed levels above, and 0.)
+    assert all({level for which, visits, level in seen if (which, visits) == (second, n)} >= ({0, 1, 2} if FPGA_SETUP or not second else {0, 1})
+               for second in (False, True) for n in (1, 2)), sorted(seen)
 
 
 @cocotb.test()
@@ -1755,7 +1839,7 @@ async def indexed_triangles(dut):
             r._block(raster.RAST_VTX_DATA, words + [w & 0xFFFF, w >> 16])
         for _ in range(60):
             shade, texture, persp, mip = (rng.random() < 0.5 for _ in range(4))
-            r._set(raster.RAST_TEX_LOD, rng.choice([0, rng.getrandbits(13)]))
+            r._set(raster.RAST_TEX_LOD, rng.choice([0, rng.getrandbits(32)]))
             r._set_mode((raster.MODE_SHADE, raster.MODE_TEXTURE, raster.MODE_PERSP, raster.MODE_MIP, raster.MODE_FILTER),
                         (shade, texture, persp, mip, rng.random() < 0.5))
             if rng.random() < 0.3:
@@ -2347,15 +2431,18 @@ async def speed(dut):
     # levels are not in use, not without a texture. (All drawn twice, at
     # level 0 and a half: the same texels of the texture itself each time,
     # and with trilinear filtering one block more, of mip level 1.)
-    def at_a_level(trilinear, levels=True, says_levels=True, mip=True, texture=True, second=False):
+    def at_a_level(trilinear, levels=True, says_levels=True, mip=True, texture=True, second=False, trilinear2=False,
+                   levels2=True):
         def draw(r, rng):
             for _ in range(2):
                 r.clear_depth()
                 r.texture(TEX_A, 16, filter=True, levels=levels)
                 r.trilinear(trilinear)
-                r.mip(mip, level=0.5)
+                r.mip(mip, level=0.5, level2=0.5)
                 if second:
-                    r.texture2(TEX_B, 32)
+                    r.texture2(TEX_B, 32, levels=trilinear2 and levels2, trilinear=trilinear2)
+                    if trilinear2:       # (the library leaves the bit away where there are no mip levels)
+                        r._set(raster.RAST_TEX2_SIZE, r._sent[raster.RAST_TEX2_SIZE] | raster.TEX2_TRILINEAR)
                 r._tex_levels = says_levels          # what the library believes: so it sends the mode
                 colors = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
                 for verts in ([(0, 0, 500), (64, 0, 500), (0, 46, 500)], [(64, 0, 500), (64, 46, 500), (0, 46, 500)]):
@@ -2394,6 +2481,15 @@ async def speed(dut):
                       f"for {2 * pixels} pixels and {blocks} blocks")
         assert blocks == 32 * 32 // BLOCK
         assert before + 2 * pixels <= both <= before + 2 * pixels + 4 * 24 + blocks * (BLOCK + 20)
+        # And trilinear filtering of that one: a clock more again (and the blocks of its mip level 1), if it has mip levels.
+        more = await clocks_for(trilinear=trilinear, second=True, trilinear2=True)
+        level_1 = len(bench.fetched) - fetched - blocks
+        dut._log.info(f"  and trilinear filtering of that: {more - both} clocks more, and {level_1} blocks")
+        assert level_1 == 16 * 16 // BLOCK
+        assert both + 2 * pixels <= more <= both + 2 * pixels + level_1 * (BLOCK + 20)
+        assert await clocks_for(trilinear=trilinear, second=True, trilinear2=True, levels2=False) == both
+    assert (await clocks_for(trilinear=False, second=True, trilinear2=True, mip=False)
+            == await clocks_for(trilinear=False, second=True, mip=False))
     # Without texture neither costs a clock, whatever the mode's bits say.
     plain = await clocks_for(trilinear=False, texture=False)
     assert await clocks_for(trilinear=True, texture=False) == plain < one

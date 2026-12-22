@@ -6,11 +6,13 @@ the last in the clock of `go`; words for the list's other places come between
 them. The area is there as late as edge setup may have it."""
 
 import math
+import os
 import random
 import sys
 from pathlib import Path
 
 import cocotb
+import pytest
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge
 from cocotb_tools.runner import get_runner
@@ -20,6 +22,7 @@ sys.path.insert(0, str(ROOT / "sim" / "models"))
 
 import raster_model as rm  # noqa: E402
 
+ST_AT = int(os.environ.get("LOD_ST_AT", 43))      # where the list has S and T: 43, or 62 for the second texture
 CLOCKS = 114              # from `go` to `wr`: always
 AREA_BY = 80              # edge setup has the area after about ten clocks; it is not looked at before the LOGS
 SETUP = 111 + 40          # what edge setup (of a triangle with a flat side) and attribute setup take, with a texture
@@ -96,12 +99,13 @@ class Bench:
         other numbers are there from the clock after it, the area later."""
         verts, stq, persp = tri
         dut = self.dut
-        words = [(43 + 6 * n + 2 * k + half, stq[n][k] >> 16 * half & 0xFFFF) for n in range(3) for k in range(3) for half in (0, 1)]
+        words = [((ST_AT + 6 * n if n < 2 else 55) + 2 * k + half, stq[n][k] >> 16 * half & 0xFFFF) for n in range(3) for k in range(3) for half in (0, 1)]
         if not persp:               # (then those places are not looked at: anything)
             words[12:] = [(place, rng.getrandbits(16)) for place, _ in words[12:]]
-        words += [(place, rng.getrandbits(16)) for place in (0, 11, 19, 27, 42, 61, 62, 73)]
+        words += [(place, rng.getrandbits(16)) for place in (0, 11, 19, 27, 42, 61)]
+        words += [(place, rng.getrandbits(16)) for place in range(43, 74) if not (ST_AT <= place < ST_AT + 12 or 55 <= place < 61)]
         rng.shuffle(words)
-        words.sort(key=lambda word: word[0] in (43, 57))      # these two are read first: not the last
+        words.sort(key=lambda word: word[0] in (ST_AT, 57))      # these two are read first: not the last
         words.reverse()
         for n, (place, word) in enumerate(words):
             dut.list_we.value, dut.list_at.value, dut.list_word.value = 1, place, word
@@ -178,14 +182,17 @@ async def ended_early(dut):
         assert (clocks, word) == (CLOCKS, right(tri, False, 7)), (n, how)
 
 
-def test_rast_triangle_lod():
+@pytest.mark.parametrize("st_at", [43, 62])
+def test_rast_triangle_lod(st_at):
     sim = get_runner("verilator")
-    build_dir = ROOT / "build" / "cocotb" / "rast_triangle_lod"
+    build_dir = ROOT / "build" / "cocotb" / f"rast_triangle_lod_{st_at}"
     sim.build(
         sources=[ROOT / "rtl" / "rast" / "rast_triangle_lod.sv"],
         hdl_toplevel="rast_triangle_lod",
+        parameters={"ST_AT": st_at},
         build_dir=build_dir,
         build_args=["--timing", "-Wall", "-Wno-fatal"],
         always=True,
     )
-    sim.test(hdl_toplevel="rast_triangle_lod", test_module="test_rast_triangle_lod", build_dir=build_dir, test_dir=build_dir)
+    sim.test(hdl_toplevel="rast_triangle_lod", test_module="test_rast_triangle_lod", build_dir=build_dir, test_dir=build_dir,
+             extra_env={"LOD_ST_AT": str(st_at)})

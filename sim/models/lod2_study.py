@@ -4,9 +4,8 @@
 
 A study, not part of the design. The corridor of sw/host/corridor.py, its
 walls with a detail texture in the place of the light maps, on the reference
-model with its texture cache. The second texture's mip levels are added here,
-in a class of its own: its triangle LOD is made as the first one's is, from S2,
-T2 and Q, and a pixel's level goes by it.
+model with its texture cache. (The study was made with the second texture's
+mip levels in a class here; since then the model has them itself.)
 
 Clocks are not simulated. "visits" are the clocks that the pixels take in the
 pipeline: one for each texture and level. "about" adds CLOCKS_A_BLOCK for each
@@ -32,46 +31,22 @@ WAYS = ("none", "nearest", "trilinear")
 
 
 class Levels2(rm.CachedRasterModel):
-    way = "none"
-    lod2, visits, textured = 0, 0, 0
+    visits, textured = 0, 0
     offset = None            # sixteenths: the second LOD is the first and this, in place of its own
 
-    def _setup(self, odd=None):
-        both = lambda at: [self.params[k] | self.params[k + 1] << 16 for k in range(at, at + 6, 2)]  # noqa: E731
-        if rm.two_textures_on(self.mode) and self.way != "none":
-            q = both(rm.P_Q) if self.mode & rm.MODE_PERSP else [rm.Q_ONE] * 3
-            area = rm.edge_setup_words(self.params[:6], self.dst_h)       # (None: nothing is drawn)
-            if area is not None:
-                self.lod2 = rm.triangle_lod_word(self.params[:6], (both(rm.P_U2), both(rm.P_V2), q), self.way == "nearest", 0)
-                if self.offset is not None:
-                    self.lod2 = rm.triangle_lod_word(self.params[:6], (both(rm.P_U), both(rm.P_V), q), self.way == "nearest", self.offset & 0xFFF)
-        super()._setup(odd)
+    def level_from(self, second=False):
+        if second and self.offset is not None:
+            half = (not self.mode & rm.MODE_TRILINEAR) - (not self.tex2_bits & rm.TEX2_TRILINEAR)      # in the first's, and not for this one
+            return self.params[rm.P_LOD] - 8 * half + self.offset & 0xFFFF, False
+        return super().level_from(second)
 
-    def points2(self, here):
-        q = here[-1] if self.mode & rm.MODE_PERSP else rm.Q_ONE
-        u, v = self.second_point(here)
-        own, after, frac = rm.mip_levels(q, self.lod2, max(self.tex2.nu, self.tex2.nv))
-        return {"none": ([(u, v, 0)], 0), "nearest": ([(u, v, own)], 0), "trilinear": ([(u, v, own), (u, v, after)], frac)}[self.way]
+    def looked_up(self, blocks, half=None):
+        self.visits += 1
+        super().looked_up(blocks, half)
 
     def _pixel(self, x, row, here, shade, texture):
-        self.here = here
-        rm.RasterModel._pixel(self, x, row, here, shade, texture)
-        if texture:
-            self.textured += 1
-            two = rm.two_textures_on(self.mode)
-            firsts, seconds = self.texture_points(here)[0], self.points2(here)[0] if two else []
-            self.visits += len(firsts) + len(seconds)
-            for point in firsts:
-                self.looked_up(self._blocks(self.texels_around(*point)[0]), 0 if two else None)
-            for point in seconds:
-                self.looked_up(self._blocks(self.texels_around(*point, second=True)[0]), 1)
-
-    def texel(self, u, v, level=0, second=False):
-        if not second:
-            return super().texel(u, v, level)
-        points, frac = self.points2(self.here)
-        colours = [super(Levels2, self).texel(*point, second=True) for point in points]
-        return [a + (((b - a) * frac) >> 4) for a, b in zip(colours[0], colours[-1])]
+        self.textured += texture
+        super()._pixel(x, row, here, shade, texture)
 
 
 def detail(size=64):
@@ -84,7 +59,7 @@ def scene(job):
     size, density, way, first, eye, offset, stretch = job
     link = corridor.ModelLink()
     model = Levels2(link.mem)
-    model.way, model.offset = way, offset
+    model.offset = offset
     link.units[1] = (raster.RAST, model)
     r = raster.Raster(link, 0, corridor.W, corridor.H)
     pieces = corridor.by_kind(corridor.corridor(len(corridor.TEXTURES)))
@@ -98,7 +73,7 @@ def scene(job):
     r.near_plane(corridor.NEAR)
     r.clear_depth()
     r.trilinear(first == "trilinear")
-    r.texture2(grain, combine="add_signed")
+    r.texture2(grain._replace(levels=way != "none"), combine="add_signed", trilinear=way == "trilinear")
     corridor.draw_corridor(r, pieces, eye, lambda n: r.texture(walls[n]), lambda a, b, _p: (a, b), True,
                            lambda a, b, _p: (a * density, b * density * stretch))
     r.sync()

@@ -78,6 +78,9 @@ module rasteriser #(
     logic                 trilin;
     logic                 lod_fixed;
     logic signed [11:0]   tex_lod;
+    logic                 lod2_fixed;
+    logic signed [11:0]   tex2_lod;
+    logic [15:0]          second_lod;
     logic [2:0]           depth_func;
     logic                 blend;
     logic [1:0]           blend_mode;
@@ -100,7 +103,7 @@ module rasteriser #(
     logic [AW-1:0]        tex2_base;
     logic [3:0]           tex2_nu, tex2_nv;
     logic [1:0]           tex2_format, tex2_clamp, tex2_combine;
-    logic                 tex2_filter;
+    logic                 tex2_filter, tex2_levels, tex2_trilin;
     logic [31:0]          fetches;
 
     logic                      lk_valid, lk_hit, lk_miss;
@@ -128,7 +131,8 @@ module rasteriser #(
     logic [7:0]           px_alpha;
     logic [2:0]           px_dither;
 
-    logic                 out_valid, out_ready, out_write;   // rast_blend's reads and writes
+    logic                 out_valid, out_write;     // rast_blend's reads and writes,
+    logic                 out_ready_read, out_ready_write;     //   and whether they are taken: each its own
     logic [AW-1:0]        out_addr;
     logic [15:0]          out_wdata;
     logic                 blend_reading, blend_busy;
@@ -202,7 +206,8 @@ module rasteriser #(
         .in_alpha (px_alpha),
         .in_dither(px_dither),
         .req_valid(out_valid),
-        .req_ready(out_ready),
+        .read_ready(out_ready_read),
+        .write_ready(out_ready_write),
         .req_write(out_write),
         .req_addr (out_addr),
         .req_wdata(out_wdata),
@@ -265,7 +270,8 @@ module rasteriser #(
     wire to_out   = !fetch_valid && out_valid && (out_write || !cache_busy);
 
     assign fetch_ready = pipe_ready && !blend_reading;
-    assign out_ready   = pipe_ready && !fetch_valid && (out_write || !cache_busy);
+    assign out_ready_write = pipe_ready && !fetch_valid;
+    assign out_ready_read  = pipe_ready && !fetch_valid && !cache_busy;
 
     pipe_reg #(.WIDTH(1 + AW + 16), .REGISTER_READY(1'b1)) u_pipe (
         .clk      (clk),

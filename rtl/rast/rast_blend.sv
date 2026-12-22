@@ -80,7 +80,9 @@ module rast_blend #(
     input  logic [2:0]    in_dither,  // the pattern's number, 0 if dithering is off
 
     output logic          req_valid,  // to the memory
-    input  logic          req_ready,
+    input  logic          read_ready,  //   taken if it is a read,
+    input  logic          write_ready, //   and if it is a write. (Two, because what a read waits for is a long
+                                       //   way, and has nothing to do with the FIFO that the writes come from.)
     output logic          req_write,
     output logic [AW-1:0] req_addr,
     output logic [15:0]   req_wdata,
@@ -130,10 +132,10 @@ module rast_blend #(
     wire room     = (held < CW'(LIMIT));
     wire to_read  = blend && !writing;                  // the memory side is asking for reads
     wire take     = in_valid && in_ready;
-    wire wrote    = req_valid && req_ready && req_write;
+    wire wrote    = req_valid && write_ready && !to_read;
     wire mix_idle = !(r_valid || v[0] || v[1] || v[2] || v[3] || v[4] || v[5]);
 
-    assign in_ready = room && (blend ? (!writing && req_ready) : 1'b1);
+    assign in_ready = room && (blend ? (!writing && read_ready) : 1'b1);
     assign reading  = (asked != '0);
     assign busy     = (held != '0);
 
@@ -271,7 +273,7 @@ module rast_blend #(
         .in_ready (),               // always: see `room`
         .out_data ({f_addr, f_color}),
         .out_valid(f_valid),
-        .out_ready(req_ready && !to_read)
+        .out_ready(write_ready && !to_read)
     );
     /* verilator lint_on PINCONNECTEMPTY */
 
@@ -292,6 +294,7 @@ module rast_blend #(
     wire [CW-1:0] f_finished = CW'(u_finished.count);
     wire [CW-1:0] f_mixing   = CW'(v[0]) + CW'(v[1]) + CW'(v[2]) + CW'(v[3]) + CW'(v[4]) + CW'(v[5]);
     wire          f_active   = busy || in_valid || writing;
+    wire          req_ready  = to_read ? read_ready : write_ready;
     wire          f_read     = req_valid && req_ready && !req_write;
 
     // A read was taken in the clock before.

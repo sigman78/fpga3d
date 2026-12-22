@@ -216,6 +216,9 @@ coordinates for it:
 `combine` says how the two are put together: "modulate" (their product),
 "modulate2x", "add", "add_signed". It takes a clock a pixel more, 8 bytes a
 vertex more, and leaves each of the two textures half of the texture cache.
+A second texture that has its mip levels is drawn with them, chosen for its
+own size (a detail texture needs that: it is drawn small nearly everywhere),
+and has trilinear filtering of its own: docs/second-texture-mip-levels.md.
 For a design that has it: has_two_textures(link). docs/two-textures.md;
 sw/host/corridor.py draws a scene with light maps.
 
@@ -298,8 +301,9 @@ VERSION = 2                   # the version of the registers' meaning that this 
 RAST_SCISSOR_MIN = RAST + 0x60  # the scissor rectangle: [10:0] its left column, [26:16] its top row
 RAST_SCISSOR_MAX = RAST + 0x64  #   [10:0] the first column right of it, [26:16] the first row below it
 RAST_TEX2_BASE = RAST + 0x78  # the second texture: its address
-RAST_TEX_LOD = RAST + 0x80   # [11:0] signed, in sixteenths of a mip level: the LOD bias, or with LOD_FIXED the LOD itself
-LOD_FIXED = 1 << 12
+RAST_TEX_LOD = RAST + 0x80   # [11:0] signed, in sixteenths of a mip level: the LOD bias, or with LOD_FIXED the LOD itself;
+LOD_FIXED = 1 << 12          #   and LOD_SECOND places up the same for the second texture
+LOD_SECOND = 16
 RAST_TEX2_SIZE = RAST + 0x7C  #   its size, format and clamping as in RAST_TEX_SIZE; and the bits below
 SCISSOR_ALL = 1024 << 16 | 1024   # RAST_SCISSOR_MAX for no scissor rectangle (with RAST_SCISSOR_MIN 0)
 ALPHA_FUNC_SHIFT = 8          #   (the DEPTH_FUNCS, numbered the same)
@@ -328,6 +332,7 @@ TEX_FORMAT_SHIFT = 9
 TEX_CLAMP_U = 1 << 11  # RAST_TEX_SIZE: u is clamped at the texture's edges, not wrapped around
 TEX_CLAMP_V = 1 << 12  #   and v
 TEX2_FILTER = 1 << 13  # RAST_TEX2_SIZE: bilinear filtering of the second texture
+TEX2_TRILINEAR = 1 << 17  #   trilinear filtering of it
 TEX2_COMBINE_SHIFT = 14  #   and how the two are combined: the place in this list
 COMBINES = ("modulate", "modulate2x", "add", "add_signed")
 FLAG_DIR = 1         # first parameter word: the long edge is the right one
@@ -911,7 +916,7 @@ SENT_AS = {"pc_setup": "edge parameters and gradients", "unindexed": "vertices w
 
 # The capabilities that a design might not have: the name of RAST_CAPS bit n is CAPABILITIES[n].
 CAPABILITIES = ("edge_setup", "attr_setup", "indexed", "depth_state", "blend", "alpha_test", "scissor", "clamp",
-                "blend_modes", "two_textures")
+                "blend_modes", "two_textures", "second_levels")
 
 Capabilities = collections.namedtuple("Capabilities", "version has max_texture cache_blocks vertices tex_block depth_words")
 Capabilities.__doc__ = """What the design on the board is and has, as capabilities(link) reads it.
@@ -997,6 +1002,12 @@ def has_two_textures(link):
     return "two_textures" in capabilities(link).has
 
 
+def has_second_levels(link):
+    """Whether the design on the board can draw the second texture with mip
+    levels, and with trilinear filtering."""
+    return "second_levels" in capabilities(link).has
+
+
 def capabilities_text(caps):
     """A Capabilities, for reading."""
     lines = [f"rasteriser: version {caps.version}" + (f": NOT this library's, which is {VERSION}" if wrong_version(caps) else "")]
@@ -1027,6 +1038,9 @@ class Raster:
         self._tex_clamp = (False, False)   # u, v: clamped at the texture's edges
         self._tex2_size = None            # the second texture's (width, height); None: there is none
         self._tex2_clamp = (False, False)
+        self._tex2_levels = False
+        self._second_levels = None    # has_second_levels(link), once it has been asked
+        self._mip2, self._level2 = 0, None    # as the next two, for the second texture
         self._mip = 0        # what is added to the LOD, or None for no mip levels
         self._level = None   # the mip level to draw from whatever the size, see mip()
         self._drawn = False  # triangles have gone to a surface in Morton order: a texture has changed
@@ -1249,7 +1263,7 @@ class Raster:
         texture = all(vert.u is not None for vert in used)
         persp = texture and all(vert.w is not None for vert in used)
         two = texture and self._tex2_size is not None and all(vert.u2 is not None for vert in used)
-        mip = self._mip if texture and self._tex_levels else None
+        mip = self._mip if texture and (self._tex_levels or two and self._tex2_levels) else None
         if texture:
             self._check_clamped([(vert.u / 65536, vert.v / 65536) for vert in used])
         if two:
@@ -1300,7 +1314,8 @@ class Raster:
     def _both_ways(clamp):
         return (bool(clamp), bool(clamp)) if isinstance(clamp, (bool, int)) else tuple(bool(c) for c in clamp)
 
-    def texture2(self, base, size=None, filter=True, combine="modulate", format="rgb565", clamp=False):
+    def texture2(self, base, size=None, filter=True, combine="modulate", format="rgb565", clamp=False,
+                 levels=False, trilinear=False):
         """A second texture on every pixel. Triangles that are given a second
         set of texture coordinates (`uvs2`) show the two combined, each of
         red, green and blue by itself. `combine`:
@@ -1317,10 +1332,13 @@ class Raster:
 
         Then as ever: times the triangle's colour, fog, blending.
 
-        `base` is a Texture, or an address with `size`, as for texture(). It
-        needs no mip levels: they are not used. `filter`: bilinear filtering
-        of this one, whatever filter() says of the other; `format`
-        and `clamp` as for texture(). Its alpha is not used.
+        `base` is a Texture, or an address with `size`, as for texture(),
+        and `levels`, `format` and `clamp` as there. `filter`: bilinear filtering
+        of this one, whatever filter() says of the other; `trilinear` the
+        same, a clock a pixel more. Its alpha is not used. It is drawn with its mip levels if
+        it has them: by its own size on the screen, whatever the
+        first one's (mip() has a bias for it). In the format "pc_setup", or on a design without
+        them (has_second_levels(link)), it is drawn from level 0. Light maps need none.
 
         None in the place of `base`: no second texture (as it is at first); `uvs2`
         are then not looked at. Triangles without `uvs2` are drawn as ever,
@@ -1336,15 +1354,19 @@ class Raster:
             self._tex2_size = None
             return
         if isinstance(base, Texture):
-            base, size, _levels, format = base
+            base, size, levels, format = base
         width, height = sides(size)
         if base % TEX_BLOCK:
             raise ValueError(f"a texture's address is a multiple of {TEX_BLOCK}")
+        if levels and self._second_levels is None:
+            self._second_levels = has_second_levels(self.link)
+        self._tex2_levels = bool(levels and self._second_levels)
         self._tex2_size, self._tex2_clamp = (width, height), self._both_ways(clamp)
         self._set(RAST_TEX2_BASE, base)
         self._set(RAST_TEX2_SIZE, width.bit_length() - 1 | (height.bit_length() - 1) << 4
                   | TEX_FORMATS.index(format) << TEX_FORMAT_SHIFT
                   | (TEX_CLAMP_U if self._tex2_clamp[0] else 0) | (TEX_CLAMP_V if self._tex2_clamp[1] else 0)
+                  | (TEX_LEVELS if self._tex2_levels else 0) | (TEX2_TRILINEAR if self._tex2_levels and trilinear else 0)
                   | (TEX2_FILTER if filter else 0) | COMBINES.index(combine) << TEX2_COMBINE_SHIFT)
 
     def _set_tex_size(self):
@@ -1422,7 +1444,7 @@ class Raster:
             raise ValueError("a texture with alpha cannot be drawn, nor its mip levels: pixels are written as RGB565")
         was = (self.base, self.width, self.height, self.morton, self._mode, self._mip, self._level,
                self._sent.get(RAST_TEX_BASE), self._tex_size, self._tex_levels, self._depth_only, self._blend,
-               self._alpha, self._tex_format)
+               self._alpha, self._tex_format, self._mip2, self._level2)
         self.depth(test=False, write=False, only=False)
         self.blend(False)
         self.alpha_test(False)
@@ -1442,6 +1464,7 @@ class Raster:
             self.triangle((w, 0, 0), (w, h, 0), (0, h, 0), uvs=[(width, 0), (width, height), (0, height)])
         self.target(*was[:4])
         self._mip, self._level = was[5:7]
+        self._mip2, self._level2 = was[14:16]
         self._set_lod()
         if was[7] is not None:
             self._set(RAST_TEX_BASE, was[7])
@@ -1482,25 +1505,29 @@ class Raster:
         """Set the counters to 0."""
         self.link.write(RAST_CTRL, CTRL_ZERO)
 
-    def mip(self, on=True, bias=0, level=None):
+    def mip(self, on=True, bias=0, level=None, bias2=0, level2=None):
         """Whether a texture that has its mip levels is drawn with them:
         each pixel from the level whose texels are about a pixel large there.
         `bias` moves the choice: 1 is a level smaller (smoother), -0.5 half
         a level larger (sharper, sparkles sooner). `level` instead names the
         mip level, 0 for the texture itself, whatever the size on the screen.
         (With trilinear() it may have a fraction: 2.5 is half level 2 and
-        half level 3.) Both are to a sixteenth, and from -128 to 127."""
-        for value in (bias, level or 0):
+        half level 3.) Both are to a sixteenth, and from -128 to 127.
+        `bias2` and `level2` are the same for the second texture (texture2());
+        `on` is for both textures."""
+        for value in (bias, level or 0, bias2, level2 or 0):
             if not -128 <= value <= 127:
                 raise ValueError("a LOD bias or a mip level is from -128 to 127")
         self._mip = bias if on else None
         self._level = level if on else None
+        self._mip2, self._level2 = (bias2, level2) if on else (0, None)
         self._set_lod()
 
     def _set_lod(self):
-        """The register for the LOD bias or the fixed level."""
-        lod = self._mip or 0 if self._level is None else self._level
-        self._set(RAST_TEX_LOD, (LOD_FIXED if self._level is not None else 0) | round(16 * lod) & 0xFFF)
+        """The register for the LOD biases or the fixed levels."""
+        def word(bias, level):
+            return (LOD_FIXED if level is not None else 0) | round(16 * (bias or 0 if level is None else level)) & 0xFFF
+        self._set(RAST_TEX_LOD, word(self._mip, self._level) | word(self._mip2, self._level2) << LOD_SECOND)
 
     def trilinear(self, on=True):
         """Trilinear filtering: whether a pixel is a mix of two mip levels
@@ -1508,7 +1535,7 @@ class Raster:
         taken from one: no line where one level gives way to the next. For
         a texture that has its mip levels and is drawn with them (see
         mip()); a pixel then takes the FPGA two clocks, and twice the
-        texels."""
+        texels. (The second texture's is an argument of texture2().)"""
         self._set_mode((MODE_TRILINEAR,), (on,))
 
     def filter(self, on=True):
@@ -1658,7 +1685,7 @@ class Raster:
             uvs2 = [tuple(round(part * 256) / 256 for part in uv) for uv in uvs2]
         if uvs is None:
             ws = None
-        mip = self._mip if uvs is not None and self._tex_levels else None
+        mip = self._mip if uvs is not None and (self._tex_levels or uvs2 is not None and self._tex2_levels) else None
         if mip is not None and self._mode & MODE_TRILINEAR:
             # (For "pc_setup"; the FPGA's triangle setup does the same.) The
             # LOD is worked out for a pixel that takes the nearest mip
@@ -2524,7 +2551,8 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
     pixel_alpha = has_alpha_test(link)                                 #   nor an alpha for each pixel,
     scissoring, clamping = has_scissor(link), has_clamp(link)          #   a scissor rectangle, clamped textures,
     blend_modes = BLEND_MODES if has_blend_modes(link) else BLEND_MODES[:2]   #   more than two blend modes,
-    two_textures = has_two_textures(link)                                     #   or a second texture on a pixel
+    two_textures = has_two_textures(link)                                     #   a second texture on a pixel,
+    second_levels = has_second_levels(link)                                   #   or mip levels for that
 
     class Both:
         """Register writes go to the board and to the models, and memory
@@ -2599,7 +2627,8 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
                 r.texture(texture_at, (across, down), filter=rng.random() < 0.5, levels=rng.random() < 0.7,
                           format=rng.choice(TEX_FORMATS) if pixel_alpha else "rgb565",
                           clamp=(rng.random() < 0.4, rng.random() < 0.4) if clamping else False)
-                r.mip(rng.random() < 0.9, bias=rng.choice([0, 0, 0, -1, 1.5]))
+                r.mip(rng.random() < 0.9, bias=rng.choice([0, 0, 0, -1, 1.5]),
+                      **(dict(bias2=rng.choice([0, 0, -1.25, 2]), level2=rng.choice([None, None, None, 0.5, 3])) if second_levels else {}))
                 r.trilinear(rng.random() < 0.5)
             elif pick < 0.08:
                 r.depth(test=rng.random() < 0.7, write=rng.random() < 0.7)
@@ -2636,7 +2665,8 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
                 else:
                     r.texture2(texture_at + TEX_BLOCK * rng.randrange(1024), (1 << rng.randrange(8), 1 << rng.randrange(8)),
                                 filter=rng.random() < 0.7, combine=rng.choice(COMBINES), format=rng.choice(TEX_FORMATS),
-                                clamp=(rng.random() < 0.4, rng.random() < 0.4))
+                                clamp=(rng.random() < 0.4, rng.random() < 0.4),
+                                **(dict(levels=rng.random() < 0.7, trilinear=rng.random() < 0.5) if second_levels else {}))
             elif fmt == "indexed" and rng.random() < 0.25:
                 # Vertices that triangles share: loaded once, with any of
                 # colours, texture coordinates and distances, and drawn

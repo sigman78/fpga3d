@@ -221,11 +221,13 @@ same Q (S2 and T2).
     TEX2_BASE   its address, a multiple of 64
     TEX2_SIZE   [3:0], [7:4] its width's and height's logarithms, [10:9] its
                 texel format, [11] and [12] clamp u2 and v2: all as in
-                TEX_SIZE. [8] is 0: it has no mip levels, and a pixel takes
-                it from level 0 whatever its LOD
+                TEX_SIZE. [8] its mip levels follow it: with mip levels on
+                (mode bit 7) it is drawn with them, see below
                 [13] it has bilinear filtering (mode bit 5 is the first
                 texture's alone)
                 [15:14] the combine mode, below ([16] is 0: kept free for more)
+                [17] trilinear filtering of this one (mode bit 10 is the first
+                texture's alone)
 
 Each of red, green and blue of the first texture there, after filtering of
 either kind, is combined with the second one's:
@@ -238,8 +240,15 @@ either kind, is combined with the second one's:
 
 and what comes out takes the place of the texture's colour in all that
 follows. The texture's alpha is the first one's; the second's is not used.
-The second texture's texels are asked for after the first one's (after both
-mip levels', with trilinear filtering).
+The second texture's texels are asked for after the first one's (each of the
+two: its own level's and then, with trilinear filtering, the next one's).
+
+The second texture's mip levels (docs/second-texture-mip-levels.md) are
+chosen as the first one's are ("Mip levels" below), by a triangle LOD of its
+own, which triangle setup makes of S2, T2 and Q; TEX_LOD has a LOD bias or a
+fixed level for it. A list of edge parameters and gradients (mode bit 11 off)
+has no word for it: the triangle LOD is then the lowest there is, and the
+level 0, or the fixed one.
 
 Fog
 ---
@@ -379,6 +388,7 @@ the list. The register TEX_LOD changes the choice:
                triangle setup adds to the triangle LOD; or, with
                [12] a fixed level: this is the LOD of every pixel, whatever
                its Q and the triangle LOD, in every kind of list
+               [27:16], [28] the same two for the second texture
 
 u and v then count in texels of that level: both are shifted right by the
 level before anything else is done with them.
@@ -565,10 +575,13 @@ CAP_SCISSOR = 1 << 6     # SCISSOR_MIN, SCISSOR_MAX
 CAP_CLAMP = 1 << 7       # TEX_SIZE bits 11 and 12: clamped texture coordinates
 CAP_BLEND_MODES = 1 << 8  # BLEND bit 10: the multiplying and the premultiplied blend modes
 CAP_TWO_TEXTURES = 1 << 9  # MODE bit 13, TEX2_BASE, TEX2_SIZE: a second texture on a pixel
-TEX_LOD = 0x80           # [11:0] the LOD bias or the fixed level, signed, in sixteenths of a level; [12] it is a fixed level
+TEX_LOD = 0x80           # [11:0] the LOD bias or the fixed level, signed, in sixteenths of a level; [12] it is a fixed level;
+                         #   [27:16] and [28] the same for the second texture
 LOD_FIXED = 1 << 12
-TEX_LOD_MASK = 0x1FFF
-CAPS_ALL = 0x3FF         # this model has all of them, unless it is made without the last
+TEX_LOD_MASK = 0x1FFF1FFF
+LOWEST_LOD = 0x8000      # the triangle LOD where there is none to be had: level 0
+CAP_SECOND_LEVELS = 1 << 10  # TEX2_SIZE bits 8 and 17, TEX_LOD bits 28 to 16: mip levels for the second texture
+CAPS_ALL = 0x7FF         # this model has all of them, unless it is made without the last two
 SCISSOR_MIN = 0x60       # the scissor rectangle: [10:0] its left column, [26:16] its top row
 SCISSOR_MAX = 0x64       #   [10:0] the first column right of it, [26:16] the first row below it
 SCISSOR_MASK = 0x07FF07FF
@@ -615,6 +628,7 @@ TEX_RGB565, TEX_ARGB1555, TEX_ARGB4444 = range(3)
 TEX_CLAMP_U = 1 << 11    # TEX_SIZE: u is clamped at the texture's edges, not wrapped around
 TEX_CLAMP_V = 1 << 12    #   and v
 TEX2_FILTER = 1 << 13    # TEX2_SIZE: bilinear filtering of the second texture
+TEX2_TRILINEAR = 1 << 17  #   trilinear filtering of it
 TEX2_COMBINE_SHIFT = 14  #   and how the two are combined, two bits:
 COMBINE_MODULATE, COMBINE_MODULATE_2X, COMBINE_ADD, COMBINE_ADD_SIGNED = range(4)
 TEX_BLOCK = 64           # words the hardware fetches at a time; TEX_BASE is a multiple of it
@@ -1170,9 +1184,10 @@ class TextureState:
         self.nu, self.nv = min(value & 0xF, tex_bits), min((value >> 4) & 0xF, tex_bits)
         self.format = (value >> TEX_FORMAT_SHIFT) & 3
         self.clamp = value & (TEX_CLAMP_U | TEX_CLAMP_V)
+        self.levels = bool(value & TEX_LEVELS)
 
     def size_word(self):
-        return self.nu | self.nv << 4 | self.format << TEX_FORMAT_SHIFT | self.clamp
+        return self.nu | self.nv << 4 | (TEX_LEVELS if self.levels else 0) | self.format << TEX_FORMAT_SHIFT | self.clamp
 
 
 class RasterModel:
@@ -1182,7 +1197,8 @@ class RasterModel:
         `two_textures`: whether the design has a second texture on a pixel."""
         self.has_two = two_textures
         self.tex1, self.tex2 = TextureState(), TextureState()      # the texture, and the second one
-        self.tex2_bits = 0               # TEX2_FILTER, and the combine mode
+        self.tex2_bits = 0               # TEX2_FILTER, TEX2_TRILINEAR, and the combine mode
+        self.second_lod = LOWEST_LOD     # the triangle LOD for the second texture (it is not in the list)
         self.tex_lod = 0                 # the LOD bias, or a fixed level
         self.mem = mem
         self.rejected = 0                 # triangles rejected by edge setup (no register: for the tests)
@@ -1234,8 +1250,11 @@ class RasterModel:
         self.params[:P_Z] = head
         if self.mode & MODE_TEXTURE and self.mode & MODE_MIP:
             both = lambda at: [self.params[k] | self.params[k + 1] << 16 for k in range(at, at + 6, 2)]  # noqa: E731
-            stq = both(P_U), both(P_V), both(P_Q) if self.mode & MODE_PERSP else [Q_ONE] * 3
-            self.params[P_LOD] = triangle_lod_word(verts, stq, not self.mode & MODE_TRILINEAR, self.tex_lod)
+            q = both(P_Q) if self.mode & MODE_PERSP else [Q_ONE] * 3
+            self.params[P_LOD] = triangle_lod_word(verts, (both(P_U), both(P_V), q), not self.mode & MODE_TRILINEAR, self.tex_lod)
+            if two_textures_on(self.mode):
+                self.second_lod = triangle_lod_word(verts, (both(P_U2), both(P_V2), q), not self.tex2_bits & TEX2_TRILINEAR,
+                                                    self.tex_lod >> 16)
         for place, per_vertex, half in vertex_attrs(self.params, self.mode):
             self.params[place:place + 6] = attr_setup_words(verts, head, per_vertex, half)
         self._triangle()
@@ -1280,12 +1299,11 @@ class RasterModel:
             self.tex1.base = value & MASK & -TEX_BLOCK
         elif addr == TEX_SIZE:
             self.tex1.set_size(value, self.tex_bits)
-            self.tex1.levels = bool(value & TEX_LEVELS)
         elif addr == TEX2_BASE and self.has_two:
             self.tex2.base = value & MASK & -TEX_BLOCK
         elif addr == TEX2_SIZE and self.has_two:
-            self.tex2.set_size(value, self.tex_bits)      # (bit 8 is not kept: it has no mip levels)
-            self.tex2_bits = value & (TEX2_FILTER | 3 << TEX2_COMBINE_SHIFT)
+            self.tex2.set_size(value, self.tex_bits)
+            self.tex2_bits = value & (TEX2_FILTER | TEX2_TRILINEAR | 3 << TEX2_COMBINE_SHIFT)
         elif addr == TEX_LOD:
             self.tex_lod = value & TEX_LOD_MASK
         elif addr == SCISSOR_MIN:
@@ -1300,6 +1318,7 @@ class RasterModel:
                 if self.mode & MODE_SETUP:
                     self._setup()
                 else:
+                    self.second_lod = LOWEST_LOD          # (this list has no word for it)
                     self._triangle()
             else:
                 self.count = next_place(self.count, self.mode)
@@ -1352,13 +1371,13 @@ class RasterModel:
             COLOR: self.color,
             FOG_COLOR: self.fog_color,
             TEX_BASE: self.tex1.base,
-            TEX_SIZE: self.tex1.size_word() | (TEX_LEVELS if self.tex1.levels else 0),
+            TEX_SIZE: self.tex1.size_word(),
             TEX2_BASE: self.tex2.base,
             TEX2_SIZE: self.tex2.size_word() | self.tex2_bits,
             TEX_LOD: self.tex_lod,
             SCISSOR_MIN: self.scissor_min,
             SCISSOR_MAX: self.scissor_max,
-            CAPS: VERSION << 24 | (CAPS_ALL if self.has_two else CAPS_ALL & ~CAP_TWO_TEXTURES),
+            CAPS: VERSION << 24 | (CAPS_ALL if self.has_two else CAPS_ALL & ~(CAP_TWO_TEXTURES | CAP_SECOND_LEVELS)),
             LIMITS: self.tex_bits | self.cache_sets << 4 | (VTX_COUNT.bit_length() - 1) << 8
                     | (TEX_BLOCK.bit_length() - 1) << 12,
             DEPTH_WORDS_REG: len(self.depth),
@@ -1430,14 +1449,10 @@ class RasterModel:
                 return
         texel = None
         if texture:
-            points, frac = self.texture_points(here)
-            texel = self.texel(*points[0])
-            if len(points) == 2:
-                other = self.texel(*points[1])
-                texel = [own + (((smaller - own) * frac) >> 4) for own, smaller in zip(texel, other)]
+            texel = self.texture_colour(here)
             if two_textures_on(self.mode):
-                other = self.texel(*self.second_point(here), second=True)
-                texel = [combined(a, b, self.tex2_bits >> TEX2_COMBINE_SHIFT) for a, b in zip(texel[:3], other)] + texel[3:]
+                other = self.texture_colour(here, second=True)
+                texel = [combined(a, b, self.tex2_bits >> TEX2_COMBINE_SHIFT & 3) for a, b in zip(texel[:3], other)] + texel[3:]
         # The pixel's alpha, and the alpha test: the same three bits, for
         # the alpha against the reference value.
         alpha, ref = self.blend_state & 0xFF, self.alpha_state & 0xFF
@@ -1472,48 +1487,49 @@ class RasterModel:
         self.mem[addr] = to565(*parts, x, row, bool(self.mode & MODE_DITHER))
         self.counters[WRITTEN] += 1
 
-    def texture_point(self, here):
-        """A pixel's texture coordinates, from its interpolants: u, v and
-        the mip level, as texel() takes them."""
-        q = here[-1] if self.mode & MODE_PERSP else Q_ONE
-        last = self.last_level if self.mode & MODE_MIP and self.tex1.levels else 0
-        base, fixed = self.level_from()
-        return (*perspective(here[-3], here[-2], q), mip_level(q, base, last, fixed))
+    def last_level(self, second=False):
+        """The last mip level that the texture (or with `second` the second
+        one) is drawn from: 0 without mip levels, or else the one of one texel."""
+        tex = self.tex2 if second else self.tex1
+        return max(tex.nu, tex.nv) if self.mode & MODE_MIP and tex.levels else 0
 
-    def level_from(self):
+    def level_from(self, second=False):
         """What a pixel's LOD is made from, as mip_lod() takes it: the
         triangle LOD and False, or the fixed level and True."""
-        if self.tex_lod & LOD_FIXED:
-            return signed12(self.tex_lod) & M16, True
-        return self.params[P_LOD], False
+        settings = self.tex_lod >> 16 if second else self.tex_lod
+        if settings & LOD_FIXED:
+            return signed12(settings) & M16, True
+        return self.second_lod if second else self.params[P_LOD], False
 
-    def second_point(self, here):
-        """A pixel's second texture coordinates, u2 and v2."""
-        return perspective(here[-5], here[-4], here[-1] if self.mode & MODE_PERSP else Q_ONE)
-
-    @property
-    def last_level(self):
-        """The texture's last mip level, of one texel."""
-        return max(self.tex1.nu, self.tex1.nv)
-
-    def two_levels(self):
-        """Whether trilinear filtering is on: pixels take their texture
+    def two_levels(self, second=False):
+        """Whether the texture has trilinear filtering: pixels take its
         colour from two mip levels."""
-        return bool(self.mode & MODE_TRILINEAR and self.mode & MODE_MIP and self.tex1.levels)
+        on = self.tex2_bits & TEX2_TRILINEAR if second else self.mode & MODE_TRILINEAR
+        return bool(on and self.mode & MODE_MIP and (self.tex2 if second else self.tex1).levels)
 
-    def texture_points(self, here):
-        """The texture coordinates that a pixel's colour is taken from, each
-        with its mip level as texel() takes it, in the order in which they
-        are asked for: one, or with trilinear filtering the pixel's own
-        level and the next. And how far the pixel is from the first towards
-        the second, in sixteenths."""
-        if not self.two_levels():
-            return [self.texture_point(here)], 0
+    def texture_points(self, here, second=False):
+        """The texture coordinates that a pixel's colour is taken from, from
+        its interpolants, each with its mip level as texel() takes it, in the
+        order in which they are asked for: one, or with trilinear filtering
+        the pixel's own level and the next. And how far the pixel is from the
+        first towards the second, in sixteenths. `second`: in the second
+        texture."""
         q = here[-1] if self.mode & MODE_PERSP else Q_ONE
-        base, fixed = self.level_from()
-        own, smaller, frac = mip_levels(q, base, self.last_level, fixed)
-        u, v = perspective(here[-3], here[-2], q)
+        u, v = perspective(*(here[-5:-3] if second else here[-3:-1]), q)
+        base, fixed = self.level_from(second)
+        own, smaller, frac = mip_levels(q, base, self.last_level(second), fixed)
+        if not self.two_levels(second):
+            return [(u, v, own)], 0
         return [(u, v, own), (u, v, smaller)], frac
+
+    def texture_colour(self, here, second=False):
+        """A pixel's colour and alpha from the texture, or the second one."""
+        points, frac = self.texture_points(here, second)
+        colour = self.texel(*points[0], second)
+        if len(points) == 2:
+            other = self.texel(*points[1], second)
+            colour = [own + (((smaller - own) * frac) >> 4) for own, smaller in zip(colour, other)]
+        return colour
 
     def filtered(self, second=False):
         """Whether the texture (or with `second` the second one) has bilinear
@@ -1640,8 +1656,8 @@ class CachedRasterModel(RasterModel):
             two = two_textures_on(self.mode)
             for point in self.texture_points(here)[0]:
                 self.looked_up(self._blocks(self.texels_around(*point)[0]), 0 if two else None)
-            if two:
-                self.looked_up(self._blocks(self.texels_around(*self.second_point(here), second=True)[0]), 1)
+            for point in self.texture_points(here, second=True)[0] if two else ():
+                self.looked_up(self._blocks(self.texels_around(*point, second=True)[0]), 1)
         super()._pixel(x, row, here, shade, texture)
 
     @staticmethod

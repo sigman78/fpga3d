@@ -34,21 +34,26 @@
 //   LOGS      16      log2 of `most`, then of the area
 //   ADD       3       the sum
 //
+// There are two of these units: one for the texture and, with ST_AT 62, one for
+// the second texture, whose S and T come later in the list. Q is the same for both.
+//
 // 114 clocks from `go` to `wr`. Edge setup takes 148 and more for a triangle
 // that is drawn, and attribute setup 40 after it with a texture.
 //
 // A product's way: the multiplier's inputs (`ma`, `mb`), its product (`p`),
 // the sum (`acc`), and a finished sum in `held` for two clocks: in the
 // first it is looked at, in the second it is stored. `ctl` goes with it.
-module rast_triangle_lod (
+module rast_triangle_lod #(
+    parameter logic [6:0] ST_AT = 7'd43      // S's first place in the list; S and T are 12 words from there
+) (
     input  logic        clk,
     input  logic        rst,       // synchronous, active high
 
-    // The list, as it is written; places 43 to 60 are kept. The last word is
-    // in the clock of `go` at the latest, and none from then to `wr`. Places 43
-    // and 57 are read first and must be there a clock earlier. (No list ends at
-    // 43 with texture on; one that ends at 57 is without perspective, and Q is
-    // not looked at.)
+    // The list, as it is written; places ST_AT to ST_AT + 11 and 55 to 60 are
+    // kept. The last word is in the clock of `go` at the latest, and none from
+    // then to `wr`. Places ST_AT and 57 are read first and must be there a
+    // clock earlier. (No list with texture on ends at 43, none at 57 or 62: one with
+    // two textures ends at 73.)
     input  logic        list_we,
     input  logic [6:0]  list_at,
     input  logic [15:0] list_word,
@@ -86,9 +91,9 @@ module rast_triangle_lod (
 
     always_ff @(posedge clk) begin
         in_word <= list_word;
-        in_st   <= list_we && list_at >= 7'd43 && list_at < 7'd55;
+        in_st   <= list_we && list_at >= ST_AT && list_at < ST_AT + 7'd12;
         in_q    <= list_we && list_at >= 7'd55 && list_at < 7'd61;
-        in_at   <= (list_at < 7'd55) ? 4'(list_at - 7'd43) : 4'(list_at - 7'd55);
+        in_at   <= (list_at >= 7'd55 && list_at < 7'd61) ? 4'(list_at - 7'd55) : 4'(list_at - ST_AT);
         if (in_st) st_mem[in_at]     <= in_word;
         if (in_q)  q_mem[in_at[2:0]] <= in_word;
     end

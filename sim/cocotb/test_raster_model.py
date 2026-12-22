@@ -2024,7 +2024,7 @@ def test_capabilities():
     caps = raster.capabilities(link)
     assert link.sent == []                                          # nothing was written
     assert caps == raster.Capabilities(2, frozenset(raster.CAPABILITIES), 256, 1024, 256, 64, rm.DEPTH_WORDS)
-    assert model.read(rm.CAPS) == 0x020003FF and model.read(rm.LIMITS) == 0x6808 | rm.CACHE_SETS << 4
+    assert model.read(rm.CAPS) == 0x020007FF and model.read(rm.LIMITS) == 0x6808 | rm.CACHE_SETS << 4
     for addr in (rm.CAPS, rm.LIMITS, rm.DEPTH_WORDS_REG):          # read only
         before = model.read(addr)
         model.write(addr, 0x5A5A5A5A)
@@ -2033,9 +2033,10 @@ def test_capabilities():
     assert raster.capabilities(ModelLink(small))[2:] == (32, 16, 256, 64, 3000)
     assert raster.format_of(link) == "indexed" and all(
         ask(link) for ask in (raster.has_depth_state, raster.has_blend, raster.has_alpha_test,
-                              raster.has_scissor, raster.has_clamp, raster.has_blend_modes, raster.has_two_textures))
+                              raster.has_scissor, raster.has_clamp, raster.has_blend_modes, raster.has_two_textures,
+                              raster.has_second_levels))
     text = raster.capabilities_text(caps)
-    assert "version 2" in text and text.count("yes") == 10 and "76800 words" in text and "NOT" not in text
+    assert "version 2" in text and text.count("yes") == 11 and "76800 words" in text and "NOT" not in text
     assert all("NOT this library's" in raster.capabilities_text(caps._replace(version=other)) for other in (0, 1, 3))
 
 
@@ -2450,17 +2451,18 @@ def test_lod_bias_and_fixed_level_register():
     model = rm.RasterModel({})
     assert model.read(rm.TEX_LOD) == 0
     model.write(rm.TEX_LOD, 0xFFFFFFFF)
-    assert model.read(rm.TEX_LOD) == 0x1FFF
+    assert model.read(rm.TEX_LOD) == 0x1FFF1FFF
     for way in FORMATS:
         mem = CountingMemory()
         model = rm.RasterModel(mem)
         model.write(rm.TEX_LOD, 0x1234)
         r = raster.Raster(ModelLink(model), 0, 64, 48, way)
         assert model.read(rm.TEX_LOD) == 0                                    # a new Raster puts it back
-        for (args, word) in (({"bias": 1.5}, 24), ({"bias": -1}, 0xFF0), ({"level": 2.5}, 0x1028), ({"level": 0, "bias": 3}, 0x1000), ({}, 0)):
+        for (args, word) in (({"bias": 1.5}, 24), ({"bias": -1}, 0xFF0), ({"level": 2.5}, 0x1028), ({"level": 0, "bias": 3}, 0x1000),
+                             ({"bias2": -1.25, "level": 1}, 0x0FEC1010), ({"bias": 1, "level2": 3.5}, 0x10380010), ({}, 0)):
             r.mip(**args)
             assert model.read(rm.TEX_LOD) == word, args
-        for wrong in ({"bias": 128}, {"bias": -129}, {"level": 200}):
+        for wrong in ({"bias": 128}, {"bias": -129}, {"level": 200}, {"bias2": 128}, {"level2": -129}):
             with pytest.raises(ValueError):
                 r.mip(**wrong)
         levels = [[[1000 * n + 7] * (16 >> n) for _ in range(16 >> n)] for n in range(5)]
@@ -4320,29 +4322,44 @@ def test_a_white_second_texture_changes_nothing(persp):
 def test_the_second_texture_is_drawn_as_the_first_would_be(persp):
     """Over a white first texture, which leaves of the product only the
     second: each colour as when that is drawn alone, with its own size,
-    format, filtering and clamping, whatever the first one's are."""
+    format, filtering, clamping, mip levels, trilinear filtering, LOD bias
+    and fixed level, whatever the first one's are. (Edge parameters and
+    gradients have no triangle LOD for it: there only a fixed level.)"""
     rng = random.Random(511 + persp)
-    drawn = 0
+    drawn, levels_seen = 0, set()
     for n in range(60):
         seed, ways = rng.getrandbits(32), []
         for second in (False, True):
             again = random.Random(seed)
             mem, model, link, r = setup(40, 30)
             nu, nv = again.randrange(9), again.randrange(9)
-            put_random_texels(link.mem_write, again, 0x4000, nu, nv)
+            put_random_texels(link.mem_write, again, 0x4000, nu, nv, levels=True)
             link.mem_write(0x20000, [0xFFFF] * 0x600)
+            levels, trilinear = again.random() < 0.8, again.random() < 0.5
+            fixed = again.choice([None, None, 0, 1.5, 3])
+            if FORMAT == "pc_setup" and fixed is None:
+                levels = False
+            bias, other = again.choice([0, 0, -1, 2.25]), dict(bias=again.choice([0, 3]), level=again.choice([None, 2.5]))
             r.clear_depth()
             given = dict(size=(1 << nu, 1 << nv), filter=again.random() < 0.6, format=again.choice(raster.TEX_FORMATS),
                          clamp=(again.random() < 0.4, again.random() < 0.4))
             walls = dict(size=(1 << again.randrange(6), 1 << again.randrange(6)), filter=again.random() < 0.5,
                          levels=again.random() < 0.5, clamp=again.random() < 0.3)
             r.dither(again.random() < 0.5)
-            r.trilinear(again.random() < 0.5)
+            wall_trilinear = again.random() < 0.5
             if second:
                 r.texture(0x20000, **walls)
-                r.texture2(0x4000, **given)
+                r.texture2(0x4000, **given, levels=levels, trilinear=trilinear)
+                r.trilinear(wall_trilinear)
+                r.mip(**other, bias2=bias, level2=fixed)
             else:
-                r.texture(0x4000, **given)
+                r.texture(0x4000, **given, levels=levels)
+                r.trilinear(trilinear)
+                r.mip(bias=bias, level=fixed)
+            if second:
+                chosen = model.texture_points
+                model.texture_points = lambda here, second=False, chosen=chosen: [
+                    out := chosen(here, second), second and levels_seen.update(level for _u, _v, level in out[0])][0]
             for _ in range(3):
                 points = [(again.uniform(-10, 50), again.uniform(-10, 40), again.randrange(65536)) for _ in range(3)]
                 uvs, light = ([(again.uniform(-reach, reach), again.uniform(-reach, reach)) for _ in range(3)] for reach in (300, 90))
@@ -4353,7 +4370,7 @@ def test_the_second_texture_is_drawn_as_the_first_would_be(persp):
             ways.append({at: mem.get(at, 0) for at in range(40 * 30)})
             drawn += second and model.counters[rm.WRITTEN]
         assert ways[0] == ways[1], n
-    assert drawn > 15000
+    assert drawn > 15000 and levels_seen >= (set(range(4)) if FORMAT == "pc_setup" else set(range(7)))
 
 
 @once
@@ -4451,12 +4468,12 @@ def test_the_second_textures_registers():
         assert model.read(addr) == 0 or addr == rm.MODE
         model.write(addr, value)
         today.write(addr, value)
-    assert model.read(rm.TEX2_BASE) == 0xFFFFC0 and model.read(rm.TEX2_SIZE) == 0xFE88 and model.read(rm.MODE) == 0x2FFF
+    assert model.read(rm.TEX2_BASE) == 0xFFFFC0 and model.read(rm.TEX2_SIZE) == 0x2FF88 and model.read(rm.MODE) == 0x2FFF
     assert today.read(rm.TEX2_BASE) == today.read(rm.TEX2_SIZE) == 0 and today.read(rm.MODE) == 0x0FFF
-    assert today.read(rm.CAPS) == 2 << 24 | 0x1FF and "two_textures" not in raster.capabilities(ModelLink(today)).has
+    assert today.read(rm.CAPS) == 2 << 24 | 0x1FF and not {"two_textures", "second_levels"} & raster.capabilities(ModelLink(today)).has
     assert model.read(rm.TEX_SIZE) == model.read(rm.TEX_BASE) == 0 and model.read(0x74) == 0
     model.write(rm.TEX_SIZE, 0x166)
-    assert model.read(rm.TEX2_SIZE) == 0xFE88
+    assert model.read(rm.TEX2_SIZE) == 0x2FF88
 
 
 @once
@@ -4500,6 +4517,102 @@ def test_the_split_texture_cache():
     assert model.fetched == [4096, 4097, 5120] and r.fetches() == 3
     r.triangle(*square, uvs=uvs)                                        # one texture again: its blocks are where they were
     assert asked[-1][0] is None and r.fetches() == 3
+    # The second texture with trilinear filtering: two of its levels, after the first one's.
+    for first, order in ((True, [0, 0, 1, 1]), (False, [0, 1, 1])):
+        asked.clear()
+        r.trilinear(first)
+        r.mip(level=0.5, level2=1.5)
+        r.texture2(0x40000 + 1024 * rm.TEX_BLOCK, 8, levels=True, trilinear=True)
+        r.triangle(*square, uvs=uvs, uvs2=uvs)
+        assert [half for half, _blocks in asked] == order * pixels
+
+
+def test_the_second_textures_own_level():
+    """Which level each texture is drawn from, where the two are not alike: the
+    second one fine and the first one coarse and the other way round, only
+    one of them with levels, and mip levels off for both. Each level is of one
+    colour. In a list of edge parameters and gradients the second one stays at level 0."""
+    def drawn_from(fine, fine2, levels, levels2, persp, **mip):
+        mem, model, link, r = setup(40, 40)
+        seen = set()
+        texel = model.texel
+        model.texel = lambda u, v, level=0, second=False: seen.add((second, level)) or texel(u, v, level, second)
+        r.texture(0x4000, 64, levels=levels)
+        r.texture2(0x8000, 64, levels=levels2)
+        r.mip(**mip)
+        r.clear_depth()
+        r.triangle((0, 0, 0), (32, 0, 0), (0, 32, 0), uvs=[(0, 0), (32 * fine, 0), (0, 32 * fine)],
+                   uvs2=[(0, 0), (32 * fine2, 0), (0, 32 * fine2)], ws=[5, 5, 5] if persp else None)
+        return {level for second, level in seen if not second}, {level for second, level in seen if second}
+
+    pc = FORMAT == "pc_setup"
+    for persp in (False, True):
+        assert drawn_from(1, 8, True, True, persp) == ({0}, {0 if pc else 3})
+        assert drawn_from(8, 1, True, True, persp) == ({3}, {0})
+        assert drawn_from(4, 16, False, True, persp) == ({0}, {0 if pc else 4})
+        assert drawn_from(4, 16, True, False, persp) == ({2}, {0})
+        assert drawn_from(4, 16, True, True, persp, on=False) == ({0}, {0})
+        assert drawn_from(4, 4, True, True, persp, bias=1, bias2=-1) == ({3}, {0 if pc else 1})
+        assert drawn_from(4, 4, True, True, persp, bias=1, level2=5) == ({3}, {5})
+        assert drawn_from(4, 4, True, True, persp, level=6) == ({6}, {0 if pc else 2})
+
+
+@pytest.mark.parametrize("combine", raster.COMBINES)
+def test_the_second_textures_levels_and_the_combine_mode(combine):
+    """Mip levels and trilinear filtering of the second texture leave the
+    combine mode alone: with all its levels of one colour, the picture is the
+    one without them, and is what that mode makes of the two colours."""
+    import gfx
+
+    first, second = (200, 100, 40), (60, 140, 220)
+    pictures = []
+    for levels, trilinear in ((False, False), (True, False), (True, True)):
+        mem, model, link, r = setup(40, 40)
+        link.mem_write(0x4000, [gfx.rgb(*first)] * 64)
+        link.mem_write(0x8000, [gfx.rgb(*second)] * rm.pyramid_words(4))
+        r.clear_depth()
+        r.texture(0x4000, 8)
+        r.texture2(0x8000, 16, levels=levels, trilinear=trilinear, combine=combine)
+        r.mip(level2=1.5)
+        r.triangle((0, 0, 0), (40, 0, 0), (0, 40, 0), uvs=[(0, 0), (90, 0), (0, 90)], uvs2=[(0, 0), (90, 0), (0, 90)])
+        assert bool(model.read(rm.TEX2_SIZE) & rm.TEX2_TRILINEAR) == trilinear
+        pictures.append({at: mem.get(at, 0) for at in range(40 * 40)})
+    assert pictures[0] == pictures[1] == pictures[2]
+    a, b = (rm.expand565(gfx.rgb(*colour)) for colour in (first, second))
+    want = [{"modulate": lambda a, b: a * (b + 1) >> 8, "modulate2x": lambda a, b: min(255, a * (b + 1) >> 7),
+             "add": lambda a, b: min(255, a + b), "add_signed": lambda a, b: max(0, min(255, a + b - 128))}[combine](*parts)
+            for parts in zip(a, b)]
+    assert pictures[2][0] == gfx.rgb(*want)
+
+
+@once
+def test_the_second_triangle_lod_is_not_left_over():
+    """Edge parameters and gradients after a triangle set up in the FPGA: the
+    second texture is at level 0 again, not at that triangle's level."""
+    mem, model, link, r = setup(40, 40)
+    seen, texel = set(), model.texel
+    model.texel = lambda u, v, level=0, second=False: second and seen.add(level) or texel(u, v, level, second)
+    r.texture(0x4000, 64, levels=True)
+    r.texture2(0x8000, 64, levels=True)
+    for way, level in (("unindexed", 3), ("pc_setup", 0), ("indexed", 3), ("pc_setup", 0)):
+        r.send_as(way)
+        r.clear_depth()
+        seen.clear()
+        r.triangle((0, 0, 0), (32, 0, 0), (0, 32, 0), uvs=[(0, 0), (32, 0), (0, 32)], uvs2=[(0, 0), (256, 0), (0, 256)])
+        assert seen == {level}, way
+
+
+@once
+def test_a_design_without_the_second_textures_levels():
+    """The library asks once, and leaves the levels away."""
+    mem, model, link, r = setup()
+    asked, read = [], link.read
+    link.read = lambda addr: asked.append(addr) or (read(addr) & ~rm.CAP_SECOND_LEVELS if addr == raster.RAST_CAPS else read(addr))
+    r.texture2(0x4000, 64)
+    assert not asked and not model.read(rm.TEX2_SIZE) & rm.TEX_LEVELS          # (light maps: not even asked)
+    for _ in range(3):
+        r.texture2(0x4000, 64, levels=True, trilinear=True)
+    assert asked.count(raster.RAST_CAPS) == 1 and not model.read(rm.TEX2_SIZE) & (rm.TEX_LEVELS | rm.TEX2_TRILINEAR)
 
 
 def test_two_textures_and_the_library():
@@ -4518,8 +4631,10 @@ def test_two_textures_and_the_library():
     assert model.mode & rm.MODE_TWO_TEXTURES
     drawn = textures.room(16)
     link.mem_write(drawn.base, want[:256])
+    r.mip(bias=0.5, level2=2)
     r.make_levels(drawn)
-    assert model.mode & rm.MODE_TWO_TEXTURES
+    assert model.mode & rm.MODE_TWO_TEXTURES and model.read(rm.TEX_LOD) == 0x10200008
+    r.mip()
     levels = [mem[drawn.base + n] for n in range(256, rm.pyramid_words(4))]
     r.texture2(None)
     r.make_levels(drawn)

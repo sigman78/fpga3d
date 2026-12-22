@@ -213,6 +213,9 @@
 //                                    blend modes (RAST_BLEND bit 10)
 //                                [9] a second texture on a pixel (RAST_MODE
 //                                    bit 13, +0x78, +0x7C)
+//                                [10] mip levels and trilinear filtering for
+//                                    the second texture (+0x7C bits 8 and 17,
+//                                    +0x80 bits 28 to 16)
 //   +0x6C RAST_LIMITS    sizes, each the power of two it is:
 //                        [3:0]   the largest texture's side
 //                        [7:4]   the blocks the texture cache keeps
@@ -226,7 +229,8 @@
 //   +0x7C RAST_TEX2_SIZE [3:0], [7:4], [10:9], [11], [12] its width, height,
 //                              texel format and clamping, as in
 //                              RAST_TEX_SIZE. Its alpha is not used
-//                        [8]   not kept, reads 0: it has no mip levels
+//                        [8]   its mip levels follow it, as in
+//                              RAST_TEX_SIZE (docs/second-texture-mip-levels.md)
 //                        [13]  bilinear filtering of this one (RAST_MODE bit
 //                              5 is the first one's alone)
 //                        [15:14] the combine mode: how red, green and blue
@@ -238,6 +242,8 @@
 //                                3 add signed    a + b - 128
 //                              rounded down, stopped at 0 and at 255
 //                        [16]  not kept, reads 0: for more combine modes
+//                        [17]  trilinear filtering of this one (RAST_MODE bit
+//                              10 is the first one's alone)
 // (+0x74 is not used: it is kept for a depth bias.)
 //
 // Mip levels (RAST_MODE bit 7; docs/triangle-lod.md):
@@ -248,6 +254,10 @@
 //                        [12]  a fixed level instead: [11:0] is the LOD of
 //                              every pixel, however near or far, whichever
 //                              way the triangle comes
+//                        [27:16], [28] the same two for the second texture. (In
+//                              a list without triangle setup there is no
+//                              triangle LOD for it: it is drawn from level
+//                              0, or from the fixed level)
 //
 // The parameter words, in order (sim/models/raster_model.py says what the
 // rasteriser does with them, and has the same list as P_ names):
@@ -394,6 +404,8 @@ module rast_regs #(
     output logic                   trilin,     // with mip levels: trilinear filtering
     output logic                   lod_fixed,  // RAST_TEX_LOD [12]: a fixed level,
     output logic signed [11:0]     tex_lod,    //   [11:0] which, or the LOD bias
+    output logic                   lod2_fixed, //   [28], [27:16] the same for the second texture
+    output logic signed [11:0]     tex2_lod,
     output logic                   blend,       // RAST_BLEND [8]: mix pixels with what is in the memory,
     output logic [1:0]             blend_mode,  //   [10:9] the blend mode
     output logic [7:0]             alpha,       //   [7:0]: the constant alpha
@@ -417,7 +429,10 @@ module rast_regs #(
     output logic [1:0]             tex2_format,
     output logic [1:0]             tex2_clamp,
     output logic                   tex2_filter,  // it is filtered,
-    output logic [1:0]             tex2_combine  // and how the two are combined (RAST_TEX2_SIZE [15:14])
+    output logic [1:0]             tex2_combine, // how the two are combined (RAST_TEX2_SIZE [15:14]),
+    output logic                   tex2_levels, // its mip levels follow it,
+    output logic                   tex2_trilin, //   and it has trilinear filtering;
+    output logic [15:0]            second_lod  // and its triangle LOD, which has no place in `params`
 );
     logic [10:0] dst_h;     // the surface's height: for edge setup, and for what the scissor leaves (clip_y1)
 
@@ -449,7 +464,7 @@ module rast_regs #(
     localparam logic [7:0] A_TEX2_SIZE   = 8'h7C;
     localparam logic [7:0] A_TEX_LOD     = 8'h80;
     localparam logic [7:0]  VERSION = 8'd2;            // see RAST_CAPS at the top
-    localparam logic [23:0] CAPS    = 24'h0003FF;      // all ten: none of them can be left out of a build
+    localparam logic [23:0] CAPS    = 24'h0007FF;      // all eleven: none of them can be left out of a build
     localparam int unsigned COUNTERS  = 6;
 
     // The last word of the depth, of the colours, of the texture
@@ -468,6 +483,7 @@ module rast_regs #(
     localparam logic [6:0] LOD      = 7'd61;
     localparam logic [6:0] FIRST_UV2 = 7'd62;     // the second texture's
     localparam logic [6:0] LAST_UV2  = 7'd73;
+    localparam logic [15:0] LOWEST_LOD = 16'h8000;   // level 0 whatever Q is
 
     // An 11-bit size field, stopped at 1024.
     function automatic logic [10:0] size(input logic [10:0] field);
@@ -663,8 +679,36 @@ module rast_regs #(
         .word     (lod_word)
     );
 
+    // The second texture's, in a unit of its own: one after the other in one unit
+    // would take longer than the rest of the setup.
+    logic        lod2_busy, lod2_wr;
+    logic [15:0] lod2_word;
+
+    rast_triangle_lod #(.ST_AT(FIRST_UV2)) u_second_lod (
+        .clk,
+        .rst,
+        .list_we  (param_we),
+        .list_at  (param_at),
+        .list_word(param_word),
+        .go       (edge_go && texture && mip && two_tex && tex2_levels),
+        .stop     (edge_done && edge_reject),
+        .persp,
+        .nearest  (!tex2_trilin),
+        .bias     (lod2_fixed ? 12'sd0 : tex2_lod),
+        .verts    (edge_verts),
+        .area     (edge_area),
+        .busy     (lod2_busy),
+        .wr       (lod2_wr),
+        .word     (lod2_word)
+    );
+
+    always_ff @(posedge clk) begin
+        if (rst || (start_next && !setup_on)) second_lod <= LOWEST_LOD;
+        else if (lod2_wr)                     second_lod <= lod2_word;
+    end
+
     always_ff @(posedge clk) if (!rst) begin
-        assert (!(attr_done && (lod_busy || lod_wr)))
+        assert (!(attr_done && (lod_busy || lod_wr || lod2_busy || lod2_wr)))
             else $error("the drawing starts without its triangle LOD");
         assert (!(lod_wr && param_we && param_at == LOD))
             else $error("two words for the triangle LOD's place in one clock");
@@ -893,6 +937,8 @@ module rast_regs #(
             fog         <= 1'b0;
             trilin      <= 1'b0;
             {lod_fixed, tex_lod} <= '0;
+            {lod2_fixed, tex2_lod} <= '0;
+            {tex2_trilin, tex2_levels} <= '0;
             fog_color   <= '0;
             blend       <= 1'b0;
             blend_mode  <= '0;
@@ -953,12 +999,13 @@ module rast_regs #(
                     tex_format <= bus_wdata[10:9];
                     tex_clamp  <= bus_wdata[12:11];
                 end
-                A_TEX_LOD: {lod_fixed, tex_lod} <= bus_wdata[12:0];
+                A_TEX_LOD: {lod2_fixed, tex2_lod, lod_fixed, tex_lod} <= {bus_wdata[28:16], bus_wdata[12:0]};
                 A_TEX2_BASE: tex2_base <= {bus_wdata[AW-1:BLOCK], BLOCK'(0)};
                 A_TEX2_SIZE: begin
                     tex2_nu     <= side(bus_wdata[3:0]);
                     tex2_nv     <= side(bus_wdata[7:4]);
-                    {tex2_combine, tex2_filter, tex2_clamp, tex2_format} <= bus_wdata[15:9];
+                    {tex2_combine, tex2_filter, tex2_clamp, tex2_format, tex2_levels} <= bus_wdata[15:8];
+                    tex2_trilin <= bus_wdata[17];
                 end
                 A_PARAM: begin
                     param_we   <= 1'b1;
@@ -1035,8 +1082,9 @@ module rast_regs #(
             A_TEX_BASE: bus_rdata = 32'(tex_base);
             A_TEX_SIZE: bus_rdata = {19'd0, tex_clamp, tex_format, tex_levels, tex_nv, tex_nu};
             A_TEX2_BASE: bus_rdata = 32'(tex2_base);
-            A_TEX2_SIZE: bus_rdata = {16'd0, tex2_combine, tex2_filter, tex2_clamp, tex2_format, 1'b0, tex2_nv, tex2_nu};
-            A_TEX_LOD:  bus_rdata = {19'd0, lod_fixed, tex_lod};
+            A_TEX2_SIZE: bus_rdata = {14'd0, tex2_trilin, 1'b0, tex2_combine, tex2_filter, tex2_clamp, tex2_format, tex2_levels,
+                                      tex2_nv, tex2_nu};
+            A_TEX_LOD:  bus_rdata = {3'd0, lod2_fixed, tex2_lod, 3'd0, lod_fixed, tex_lod};
             A_FETCHES:  bus_rdata = fetches;
             default:    bus_rdata = '0;
         endcase

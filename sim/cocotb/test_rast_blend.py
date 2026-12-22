@@ -66,7 +66,7 @@ class Bench:
         dut.blend_mode.value = {"add": 1, "multiply": 2, "premultiplied": 3}.get(mode, 0)
         dut.dither.value = int(dithering)
         dut.in_valid.value = 0
-        dut.req_ready.value = 0
+        dut.read_ready.value = dut.write_ready.value = 0
         dut.rsp_valid.value = 0
         await ClockCycles(dut.clk, 3)
         await FallingEdge(dut.clk)
@@ -95,7 +95,7 @@ class Bench:
             answer = bool(self.answers) and self.answers[0][0] <= self.clock
             dut.rsp_valid.value = int(answer)
             dut.rsp_rdata.value = self.answers.pop(0)[1] if answer else rng.getrandbits(16)
-            dut.req_ready.value = int(rng.random() < self.ready)
+            dut.read_ready.value, dut.write_ready.value = (int(rng.random() < self.ready) for _ in range(2))      # each its own
             if todo and (offering or rng.random() < self.offer):      # what was offered and not taken stays
                 offering = True
                 dut.in_valid.value = 1
@@ -114,7 +114,7 @@ class Bench:
                 todo.pop(0)
                 held += 1
                 offering = False
-            if int(dut.req_valid.value) and int(dut.req_ready.value):
+            if int(dut.req_valid.value) and int((dut.write_ready if int(dut.req_write.value) else dut.read_ready).value):
                 addr = int(dut.req_addr.value)
                 if int(dut.req_write.value):
                     self.writes.append((addr, int(dut.req_wdata.value)))

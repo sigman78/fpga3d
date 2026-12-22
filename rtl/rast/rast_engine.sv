@@ -113,15 +113,18 @@
 // Two textures (`two_tex`, with texture). A pixel then has a colour from
 // each of two textures, combined into one. There is still one way to the
 // texels, so the pixel goes through once more, after its visit or its two
-// for the first texture: a visit for the second texture (`second`). It
+// for the first texture: a visit for the second texture (`second`), or two if that
+// has trilinear filtering, which work as the first one's two do. It
 // divides S2 and T2, and what is said about a texture (its address, sizes,
 // format, filtering, clamping) is chosen for each visit where it is used,
-// out of registers a stage before. The second texture has no mip levels:
-// its visit is always at level 0. The first texture's last visit ends after
+// out of registers a stage before. The second texture's mip level goes by a
+// triangle LOD of its own. The first texture's last visit ends after
 // stage 33, where its colour and alpha are kept; the second texture's is
 // combined with them in stages 34 and 35 and goes on. (That it belongs to
-// them is as for trilinear filtering.) So a pixel costs two clocks, or three
-// with trilinear filtering. The texture cache is split between the two
+// them is as for trilinear filtering.) So a pixel costs two clocks, and one more
+// for each of the two with trilinear filtering. With it on the second texture two visits can
+// end in one clock: the first texture's last, after stage 33, and the
+// second's own level's behind it, at stage 33. The texture cache is split between the two
 // meanwhile: `lk_top` says for each word in which half its block has its place.
 //
 // When the cache does not have a texel. A pixel leaves the queue for good
@@ -191,6 +194,8 @@ module rast_engine #(
     input  logic                 trilin,     // with mip levels: trilinear filtering
     input  logic                 lod_fixed,  // with mip levels: every pixel's LOD is
     input  logic signed [11:0]   tex_lod,    //   this, in sixteenths of a level
+    input  logic                 lod2_fixed, // the same for the second texture
+    input  logic signed [11:0]   tex2_lod,
     input  logic                 morton,     // the surface is in Morton order
     input  logic                 fog,
     input  logic [15:0]          color,
@@ -215,6 +220,9 @@ module rast_engine #(
     input  logic [1:0]           tex2_format,
     input  logic [1:0]           tex2_clamp,
     input  logic                 tex2_filter,
+    input  logic                 tex2_levels, // with `mip`: it has its mip levels,
+    input  logic                 tex2_trilin, //   and trilinear filtering
+    input  logic [15:0]          second_lod,  // its triangle LOD (the first one's is in `params`)
     input  logic [1:0]           tex2_combine, // how the two make one colour: 0 their product, 1 twice that, 2 their
                                                //   sum, 3 that less 128
     output logic                 working,
@@ -330,12 +338,13 @@ module rast_engine #(
     wire signed [15:0] x_to   = $signed({5'd0, clip_x1});     // the first after the last
 
     // How often a pixel goes into the pipeline: once; once more, with `up`,
-    // for the next mip level with trilinear filtering; and once more, with
-    // `second`, for the second texture. The walk moves on after the last.
+    // for the next mip level with trilinear filtering; and with `second` once
+    // or twice more, for the second texture. The walk moves on after the last.
     wire  levels2 = trilin && texture && mip && tex_levels;
     wire  duo     = two_tex && texture;
+    wire  second2 = tex2_trilin && duo && mip && tex2_levels;     // (`levels2` for the second texture)
     logic up, second;                // which visit is next: neither, for the first
-    wire  to_up     = levels2 && !up && !second;
+    wire  to_up     = (second ? second2 : levels2) && !up;
     wire  to_second = duo && !second && !to_up;
     wire  last_visit = !to_up && !to_second;
 
@@ -410,7 +419,7 @@ module rast_engine #(
         if (rst) state <= S_IDLE;
 
         if (rst || start) {up, second} <= 2'b00;
-        else if (emit)    {up, second} <= {to_up, to_second};
+        else if (emit)    {up, second} <= {to_up, to_second || (second && to_up)};
     end
 
     // ---- the interpolants: the attributes across the triangle -----------------------
@@ -477,14 +486,29 @@ module rast_engine #(
     logic [3:0]  level_div;                     // the level: 0 is the texture itself
     logic [3:0]  frac_div;                      // sixteenths of the way to the next level
 
+    // What the level is chosen by, for each texture, in registers here: they
+    // come from the register block and the list, and do not change while a triangle is drawn.
+    logic [15:0] base_one, base_two;            // the triangle LOD or the fixed level
+    logic        fixed_one, fixed_two;
+    logic [3:0]  last_one, last_two;            // the last level
+
+    always_ff @(posedge clk) begin
+        base_one  <= lod_fixed  ? 16'(tex_lod)  : p_lod;
+        base_two  <= lod2_fixed ? 16'(tex2_lod) : second_lod;
+        fixed_one <= lod_fixed;
+        fixed_two <= lod2_fixed;
+        last_one  <= !(mip && tex_levels)  ? 4'd0 : (tex_nu > tex_nv)   ? tex_nu  : tex_nv;
+        last_two  <= !(mip && tex2_levels) ? 4'd0 : (tex2_nu > tex2_nv) ? tex2_nu : tex2_nv;
+    end
+
     rast_persp u_persp (
         .clk  (clk),
         .s    (second ? s2 : s),
         .t    (second ? t2 : t),
         .q    (persp ? q : Q_ONE),
-        .base (lod_fixed ? 16'(tex_lod) : p_lod),
-        .fixed(lod_fixed),
-        .last ((mip && tex_levels && !second) ? ((tex_nu > tex_nv) ? tex_nu : tex_nv) : 4'd0),
+        .base (second ? base_two  : base_one),
+        .fixed(second ? fixed_two : fixed_one),
+        .last (second ? last_two  : last_one),
         .up   (up),
         .u    (u_div),
         .v    (v_div),
@@ -724,7 +748,7 @@ module rast_engine #(
     logic [8:0]     sum_34 [3];        //   and their sum
     logic [7:0]     one_34 [4];        // the colour and alpha of the only texture; with two, the first one's
     logic [7:0]     tex_35 [4];        // the texture's or the two textures' colour and alpha
-    logic           ended;             // a visit that is not its pixel's last has just ended
+    logic [1:0]     ended;             // visits that have just ended and were not their pixel's last: 0 to 2
     logic [23:0]       c_37, c_38;     // the pixel's colour, lit
     logic [15:0]       lit_36 [4];     // the texture's parts times the pixel's own, and the constant alpha times the texture's,
     logic [7:0]        by_36 [4];      //   and what each still needs added once: see `whole`
@@ -798,6 +822,13 @@ module rast_engine #(
             out[i] = (i < int'(apart)) || (i <= int'(sum) && i[0] == apart[0]);
         return out;
     endfunction
+
+    // For each texture, in registers: these only depend on its size.
+    logic [2*TB+1:0] starts_one, starts_two;
+    always_ff @(posedge clk) begin
+        starts_one <= starts(tex_nu, tex_nv);
+        starts_two <= starts(tex2_nu, tex2_nv);
+    end
 
     // The bits above bit `size`.
     function automatic logic [2*TB+1:0] above(input logic [4:0] size);
@@ -984,7 +1015,7 @@ module rast_engine #(
         su1_25   <= share(u1_24, turns_24, 1'b0);
         sv0_25   <= share(v0_24, turns_24, 1'b1);
         sv1_25   <= share(v1_24, turns_24, 1'b1);
-        start_25 <= x_24 ? '0 : starts(tex_nu, tex_nv) & above(5'(ku_24) + 5'(kv_24));
+        start_25 <= (x_24 ? starts_two : starts_one) & above(5'(ku_24) + 5'(kv_24));
         base_25   <= x_24 ? tex2_base[AW-1:BLOCK] : tex_base[AW-1:BLOCK];
         filter_25 <= x_24 ? tex2_filter : filter;
 
@@ -1032,7 +1063,7 @@ module rast_engine #(
             if (sv[MIX] && sh[MIX]) own_33[part] <= rest(tex_32[part], fl[MIX]);
             tex_33[part] <= mixed_32 ? with_rest(own_33[part], tex_32[part], fl[MIX]) : tex_32[part];
         end
-        mixed_32 <= levels2 && !sx[MIX-1];
+        mixed_32 <= sx[MIX-1] ? second2 : levels2;
 
         // 34, 35: two textures. The first one's visit leaves its colour and
         // alpha; the second one's, which comes next, is combined with them.
@@ -1054,10 +1085,10 @@ module rast_engine #(
         end
         tex_35[3] <= one_34[3];
 
-        // A visit ends before stage 33 or before stage 34, and never two in
-        // one clock: what comes behind the first texture's last visit is the
-        // second texture's. (Checked at the end of this file.)
-        ended <= ((sv[MIX] && sh[MIX]) || (sv[TEX] && duo_33 && !sx[TEX])) && !rst;
+        // A visit ends before stage 33 or before stage 34. Both in one clock
+        // too: the first texture's last visit, and behind it the second's
+        // for its own level.
+        ended <= rst ? 2'd0 : 2'(sv[MIX] && sh[MIX]) + 2'(sv[TEX] && duo_33 && !sx[TEX]);
 
         // 36, 37. The constant alpha and "there is a texture" come from the
         // register block, which is not near: copies of them are taken here
@@ -1141,7 +1172,7 @@ module rast_engine #(
 
     // ---- the engine's own claims, checked in simulation ---------------------------
     // Not rules for a user (those are `promise`s: see rtl/rast/rast_queue.sv,
-    // which is told here that it never holds too much) but two things that
+    // which is told here that it never holds too much) but things that
     // the engine says of itself at the top of this file, and that nothing in
     // the hardware looks at. A simulation stops in the clock one is broken.
     // Not in the hardware: the synthesis front end defines SYNTHESIS.
@@ -1175,16 +1206,33 @@ module rast_engine #(
     logic [3:0] f_first;
     always_ff @(posedge clk) if (sv[MIX] && sh[MIX]) f_first <= fl[MIX];
 
+    // For how many clocks nothing has been anywhere between the walk and the
+    // memory, although `on_the_way` counts something. (The queue gives out what it
+    // has within a few clocks if the cache does not hold it.)
+    logic [4:0] f_nowhere;
+    logic       f_some;
+    always_comb begin
+        f_some = v_24 || cache_busy || lk_miss || fifo_in_valid || req_valid || rejected || ended != 2'd0;
+        for (int i = 0; i <= QIN; i++)      f_some |= pv[i];
+        for (int i = QO + 1; i <= CMP; i++) f_some |= sv[i];
+    end
+    always_ff @(posedge clk) begin
+        if (rst || f_some || on_the_way == '0) f_nowhere <= '0;
+        else if (f_nowhere != 5'd31)           f_nowhere <= f_nowhere + 5'd1;
+    end
+
     always_ff @(posedge clk) begin
         if (!rst) begin
             // "Both times the pixel is as far between its two levels": the
             // mix takes 16 - f from the first visit and f from the second.
-            assert (!(levels2 && sv[MIX] && !sh[MIX] && !sx[MIX] && fl[MIX] != f_first))
+            assert (!((sx[MIX] ? second2 : levels2) && sv[MIX] && !sh[MIX] && fl[MIX] != f_first))
                 else $error("with trilinear filtering, a pixel's second visit has another fraction than its first");
 
-            // "Never two visits that end in one clock": they are counted as one.
-            assert (!(sv[MIX] && sh[MIX] && sv[TEX] && duo_33 && !sx[TEX]))
-                else $error("two visits end in one clock, and on_the_way takes off one");
+            // "The engine counts the pixels": what `on_the_way` says is on
+            // its way is somewhere. If it counts too many, the walk stops
+            // for ever once 64 are too many.
+            assert (f_nowhere != 5'd31)
+                else $error("on_the_way counts pixels that are nowhere");
 
             // "The FIFO must always have room for what is on its way": it
             // has no way to say no (fifo_sync drops what it is given when
