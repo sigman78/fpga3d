@@ -62,6 +62,8 @@ module tb_attr_setup #(
         .go     (go),
         .verts(first[95:0]),
         .height,
+        .cull     (1'b0),
+        .cull_left(1'b0),
         .busy   (edge_busy),
         .wr     (edge_wr),
         .wr_at  (edge_at),

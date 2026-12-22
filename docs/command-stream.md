@@ -85,7 +85,7 @@ Measured on the board, a 15 x 15 grid of quads, triangles a second (bytes a tria
 
 ## What the pipeline looks like behind it
 
-    RAST_INDEX -> primitive assembly -> edge setup -> culling -> attribute setup -> rasteriser
+    RAST_INDEX -> primitive assembly -> edge setup (culling) -> attribute setup -> rasteriser
                   (vertex buffer)          ^                          ^
     RAST_PARAM ---- vertices format -------+                          |
                ---- positions format ------+ (attribute words pass) --+

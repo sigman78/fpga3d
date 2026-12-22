@@ -966,12 +966,12 @@ class RasterModel:
         if head is None:
             self.rejected += 1
             return
-        self.params[:P_Z] = head
         if odd is not None and self.prim & PRIM_CULL:
             others = bool(head[P_FLAGS] & FLAG_DIR) != odd        # in the order the indices came: not clockwise
             if others == bool(self.prim & PRIM_CULL_CCW):
-                self.culled += 1              # (words 0 to 18 are in the list by then, as in the hardware)
-                return
+                self.culled += 1              # (none of words 0 to 18 is in the list, as in the hardware:
+                return                        #  edge setup stops when it knows the winding)
+        self.params[:P_Z] = head
         if values:
             for place, per_vertex, half in vertex_attrs(self.params, self.mode):
                 self.params[place:place + 6] = attr_setup_words(verts, head, per_vertex, half)

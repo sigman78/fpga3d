@@ -111,7 +111,7 @@ does triangle setup itself and has a small vertex buffer with indexed lists, str
 | Sub-pixel positions, 4 bits | **Done** | |
 | Fill rule | **Done** | A pixel is drawn if its centre is inside; on a shared edge exactly one triangle draws it (left and top edges count as inside). Exact edges: no rounding that adds up |
 | Guard band | **Done** | Positions may be up to 2,047 pixels away; nothing off the target is drawn |
-| Back-face culling by winding on the screen, indexed triangles | **Done** | off, clockwise, counter-clockwise: `RAST_PRIM` bits 3:2. Strips and fans counted rightly |
+| Back-face culling by winding on the screen, indexed triangles | **Done** | off, clockwise, counter-clockwise: `RAST_PRIM` bits 3:2. Strips and fans counted rightly. A culled triangle ends ten clocks into edge setup |
 | The same for triangles sent on `RAST_PARAM` | **Done**, in the library | `triangle(cull=)`, by the same rule (the sign of the area), in every format. Such a triangle reaches the FPGA with its vertices sorted from top to bottom, so only the PC knows its winding; and a culled one is not sent, which saves the link |
 | The same in the FPGA for `RAST_PARAM` | **No** | Decided 2026-12-21: it would take a state write per triangle to say the winding |
 | Degenerate and empty triangles rejected | **Done** | on one line, or covering no row's centre: nothing drawn, not counted |
@@ -268,7 +268,8 @@ alpha test and depth test; depth write; blend; dither; write.
 | 10,000 triangles a frame | **Planned** | Proposal `goal-10k-tris.md`; open there: 60 or 30 frames a second |
 | Setup that overlaps drawing | **Planned** | Part of the same proposal |
 | More than one pixel a clock | **Planned** | `plan.md` phase 7 |
-| A culled triangle found before primitive assembly's perspective work | **Planned** | Part of the same proposal. Today a culled triangle pays all of assembly (up to 96 clocks) and all of edge setup (about 150), though the winding is known about 8 clocks into edge setup. Stopping there would be a small change by itself |
+| A culled triangle dropped as soon as its winding is known | **Done** | Ten clocks into edge setup: 39 clocks a culled triangle with depth only, measured on the board (about 180 before) |
+| A culled triangle found before primitive assembly's perspective work | **Planned** | Part of the same proposal. A culled triangle in perspective still pays primitive assembly's products: 98 clocks with everything on |
 
 ## 13. The checklist in short
 

@@ -38,6 +38,7 @@ M16 = 0xFFFF
 LOW, HIGH = -32768, 32767          # what 16 bits hold, in sixteenths of a pixel
 ALL_19 = (1 << 19) - 1
 MOST_CLOCKS = 160                  # edge setup may not take longer (seen: see the test's own report)
+CULLED_CLOCKS = 12          # from `go` to `done` for a triangle that is culled: the rows, two products, the sum
 
 
 async def reset(dut):
@@ -45,6 +46,8 @@ async def reset(dut):
     dut.go.value = 0
     dut.verts.value = 0
     dut.height.value = 0
+    dut.cull.value = 0
+    dut.cull_left.value = 0
     dut.rst.value = 1
     for _ in range(3):
         await FallingEdge(dut.clk)
@@ -91,28 +94,40 @@ def cases(rng, count):
         yield words, rng.choice([0, 1, 30, 48, 240, 480, 1024])
 
 
-async def set_up(dut, rng, words, height, then=None):
+async def set_up(dut, rng, words, height, then=None, cull_left=None):
     """One triangle, from `go` to `done`, against the model. `then`: the next
-    one's words and height, to start in the clock of `done`. Returns what the
-    model has for this one (None: rejected) and the clocks it took."""
+    one's words and height, to start in the clock of `done`. `cull_left`:
+    with back-face culling, and this the direction that is not wanted.
+    Returns what the model has for this one (None: rejected or culled) and
+    the clocks it took."""
     want = rm.edge_setup_words(words, height)
+    culled = want is not None and cull_left is not None and (want[0] & 1) == cull_left
+    if culled:
+        want = None
     if not int(dut.go.value):                          # (else: started with the `done` before)
         dut.go.value = 1
         dut.verts.value = packed(words)
         dut.height.value = height
+        dut.cull.value = cull_left is not None
+        dut.cull_left.value = cull_left or 0
         await FallingEdge(dut.clk)
+    else:
+        assert cull_left is None, "a triangle started with the `done` before is started without culling"
     dut.go.value = 0
     clocks = 0
     while not int(dut.done.value):
         assert int(dut.busy.value), f"{words}: neither busy nor done"
         dut.verts.value = rng.getrandbits(96)        # the module has taken them: these must not matter
         dut.height.value = rng.getrandbits(11)
+        dut.cull.value = rng.getrandbits(1)
+        dut.cull_left.value = rng.getrandbits(1)
         await FallingEdge(dut.clk)
         clocks += 1
         assert clocks <= MOST_CLOCKS, f"{words}: no `done` after {clocks} clocks"
     assert not int(dut.busy.value), f"{words}: busy with `done`"
     assert clocks == int(dut.clocks.value), f"{words}: {clocks} clocks here, {int(dut.clocks.value)} counted in the bench"
     assert not int(dut.bad_write.value), f"{words}: a place written twice, or past 18, or with `done`"
+    assert not culled or clocks <= CULLED_CLOCKS, f"{words}: culled, but only after {clocks} clocks"
     written, got = int(dut.written.value), int(dut.list.value)
     if want is None:
         assert int(dut.reject.value), f"{words}, height {height}: rejected, but `reject` is low"
@@ -126,6 +141,8 @@ async def set_up(dut, rng, words, height, then=None):
         dut.go.value = 1
         dut.verts.value = packed(then[0])
         dut.height.value = then[1]
+        dut.cull.value = 0
+        dut.cull_left.value = 0
         await FallingEdge(dut.clk)
     return want, clocks
 
@@ -187,6 +204,30 @@ async def the_examples_of_the_design(dut):
         want, _clocks = await set_up(dut, rng, words, height)
         assert (want is None) == name.endswith("nothing"), name
         await FallingEdge(dut.clk)
+
+
+@cocotb.test()
+async def culled_by_winding(dut):
+    """With `cull`, a triangle whose direction is `cull_left` ends as a
+    rejected one does, without a word written, as soon as the direction is
+    known; one with the other direction gets all its words, and so does any
+    triangle without `cull`."""
+    await reset(dut)
+    rng = random.Random(44)
+    counts = {"culled": 0, "kept": 0, "nothing": 0}
+    for words, height in cases(rng, 3000):
+        cull_left = rng.choice([None, 0, 1, 0, 1])
+        model = rm.edge_setup_words(words, height)
+        want, clocks = await set_up(dut, rng, words, height, cull_left=cull_left)
+        if model is None:
+            counts["nothing"] += 1
+        elif want is None:
+            counts["culled"] += 1
+        elif cull_left is not None:
+            counts["kept"] += 1
+        await FallingEdge(dut.clk)
+    assert counts["culled"] > 500 and counts["kept"] > 500, counts
+    dut._log.info(f"with culling: {counts}")
 
 
 @cocotb.test()

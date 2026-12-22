@@ -10,6 +10,8 @@ module tb_edge_setup (
     input  logic         go,
     input  logic [95:0]  verts,
     input  logic [10:0]  height,
+    input  logic         cull,        // back-face culling, and the direction that is not wanted
+    input  logic         cull_left,
 
     output logic         busy,
     output logic         done,

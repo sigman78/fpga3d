@@ -115,7 +115,9 @@ middle. So the FPGA can: edge setup works out the sign of the triangle's area an
 the list's word 0), the sort knows whether it swapped an odd number of vertices, and a strip
 knows whether this is an odd triangle. Together they give the triangle's winding on the
 screen, with its vertices in the order they were sent, and a triangle with the unwanted
-winding is culled (after edge setup, 150 clocks; nothing is drawn or counted).
+winding is culled (nothing is drawn or counted). Until 2026-12-21 that was after edge setup,
+150 clocks; since then edge setup itself ends such a triangle as soon as it has the sign of
+the area, ten clocks in, with no word written (`hist/2026-12-21-early-cull.md`).
 
 A triangle sent by itself on `RAST_PARAM` is culled by the library, `triangle(cull=)`, by
 the same rule, and then not sent (since 2026-12-21). The FPGA cannot do that one: the PC

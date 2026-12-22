@@ -228,9 +228,9 @@
 // makes that list of the three vertices (it sorts them from top to bottom,
 // and in perspective makes S, T and Q of u, v and 1/w), in 25 to 120 clocks
 // from the write; then edge setup and attribute setup run and the drawing
-// starts, as above. Between the two a triangle with the unwanted winding is
-// culled: nothing is drawn, no triangle counted. The parameter list is at its
-// first word afterwards.
+// starts, as above. A triangle with the unwanted winding is culled ten
+// clocks into edge setup, as soon as its winding is known: nothing is drawn,
+// no triangle counted. The parameter list is at its first word afterwards.
 //
 // Keep this in step with sw/host/raster.py and sim/models/raster_model.py.
 //
@@ -423,6 +423,7 @@ module rast_regs #(
     logic        edge_busy;
     /* verilator lint_on UNUSEDSIGNAL */
     logic        edge_wr, edge_done, edge_reject;
+    logic        edge_cull, edge_cull_left;   // back-face culling for the triangle in setup (below)
     logic        edge_area_known;   // the area is there: attribute setup begins its reciprocal, long before its `go`
     logic [4:0]  edge_at;
     logic [15:0] edge_word;
@@ -441,6 +442,8 @@ module rast_regs #(
         .go     (edge_go),
         .verts(params[16*6-1:0]),
         .height (dst_h),
+        .cull     (edge_cull),
+        .cull_left(edge_cull_left),
         .busy   (edge_busy),
         .wr     (edge_wr),
         .wr_at  (edge_at),
@@ -575,11 +578,13 @@ module rast_regs #(
         .swapped (asm_swapped)
     );
 
-    // Culled: the triangle's winding, in index order, is the one that
-    // RAST_PRIM does not want. Edge setup has the winding of the sorted
-    // three (`left`: not clockwise); the sort and the strip each may have
-    // turned it over.
-    wire culled = indexed && cull[0] && ((edge_left ^ asm_swapped ^ tri_odd) == cull[1]);
+    // Culled (above, at edge setup's `cull`): the triangle's winding, in
+    // index order, is the one that RAST_PRIM does not want. Edge setup has
+    // the winding of the sorted three (`left`: not clockwise); the sort and
+    // the strip each may have turned it over. Edge setup ends such a
+    // triangle as soon as it knows `left`, with `reject`.
+    assign edge_cull      = indexed && cull[0];
+    assign edge_cull_left = cull[1] ^ asm_swapped ^ tri_odd;
 
     // `start`, `clear` and `tex_flush` are registers, so the rest sees them
     // one clock after the write (`start` two); `busy` covers those clocks too. `working` is assembled
@@ -684,7 +689,7 @@ module rast_regs #(
         // Edge setup is done: rejected or culled, or on to attribute setup,
         // or to the drawing. Attribute setup is done: the drawing.
         if (edge_done && !rst) begin
-            if (edge_reject || culled)        setting_up <= 1'b0;
+            if (edge_reject)               setting_up <= 1'b0;
             else if (attr_list || indexed) attr_go  <= 1'b1;
             else begin
                 setting_up <= 1'b0;

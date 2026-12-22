@@ -45,7 +45,7 @@ So: vertices and indices in, setup in the FPGA, and setup made fast.
 | Stage | Today | Needed | How |
 | --- | --- | --- | --- |
 | Primitive assembly | 25 to 120 clocks | about 5 | The vertex buffer read a whole vertex at a time, not 16 bits at a time (five block RAMs side by side in place of four in a row); in a strip only one vertex of a triangle is new. u/w and v/w multiplied once a vertex when it is loaded, not once a triangle |
-| Back-face culling | after edge setup | about 10 clocks for a culled triangle | The sign of the area from two multiplications, before any division. Half of a closed mesh leaves here |
+| Back-face culling | after edge setup (since 2026-12-21 ten clocks into it: 39 clocks a culled triangle with depth only, 98 with everything on, where assembly's products come first) | about 10 clocks for a culled triangle | The sign of the area from two multiplications, before any division. Half of a closed mesh leaves here |
 | Edge setup | about 150 | about 25 | Three dividers side by side, or a reciprocal and a correction step, which keeps the result exact |
 | Attribute setup | about 1,760 | about 40 | One reciprocal of the area a triangle, normalised (shifted so that its first bit is set), then multiplications in a pipeline, the seven attributes going through one datapath after another. Roughly 30 to 40 of the 136 multipliers that are free |
 | Hand-over to the rasteriser | words written one at a time into the 62-word parameter list | 1 clock | A second parameter set, filled in parallel and swapped |

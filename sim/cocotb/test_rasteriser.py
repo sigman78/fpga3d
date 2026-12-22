@@ -1440,7 +1440,9 @@ async def indexed_triangles(dut):
     # clocks more than behind the same triangle sent as a list of vertex
     # attributes. A vertex's word waits like any other write. Behind a
     # triangle that is rejected, or one that is culled: primitive assembly
-    # and edge setup only.
+    # and the first clocks of edge setup only: until the direction's sum is
+    # there, which says that this rejected one's vertices are on one line,
+    # and for the culled one its winding. The two wait the same.
     async def verts(first, xys, mode=0):
         assert await bench.write(rm.MODE, mode) == 0
         assert await bench.write(rm.VTX_ADDR, first) == 0
@@ -1472,7 +1474,7 @@ async def indexed_triangles(dut):
     assert 148 + 28 + 25 < waits["depth only"] < 148 + 28 + 25 + 120
     assert abs(waits["with colours"] - waits["depth only"] - 3 * 6 - 6) < 20
     # (The edge setup of this triangle is 111 clocks: it has a flat side, so one edge has no rows.)
-    assert 25 <= waits["rejected"] <= 25 + 12 and 25 + 100 <= waits["culled"] <= 25 + 160
+    assert 25 <= waits["rejected"] <= 25 + 12 and waits["culled"] == waits["rejected"]
     assert abs(waits["the other winding culled"] - waits["depth only"]) < 20
 
     # A reset in the middle of primitive assembly, of either setup or of

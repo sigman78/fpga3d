@@ -22,6 +22,14 @@
 // if top >= bottom, or if the direction's sum is 0. Then no word is
 // written.
 //
+// Culled, which also ends with `reject` and no word written: with `cull`,
+// if the direction (`left`) comes out as `cull_left`. That is back-face
+// culling, decided here because here is where the triangle's winding is
+// first known, ten clocks after `go`: nothing of the edges is worked out
+// for a triangle that is not wanted. (The winding of the three as they are
+// here; whoever sorted them says in `cull_left` which one that makes
+// unwanted.)
+//
 // How. One thing after another, since triangle setup has thousands of
 // clocks to spare (the serial line takes 555 for a word): one multiplier,
 // one divider (rtl/common/div_serial.sv), one sum. Four jobs, and each is
@@ -74,16 +82,18 @@ module rast_edge_setup (
     input  logic        go,        // one clock: work these vertices out
     input  logic [95:0] verts,     // list words 0 to 5: a.x, a.y, b.x, b.y, c.x, c.y (a.x lowest)
     input  logic [10:0] height,    // of the surface: at most 1024
+    input  logic        cull,      // with `go`: back-face culling for this triangle,
+    input  logic        cull_left, //   and the `left` that is not wanted
 
     output logic        busy,      // from the clock after `go` to the clock before `done`
     output logic        wr,        // a word for the list
     output logic [4:0]  wr_at,     // its place, 0 to 18
     output logic [15:0] wr_data,
     output logic        done,      // one clock
-    output logic        reject,    // with `done`, and until the next `go`: the triangle is rejected
+    output logic        reject,    // with `done`, and until the next `go`: the triangle is rejected or culled
 
     output logic        area_known, // one clock: `area` and `left` are there from this clock on, and the
-                                    //   triangle is not rejected for its vertices being on one line
+                                    //   triangle is not rejected for its vertices being on one line, nor culled
 
     // With a `done` without `reject`, and until the next `go`:
     output logic [95:0]        verts_q,    // the vertex positions as they were at `go`
@@ -113,6 +123,7 @@ module rast_edge_setup (
     // ---- the vertex positions, as they were at `go` ------------------------------------
     logic signed [15:0] ax, ay, bx, by, cx, cy;
     logic        [10:0] rows_max;
+    logic               cull_q, cull_left_q;     // as they were at `go`
 
     // ---- rows ------------------------------------------------------------------------
     // The first row whose centre is at or below y: -2048 to 2048.
@@ -213,15 +224,21 @@ module rast_edge_setup (
         wr_data <= data;
     endtask
 
+    // In S_AREA: the sum's sign is the direction, and with culling the one
+    // that is not wanted ends the triangle here.
+    wire unwanted = cull_q && sum[35] == cull_left_q;
+
     always_ff @(posedge clk) begin
         wr   <= 1'b0;
         done <= 1'b0;
-        area_known <= state == S_AREA && sum != 36'sd0 && !rst;
+        area_known <= state == S_AREA && sum != 36'sd0 && !unwanted && !rst;
 
         unique case (state)
             S_IDLE: if (go) begin
                 {cy, cx, by, bx, ay, ax} <= verts;
                 rows_max <= height;
+                cull_q      <= cull;
+                cull_left_q <= cull_left;
                 state    <= S_ROWS1;
             end
 
@@ -282,9 +299,9 @@ module rast_edge_setup (
             S_AREA: begin
                 left  <= sum[35];
                 area  <= sum[35] ? 32'(36'sd0 - sum) : sum[31:0];
-                reject  <= sum == 36'sd0;
+                reject  <= sum == 36'sd0 || unwanted;
                 k     <= 3'd0;
-                state <= sum == 36'sd0 ? S_END : S_HEAD;
+                state <= sum == 36'sd0 || unwanted ? S_END : S_HEAD;
             end
             S_HEAD: begin
                 unique case (k[1:0])
