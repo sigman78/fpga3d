@@ -35,6 +35,9 @@ module rasteriser #(
     parameter int unsigned DEPTH_WORDS = 320 * 240,
     parameter int unsigned TEX_BITS    = 8,     // the largest texture is 2**TEX_BITS texels a side
     parameter int unsigned CACHE_SETS  = 10,    // the texture cache keeps 2**CACHE_SETS blocks of 64 words
+    parameter bit          TWO_TEXTURES = 1'b0, // set triangles up for two textures (RAST_MODE bit 13 in rast_regs.sv).
+                                                //   Off until rast_engine.sv draws them: a test, or a look at the timing,
+                                                //   turns it on
     parameter int unsigned BLEND_FIFO  = 64     // blended pixels are read from the memory, and then written, in
                                                 //   batches of up to this many less 8: a power of two, at least 16.
                                                 //   (512 was measured: 18 % faster for large blended triangles,
@@ -61,7 +64,8 @@ module rasteriser #(
     input  logic          rsp_valid,  // what was read
     input  logic [15:0]   rsp_rdata
 );
-    localparam int unsigned PARAMS = 62;
+    localparam int unsigned PARAMS = 74;
+    localparam int unsigned ENGINE_PARAMS = 62;     // of those, what the engine takes: not the second texture's yet
     localparam int unsigned TB     = TEX_BITS;
     localparam int unsigned BLOCK  = 6;
     localparam int unsigned BANKS  = (DEPTH_WORDS + 1023) / 1024;
@@ -69,7 +73,9 @@ module rasteriser #(
 
     logic                 start, clear, clearing, working, tex_flush, cache_busy;
     logic                 pixel_in, pixel_out, fetched;   // for the counters
+    /* verilator lint_off UNUSEDSIGNAL */
     logic [16*PARAMS-1:0] params;
+    /* verilator lint_on UNUSEDSIGNAL */
     logic [AW-1:0]        dst_base;
     logic [10:0]          dst_w;
     logic [10:0]          clip_x0, clip_x1, clip_y0, clip_y1;
@@ -125,7 +131,7 @@ module rasteriser #(
     logic [15:0]          out_wdata;
     logic                 blend_reading, blend_busy;
 
-    rast_regs #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .AW(AW), .TB(TB), .BLOCK(BLOCK), .PARAMS(PARAMS),
+    rast_regs #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .AW(AW), .TB(TB), .BLOCK(BLOCK), .PARAMS(PARAMS), .TWO_TEXTURES(TWO_TEXTURES),
                 .DEPTH_WORDS(DEPTH_WORDS), .CACHE_SETS(CACHE_SETS)) u_regs (
         .working(working || clearing || cache_busy || px_valid || blend_busy || req_valid),
         .*
@@ -149,7 +155,8 @@ module rasteriser #(
 
     always_ff @(posedge clk) fog_e <= fog && !(blend && blend_mode == 2'd3);
 
-    rast_engine #(.AW(AW), .DEPTH_WORDS(DEPTH_WORDS), .DAW(DAW), .TB(TB), .BLOCK(BLOCK), .PARAMS(PARAMS)) u_engine (
+    rast_engine #(.AW(AW), .DEPTH_WORDS(DEPTH_WORDS), .DAW(DAW), .TB(TB), .BLOCK(BLOCK), .PARAMS(ENGINE_PARAMS)) u_engine (
+        .params(params[16*ENGINE_PARAMS-1:0]),
         .persp(persp_e),
         .fog(fog_e),
         .req_valid(eng_valid),

@@ -22,24 +22,25 @@ module tb_attr_setup #(
     input  logic         rst,
 
     input  logic         go,
-    input  logic [991:0] first,       // the list as sent, word 0 lowest
+    input  logic [1183:0] first,       // the list as sent, word 0 lowest
     input  logic [10:0]  height,
     input  logic         shade,       // the mode: taken with `go`, as the mode register holds it
     input  logic         texture,
     input  logic         persp,
+    input  logic         two,
     input  logic         again,       // the reciprocal is begun again just before attribute setup is started
 
     output logic         busy,
     output logic         done,        // one clock: a clock after attribute setup's, or edge setup's with `reject`
     output logic         reject,
 
-    output logic [991:0] list,
-    output logic [61:0]  written,     // which places, since the last `go`
+    output logic [1183:0] list,
+    output logic [73:0]  written,     // which places, since the last `go`
     output logic         bad_write,   // a place written twice, or by both at once, or with `done`
     output logic [15:0]  clocks,      // from `go` to `done`
     output logic [15:0]  attr_clocks  // of them, attribute setup
 );
-    logic shade_q, texture_q, persp_q, again_q;
+    logic shade_q, texture_q, persp_q, two_q, again_q;
 
     // ---- edge setup --------------------------------------------------------------------
     /* verilator lint_off UNUSEDSIGNAL */
@@ -82,7 +83,7 @@ module tb_attr_setup #(
     // ---- attribute setup -----------------------------------------------------------------
     logic        attr_go, attr_busy, attr_wr, attr_done;
     logic [2:0]  attr_soon;    // counts down to attribute setup's start, after a second `area_known`
-    logic [5:0]  rd_at, attr_at;
+    logic [6:0]  rd_at, attr_at;
     logic [15:0] attr_word;
 
     rast_attr_setup u_attr_setup (
@@ -93,6 +94,7 @@ module tb_attr_setup #(
         .shade    (shade_q),
         .texture  (texture_q),
         .persp    (persp_q),
+        .two      (two_q),
         .verts  (verts_q),
         .area,
         .left,
@@ -110,12 +112,12 @@ module tb_attr_setup #(
 
     // ---- the list, and what is counted ---------------------------------------------------
     logic        param_we;
-    logic [5:0]  param_at;
+    logic [6:0]  param_at;
     logic [15:0] param_word;
     logic        working;      // from `go` to `done`
 
     wire         any_wr   = edge_wr || attr_wr;
-    wire [5:0]   at       = edge_wr ? 6'(edge_at) : attr_at;
+    wire [6:0]   at       = edge_wr ? 7'(edge_at) : attr_at;
     wire         done_now = attr_done || (edge_done && reject);
 
     assign busy = working;
@@ -140,7 +142,7 @@ module tb_attr_setup #(
 
         if (go) begin                 // (also in the clock of the `done` before)
             list          <= first;
-            {shade_q, texture_q, persp_q, again_q} <= {shade, texture, persp, again};
+            {shade_q, texture_q, persp_q, two_q, again_q} <= {shade, texture, persp, two, again};
             written       <= '0;
             bad_write     <= 1'b0;
             clocks        <= 16'd0;

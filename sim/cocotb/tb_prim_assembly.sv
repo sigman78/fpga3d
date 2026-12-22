@@ -1,5 +1,5 @@
 // Simulation top for test_rast_prim_assembly.py: the vertex buffer and
-// rtl/rast/rast_prim_assembly.sv on a list of 62 words, as the register
+// rtl/rast/rast_prim_assembly.sv on a list of 74 words, as the register
 // block has them. The test writes vertices into the vertex buffer, a word a
 // clock, and with `go` gives three vertices' indices and the mode.
 //
@@ -26,20 +26,21 @@ module tb_prim_assembly #(
     input  logic            texture,
     input  logic            persp,
     input  logic            mip,
+    input  logic            two,
     input  logic [15:0]     lod_base,
-    input  logic [991:0]    first,       // what the list holds before, word 0 lowest: taken with `go`
+    input  logic [1183:0]    first,       // what the list holds before, word 0 lowest: taken with `go`
 
     output logic            busy,
     output logic            done,
     output logic            swapped,
 
-    output logic [991:0]    list,
-    output logic [61:0]     written,     // which places, since the last `go`
+    output logic [1183:0]    list,
+    output logic [73:0]     written,     // which places, since the last `go`
     output logic            bad_write,
     output logic [15:0]     clocks       // from `go` to `done`
 );
     logic [3*IW-1:0] indices_q;
-    logic            shade_q, texture_q, persp_q, mip_q;
+    logic            shade_q, texture_q, persp_q, mip_q, two_q;
     logic [15:0]     lod_base_q;
 
     // ---- the vertex buffer ---------------------------------------------------------------
@@ -68,7 +69,7 @@ module tb_prim_assembly #(
     // ---- the module ----------------------------------------------------------------------
     logic        go_q;          // a clock after `go`, as the register block starts it
     logic        wr, asm_done;
-    logic [5:0]  wr_at;
+    logic [6:0]  wr_at;
     logic [15:0] wr_data;
 
     rast_prim_assembly #(.IW(IW)) u_assembly (
@@ -80,6 +81,7 @@ module tb_prim_assembly #(
         .texture (texture_q),
         .persp   (persp_q),
         .mip     (mip_q),
+        .two     (two_q),
         .lod_base   (lod_base_q),
         .rd_at,
         .rd_data,
@@ -92,7 +94,7 @@ module tb_prim_assembly #(
 
     // ---- the list, and what is counted ---------------------------------------------------
     logic        param_we;
-    logic [5:0]  param_at;
+    logic [6:0]  param_at;
     logic [15:0] param_word;
     logic        working;      // from `go` to `done`
 
@@ -116,7 +118,7 @@ module tb_prim_assembly #(
         if (go) begin
             list      <= first;
             indices_q <= indices;
-            {shade_q, texture_q, persp_q, mip_q} <= {shade, texture, persp, mip};
+            {shade_q, texture_q, persp_q, mip_q, two_q} <= {shade, texture, persp, mip, two};
             lod_base_q   <= lod_base;
             written   <= '0;
             bad_write <= 1'b0;

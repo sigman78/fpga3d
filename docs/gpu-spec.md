@@ -188,7 +188,7 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | ATT-07 | Perspective-correct colour | | | **Planned**, for later, with vertex alpha (decided 2026-12-21): colour through the per-pixel division like u and v. Three more multiplier blocks, no clocks a pixel, 30 to 55 clocks of setup more; 1/w then goes with perspective, not with texture, a seventh vertex combination |
 | ATT-08 | Specular colour (added after the texture) | | | **No?** |
 | ATT-09 | Fog amount per vertex | | | **No?** Fog is by depth, per pixel |
-| ATT-10 | Second set of texture coordinates u2, v2 | signed 16.16 texels | as u and v, with the same 1/w | **Planned** (2026-12-21): for light maps, `light-maps.md` |
+| ATT-10 | Second set of texture coordinates u2, v2 | signed 16.16 texels | as u and v, with the same 1/w | **Planned** (2026-12-21): for light maps, `light-maps.md`. The triangle setup has them in a build with `TWO_TEXTURES`, which is off until the engine draws them |
 
 **Vertex combinations.** Which attributes a vertex has follows from the render state, not from
 a vertex format of its own:
@@ -206,7 +206,7 @@ a vertex format of its own:
 | VTX-09 | off | two | on | x, y, z, u, v, 1/w, u2, v2 | 13 |
 | VTX-10 | on | two | on | x, y, z, colour, u, v, 1/w, u2, v2 | 15 |
 
-VTX-01 to VTX-06 are **Done**; VTX-07 to VTX-10 are **Planned**, with ATT-10. Without shading every pixel has the constant colour `RAST_COLOR`.
+VTX-01 to VTX-06 are **Done**; VTX-07 to VTX-10 are **Planned**, with ATT-10: the vertex buffer and primitive assembly take them in a build with `TWO_TEXTURES`, off so far. Without shading every pixel has the constant colour `RAST_COLOR`.
 Perspective has an effect only with texture.
 
 | ID | Item | Status | Notes |
@@ -221,7 +221,7 @@ Perspective has an effect only with texture.
 | ID | Item | Status | Notes |
 | --- | --- | --- | --- |
 | TEX-01 | One texture unit | **Done** | |
-| TEX-02 | Two textures a pixel, through the one texture unit | **Planned** | For light maps: `light-maps.md`, designed 2026-12-21; in the reference model and the library, not in the FPGA. A pixel visits the unit twice; the second texture has no mip levels. Until that date this line read "two or more texture units"; those are TEX-33 now. Meanwhile a light map is a second pass with the multiplying blend mode (BLD-10) |
+| TEX-02 | Two textures a pixel, through the one texture unit | **Planned** | For light maps: `light-maps.md`, designed 2026-12-21; in the reference model and the library; of the FPGA the cache (TEX-34) and the triangle setup (ATT-10), not the drawing. A pixel visits the unit twice; the second texture has no mip levels. Until that date this line read "two or more texture units"; those are TEX-33 now. Meanwhile a light map is a second pass with the multiplying blend mode (BLD-10) |
 | TEX-33 | A second texture unit, working in the same clock | **No?** | Added 2026-12-21, split off from TEX-02. One clock a pixel in place of two; clocks are not what is short. It could follow TEX-02 with the same registers and vertices |
 | TEX-03 | Sizes 1 to 256 a side, powers of two, not only square | **Done** | `RAST_TEX_SIZE` |
 | TEX-04 | Sizes above 256 | **No?** | The per-pixel division gives 8 bits of texel |

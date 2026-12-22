@@ -12,6 +12,7 @@
 //   3, 4     red and green; blue
 //   5..8     u and v in texels, 32 bits each, low half first, signed, 16.16
 //   9, 10    1/w: 32 bits, not signed
+//   11..14   u2 and v2, the second texture's: 32 bits each, like u and v
 //
 // and the list's places are:
 //
@@ -22,6 +23,9 @@
 //   49..54   v the same (in perspective: T)
 //   55..60   in perspective: Q the same
 //   61       with texture and mip levels: the LOD base, `lod_base`
+//   62..67   with two textures: u2 at the three (in perspective: S2, by the
+//            same Q)
+//   68..73   v2 the same (in perspective: T2)
 //
 // The steps:
 //
@@ -32,8 +36,8 @@
 //              reverses the triangle's winding (`swapped`: an odd number of
 //              pairs changed places)
 //   S_COPY     for the top vertex, the middle one, the bottom one: its words
-//              0 to 8 that the mode has, each to its place in the list.
-//              Without texture, or in perspective, not words 5 to 8.
+//              0 to 8 and 11 to 14 that the mode has, each to its place in
+//              the list. Without texture, or in perspective, none from 5 on.
 //   in perspective only:
 //   S_W        1/w of the three
 //   S_SCALE    all three moved left a bit at a time, as long as none has
@@ -43,9 +47,10 @@
 //              its bits (it is what a floating point number does with its
 //              exponent, once for the three)
 //   S_Q        Q's six words
-//   S_UV       for each vertex, u and then v: its two words, times the
-//              vertex's Q, and bits 59 to 28 of the product plus 2**27 are
-//              S (or T): u * Q / 2**28 rounded to the nearest, halves up
+//   S_UV       for each vertex, u, then v, and with two textures u2 and v2:
+//              its two words, times the vertex's Q, and bits 59 to 28 of
+//              the product plus 2**27 are S (or T, S2, T2): u * Q / 2**28
+//              rounded to the nearest, halves up
 //   S_LOD    the LOD base
 //   S_END      `done`
 //
@@ -65,7 +70,7 @@
 // nothing in between, and those for one step while the step before is
 // still at work.
 //
-// S_UV, six clocks for each of u and v of a vertex (its two words are asked
+// S_UV, six clocks for each of a vertex's two or four values (its two words are asked
 // for three clocks before they are needed: in S_Q for the first, in the
 // value before for the others):
 //
@@ -79,10 +84,11 @@
 //
 // A word for the list is written in the clock in which `wr` is high. `done`
 // comes after the last one, never with it. 24 clocks with depth only, 6
-// more with colours, 13 more with u and v; in perspective 38 more than that
-// and one for each bit that 1/w is moved: 111 at most.
+// more with colours, 13 more with u and v, 12 more with u2 and v2; in
+// perspective 38 more than that (62 with two textures) and one for each bit
+// that 1/w is moved: 111 at most, 147 with two textures.
 //
-// `indices`, the mode's four bits and `lod_base` are held from `go` to `done`.
+// `indices`, the mode's five bits and `lod_base` are held from `go` to `done`.
 module rast_prim_assembly #(
     parameter int unsigned IW = 8          // an index has this many bits
 ) (
@@ -95,6 +101,7 @@ module rast_prim_assembly #(
     input  logic            texture,
     input  logic            persp,
     input  logic            mip,
+    input  logic            two,           // two textures: counts only with `texture`
     input  logic [15:0]     lod_base,      // the LOD base, for place 61
 
     output logic [IW+3:0]   rd_at,         // the vertex buffer: a vertex's index, and the word within it
@@ -102,14 +109,16 @@ module rast_prim_assembly #(
     input  logic [15:0]     rd_data,       // that word, a clock later
 
     output logic            wr,            // a word for the list
-    output logic [5:0]      wr_at,         // its place
+    output logic [6:0]      wr_at,         // its place
     output logic [15:0]     wr_data,
     output logic            done,          // one clock
     output logic            swapped        // with `done`, and until the next `go`: the three from top
                                            //   to bottom have the other winding than in index order
 );
-    localparam logic [5:0] P_Z = 6'd19, P_RGB = 6'd25, P_U = 6'd43, P_V = 6'd49, P_Q = 6'd55, P_LOD = 6'd61;
-    localparam logic [3:0] V_Z = 4'd2, V_B = 4'd4, V_U = 4'd5, V_V = 4'd7, V_LAST = 4'd8, V_W = 4'd9;
+    localparam logic [6:0] P_Z = 7'd19, P_RGB = 7'd25, P_U = 7'd43, P_V = 7'd49, P_Q = 7'd55, P_LOD = 7'd61,
+                           P_U2 = 7'd62, P_V2 = 7'd68;
+    localparam logic [3:0] V_Z = 4'd2, V_B = 4'd4, V_U = 4'd5, V_V = 4'd7, V_V_HIGH = 4'd8, V_W = 4'd9,
+                           V_U2 = 4'd11, V_V2 = 4'd13, V_V2_HIGH = 4'd14;
 
     typedef enum logic [3:0] {
         S_IDLE, S_KEYS, S_COMPARE, S_ORDER, S_COPY, S_DRAIN, S_W, S_SCALE, S_Q, S_UV, S_LOD, S_END
@@ -118,7 +127,7 @@ module rast_prim_assembly #(
     state_t     state;
     logic [1:0] k;        // which vertex, from the top (S_COPY, S_Q, S_UV)
     logic [3:0] t;        // the step within a state; in S_COPY the word of the vertex
-    logic       second;   // S_UV: v, after u
+    logic [1:0] part;     // S_UV: which of the vertex's values: u, v, u2, v2
     logic [4:0] n;        // S_SCALE: how many bits 1/w has been moved
 
     // A vertex's place in the order: y above x, both with their sign bit
@@ -129,11 +138,11 @@ module rast_prim_assembly #(
     logic [2:0][1:0]  order;                // which of the three, as they came, is top, middle, bottom
 
     logic [2:0][31:0]   q;                  // 1/w, then Q, top to bottom
-    logic signed [31:0] mu;                 // u or v of the vertex at hand
+    logic signed [31:0] mu;                 // u, v, u2 or v2 of the vertex at hand
 
     // Which word of a vertex S_COPY takes after word `t`, or that there is
     // none: 0, 1, 2; with shading 3, 4; with texture and no perspective 5
-    // to 8.
+    // to 8, and with two textures 11 to 14.
     wire copy_uv = texture && !persp;
     logic       last_word;
     logic [3:0] next_word;
@@ -146,37 +155,67 @@ module rast_prim_assembly #(
             last_word = !copy_uv;
         end
         if (t == V_B && !copy_uv) last_word = 1'b1;
-        if (t == V_LAST)          last_word = 1'b1;
+        if (t == V_V_HIGH) begin
+            next_word = V_U2;
+            last_word = !two;
+        end
+        if (t == V_V2_HIGH) last_word = 1'b1;
     end
 
     // The place in the list of the vertex's word `t`.
-    logic [5:0] place;
-    wire  [5:0] k2 = {3'd0, k, 1'b0};   // two words a vertex
+    logic [6:0] place;
+    wire  [6:0] k2 = {4'd0, k, 1'b0};   // two words a vertex
 
     always_comb begin
         unique case (t)
             4'd0:    place = k2;
-            4'd1:    place = k2 + 6'd1;
-            4'd2:    place = P_Z + 6'(k);
+            4'd1:    place = k2 + 7'd1;
+            4'd2:    place = P_Z + 7'(k);
             4'd3:    place = P_RGB + k2;
-            4'd4:    place = P_RGB + k2 + 6'd1;
+            4'd4:    place = P_RGB + k2 + 7'd1;
             4'd5:    place = P_U + k2;
-            4'd6:    place = P_U + k2 + 6'd1;
+            4'd6:    place = P_U + k2 + 7'd1;
             4'd7:    place = P_V + k2;
-            default: place = P_V + k2 + 6'd1;
+            4'd8:    place = P_V + k2 + 7'd1;
+            4'd11:   place = P_U2 + k2;
+            4'd12:   place = P_U2 + k2 + 7'd1;
+            4'd13:   place = P_V2 + k2;
+            default: place = P_V2 + k2 + 7'd1;     // 14
+        endcase
+    end
+
+    // S_UV: the value after the one at hand, the word of a vertex where it
+    // begins, and the place in the list for the one at hand.
+    wire        last_part = (part == (two ? 2'd3 : 2'd1));
+    wire  [1:0] next_part = last_part ? 2'd0 : part + 2'd1;
+    logic [3:0] next_from;
+    logic [6:0] part_place;
+
+    always_comb begin
+        unique case (next_part)
+            2'd0:    next_from = V_U;
+            2'd1:    next_from = V_V;
+            2'd2:    next_from = V_U2;
+            default: next_from = V_V2;
+        endcase
+        unique case (part)
+            2'd0:    part_place = P_U;
+            2'd1:    part_place = P_V;
+            2'd2:    part_place = P_U2;
+            default: part_place = P_V2;
         endcase
     end
 
     // ---- the vertex buffer -----------------------------------------------------------
     // What a word is asked for: a half of a vertex's key, of its 1/w, of the
-    // u or v at hand, or a word that goes into the list as it is.
+    // u, v, u2 or v2 at hand, or a word that goes into the list as it is.
     typedef enum logic [2:0] { A_NONE, A_KEY, A_Q, A_MU, A_COPY } what_t;
 
     typedef struct packed {
         what_t      what;
         logic [1:0] k;        // whose: in S_KEYS as they came, afterwards from the top
         logic       high;     // the high half
-        logic [5:0] place;    // A_COPY: where in the list
+        logic [6:0] place;    // A_COPY: where in the list
     } ask_t;
 
     ask_t        ask;         // what is asked for in this clock;
@@ -222,13 +261,13 @@ module rast_prim_assembly #(
                 ask_word = V_U + {3'd0, k == 2'd2};
                 if ((k == 2'd1 && t[0]) || (k == 2'd2 && !t[0])) ask.what = A_MU;
             end
-            // In a value's clocks 3 and 4: the value after it, v after u
-            // and the next vertex's u after v.
+            // In a value's clocks 3 and 4: the value after it, and after
+            // the vertex's last the next vertex's u.
             S_UV: begin
                 ask.high = (t == 4'd4);
-                ask_word = (second ? V_U : V_V) + {3'd0, t == 4'd4};
-                ask.k    = second ? k + 2'd1 : k;
-                if ((t == 4'd3 || t == 4'd4) && !(second && k == 2'd2)) ask.what = A_MU;
+                ask_word = next_from + {3'd0, t == 4'd4};
+                ask.k    = last_part ? k + 2'd1 : k;
+                if ((t == 4'd3 || t == 4'd4) && !(last_part && k == 2'd2)) ask.what = A_MU;
             end
             default: ;
         endcase
@@ -240,7 +279,7 @@ module rast_prim_assembly #(
     // A word for the list: one of the vertex buffer's as it is, or one made
     // here, which is ready in registers a clock before it is written.
     logic        put;
-    logic [5:0]  put_at;
+    logic [6:0]  put_at;
     logic [15:0] put_word;
 
     wire copy = (a3.what == A_COPY);
@@ -356,7 +395,7 @@ module rast_prim_assembly #(
 
             S_Q: begin
                 put      <= 1'b1;
-                put_at   <= P_Q + k2 + {5'd0, t[0]};
+                put_at   <= P_Q + k2 + {6'd0, t[0]};
                 put_word <= t[0] ? q[k][31:16] : q[k][15:0];
                 t        <= t + 4'd1;
                 if (t[0]) begin
@@ -364,7 +403,7 @@ module rast_prim_assembly #(
                     k <= k + 2'd1;
                     if (k == 2'd2) begin
                         k      <= 2'd0;
-                        second <= 1'b0;
+                        part   <= 2'd0;
                         state  <= S_UV;
                     end
                 end
@@ -374,13 +413,13 @@ module rast_prim_assembly #(
                 t <= t + 4'd1;
                 if (t == 4'd4 || t == 4'd5) begin
                     put      <= 1'b1;
-                    put_at   <= (second ? P_V : P_U) + k2 + {5'd0, t[0]};
+                    put_at   <= part_place + k2 + {6'd0, t[0]};
                     put_word <= t[0] ? sum[59:44] : sum[43:28];
                 end
                 if (t == 4'd5) begin
-                    t      <= 4'd0;
-                    second <= !second;
-                    if (second) begin
+                    t    <= 4'd0;
+                    part <= next_part;
+                    if (last_part) begin
                         k <= k + 2'd1;
                         if (k == 2'd2) state <= S_LOD;
                     end

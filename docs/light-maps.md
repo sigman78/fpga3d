@@ -6,7 +6,8 @@ split of the texture cache is the user's idea ("make texture cache shared or spl
 the user asked for this text ("yes, write up the split cache design"). The cache's numbers are
 measured on the model (`sim/models/cache_study.py`). Clock counts and sizes marked "estimate"
 are read off the code as it is; nothing of this has been synthesised. Since the same day the
-reference model and the library have it (step 2 of "The order of the work"); the FPGA has not.*
+reference model and the library have it (step 2 of "The order of the work"); the FPGA has the cache
+and the triangle setup for it, not the drawing.*
 
 *Items of `gpu-spec.md`: TEX-02 (two textures a pixel), ATT-10 (the second texture coordinates),
 TEX-34 (the split cache), TEX-35 (how the two are combined), VTX-07 to VTX-10.*
@@ -284,6 +285,7 @@ block. None of it is measured.
    Done on 2026-12-21, "The cache, built" below: the top bit of the place comes in from outside
    (`lk_top`), and `rasteriser.sv` still gives it the block's own bit.
 4. **Setup:** 7-bit places, primitive assembly, attribute setup. The old lists word for word as before.
+   Done on 2026-12-21, "The setup, built" below, behind a build parameter that is off until step 5.
 5. **The engine,** against the model pixel for pixel and fetch for fetch, with trilinear filtering on
    and off, at the smallest cache too.
 6. **16 seeds, the board,** and the same corridor in one pass beside the picture of step 1.
@@ -358,6 +360,29 @@ paths allow 104 to 105 MHz in the middle placement, 1 less than before. What is 
 address through the choice of the unit to the rasteriser's registers (the place in the parameter list, the
 fog table's enable), with no register in between. Why it should be slower now was not found. Step 4 makes
 that place a bit wider, so a register on this way belongs in front of it.
+
+## The setup, built
+
+In `rast_regs.sv`, `rast_prim_assembly.sv` and `rast_attr_setup.sv`, as in "The parameter list" and "A vertex"
+above. A build parameter, `TWO_TEXTURES`, says whether mode bit 13 is there. It is off: the engine cannot draw
+two textures yet, and `RAST_CAPS` does not say so either way. The registers of the light map itself
+(`RAST_TEX2_BASE`, `RAST_TEX2_SIZE`) come with the engine.
+
+- **Clocks:** 24 more a triangle, 48 in perspective, as estimated.
+- **Size:** two flip-flops and about 90 LUTs between on and off, no block RAM. The list's 192 flip-flops are not
+  among them: synthesis leaves them out until the engine reads them.
+- **A register in front of all units on the bus** came first (`hist/2026-12-21-bus-register.md`). The slow way
+  into the register block is gone.
+
+| 16 placements, seeds 1 to 16 | Meet 83.33 MHz | Worst | Middle | Mean |
+| --- | --- | --- | --- | --- |
+| After step 3 | 15 | 82.84 | 88.64 | 88.98 |
+| and the bus register | 15 | 83.07 | 89.61 | 89.33 |
+| and this step, switched off | 14 | 78.73 | 91.98 | 90.70 |
+| switched on | 15 | 80.46 | 92.88 | 91.78 |
+
+Each mean is good to about 1 MHz: step 4 has cost no speed that shows. What limits the clock now is in the
+engine, the filter's last sums (stages 33 and 34) before all; step 5 puts its product right behind them.
 
 ## Not in this design
 

@@ -20,6 +20,11 @@ texture cache keeps 64 blocks here, a quarter of the largest texture's, so
 blocks push each other out; the texture tests run a second time with a cache
 of 8 blocks, the smallest there is, where a pixel at the corner of four
 blocks takes half of it.
+
+Two textures (light maps) are half there: triangles can be set up for them in
+a build with TWO_TEXTURES, and the engine does not draw them yet. So what is
+drawn here has one texture, in that build too, and `lists_with_two_textures`
+compares the finished parameter list with the model's, not pixels.
 """
 
 import collections
@@ -42,6 +47,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DEPTH_WORDS = 3000
 TEX_BITS = int(os.environ.get("RAST_TEX_BITS", "7"))       # the largest texture of the build under test,
 CACHE_SETS = int(os.environ.get("RAST_CACHE_SETS", "6"))   #   and its cache: 2**CACHE_SETS blocks
+TWO = os.environ.get("RAST_TWO_TEXTURES", "0") == "1"      # the build has RAST_MODE bit 13
 BLOCK = rm.TEX_BLOCK
 # Every test's triangles are sent as edge parameters and gradients; or
 # (RAST_FORMAT=positions) as their three vertex positions, for
@@ -58,7 +64,7 @@ SET_UP = {"gradients": 0, "positions": 160, "vertices": 160 + 70, "indexed": 120
 
 def setup(width, height, base):
     mem = CountingMemory()
-    model = rm.CachedRasterModel(mem, DEPTH_WORDS, TEX_BITS, sets=CACHE_SETS, two_textures=False)     # (the hardware has one so far)
+    model = rm.CachedRasterModel(mem, DEPTH_WORDS, TEX_BITS, sets=CACHE_SETS, two_textures=False)     # (the engine has one so far)
     link = ModelLink(model)
     r = raster.Raster(link, base, width, height)
     r.send_as(FORMAT)
@@ -324,12 +330,13 @@ TEXTURE_SIZES = {TEX_A: [16, 8, 4, 2, 1, (16, 4), (2, 8)], TEX_B: [128, 64, 32, 
 async def registers(dut):
     bench = Bench(dut)
     await bench.start()
-    model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS, two_textures=False)
+    model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS, two_textures=TWO)
     for addr in [*range(0, 0x34, 4), rm.FOG_COLOR, rm.DEPTH, rm.BLEND, rm.ALPHA_TEST, rm.SCISSOR_MIN, rm.SCISSOR_MAX]:
         assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after reset"
     assert await bench.read(rm.SCISSOR_MIN) == 0 and await bench.read(rm.SCISSOR_MAX) == 0x04000400   # everything
 
-    # What the design is and has: version 1, all nine capabilities, and the
+    # What the design is and has: version 1, the nine capabilities (not two
+    # textures: also not in the build that sets triangles up for them), and the
     # sizes that this build was given. Read only: a write changes nothing,
     # here or anywhere else.
     constants = {rm.CAPS: 0x010001FF, rm.LIMITS: TEX_BITS | CACHE_SETS << 4 | 8 << 8 | 6 << 12, rm.DEPTH_WORDS_REG: DEPTH_WORDS}
@@ -350,7 +357,7 @@ async def registers(dut):
     assert await bench.read(rm.ALPHA_TEST) == 0x700   # always
 
     rng = random.Random(5)
-    values = ([0, 0xFFFFFFFF, 0x04000400, 0x04010401, 0x03FF03FF, 2, 1, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048]
+    values = ([0, 0xFFFFFFFF, 0x04000400, 0x04010401, 0x03FF03FF, 2, 1, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192]
               + [rng.getrandbits(32) for _ in range(6)])
     for value in values:
         for addr in (rm.DST_BASE, rm.DST_SIZE, rm.MODE, rm.COLOR, rm.TEX_BASE, rm.TEX_SIZE, rm.FOG_COLOR, rm.FOG_TABLE, rm.DEPTH,
@@ -361,7 +368,8 @@ async def registers(dut):
             model.write(addr, word)
         for addr in [*range(0, 0x34, 4), rm.FOG_COLOR, rm.FOG_TABLE, rm.FOG_TABLE + 4, rm.DEPTH, rm.BLEND, rm.ALPHA_TEST,
                      rm.SCISSOR_MIN, rm.SCISSOR_MAX, rm.SCISSOR_MAX + 4]:
-            assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after writing {value:#x}"
+            want = constants.get(addr, model.read(addr))       # (RAST_CAPS: the model with two textures says so)
+            assert await bench.read(addr) == want, f"register {addr:#x} after writing {value:#x}"
 
     # The parameter list: the place of the next word counts up, leaves out
     # what the mode leaves out, and a write to CTRL starts it afresh.
@@ -379,6 +387,9 @@ async def registers(dut):
     lengths.update({rm.MODE_ATTR_SETUP | mode: length for mode, length in lengths.items() if not mode & (rm.MODE_EDGE_SETUP | rm.MODE_ATTR_SETUP)})
     assert lengths[rm.MODE_EDGE_SETUP | rm.MODE_ATTR_SETUP] == 9 and max(lengths.values()) == 62 and len(lengths) == 56
     assert lengths[rm.MODE_EDGE_SETUP | rm.MODE_ATTR_SETUP | rm.MODE_MIP | rm.MODE_PERSP | rm.MODE_SHADE | rm.MODE_TEXTURE] == 34
+    if TWO:       # 12 words more with bit 13, and only with texture
+        lengths.update({rm.MODE_TWO_TEXTURES | mode: length + (12 if mode & rm.MODE_TEXTURE else 0) for mode, length in lengths.items()})
+        assert max(lengths.values()) == 74 and len(lengths) == 112
     for mode, length in lengths.items():
         assert rm.list_length(mode) == length
         for device in (bench, model):
@@ -1340,6 +1351,144 @@ async def lists_of_vertices(dut):
         assert [data for _addr, data in bench.log[before:]] == [0xCCCC] * 6 and not bench.errors
 
 
+@cocotb.test(skip=not TWO)
+async def lists_with_two_textures(dut):
+    """The whole parameter list, all 74 places, against the model's after
+    every triangle: sent in every format or made of three vertices in the
+    vertex buffer, in every mode, with two textures and with one; the place
+    of the next word after every word of a list, and of a vertex, also when
+    the mode changes within one. The scissor rectangle is empty: nothing is
+    drawn, since the engine has one texture yet and the model two. Then how
+    much longer the setup for two takes."""
+    rules = [edge.below_d_at_go.off for edge in (dut.u_engine.u_major, dut.u_engine.u_minor)]     # (as in any_parameters)
+    for rule in rules:
+        rule.value = 1
+    bench = Bench(dut, seed=9)
+    await bench.start()
+    model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS)
+    rng = random.Random(91)
+    word = lambda: rng.getrandbits(16)  # noqa: E731
+    width, height = 40, 30
+
+    async def write(addr, value):
+        await bench.write(addr, value)
+        model.write(addr, value)
+
+    async def same_list(what):
+        """Wait for the setup, and compare."""
+        while int(dut.busy.value):
+            await FallingEdge(dut.clk)
+        got = int(dut.u_regs.params.value)
+        have = [(got >> 16 * place) & 0xFFFF for place in range(rm.PARAMS_TWO)]
+        wrong = [place for place in range(rm.PARAMS_TWO) if have[place] != model.params[place]]
+        assert not wrong, (f"{what}, mode {model.mode:#06x}: places {wrong}\n  hardware {[have[p] for p in wrong]}\n"
+                           f"  model    {[model.params[p] for p in wrong]}")
+
+    def positions():
+        """Three vertex positions about the surface, mostly top to bottom."""
+        about = lambda limit: rng.choice([rng.randint(-99, 16 * limit + 99)] * 3 + [word()]) & 0xFFFF  # noqa: E731
+        ys = [about(height) for _ in range(3)]
+        if rng.random() < 0.9:
+            ys.sort(key=rm.signed16)
+        return [part for y in ys for part in (about(width), y)]
+
+    def random_mode(two=None):
+        bits = [rm.MODE_SHADE, rm.MODE_TEXTURE, rm.MODE_TEXTURE, rm.MODE_PERSP, rm.MODE_MIP, rm.MODE_EDGE_SETUP, rm.MODE_ATTR_SETUP]
+        mode = sum({bit for bit in bits if rng.random() < 0.6})
+        return mode | (rm.MODE_TWO_TEXTURES if (rng.random() < 0.7 if two is None else two) else 0)
+
+    async def send_list(changes=0.0):
+        """A list of any words, the first of them as the format wants them;
+        `changes`: how often the mode changes before a word."""
+        head = positions() if model.mode & rm.MODE_EDGE_SETUP else [word(), rng.randrange(height), rng.randrange(9), rng.randrange(9)]
+        sent = 0
+        while True:
+            if rng.random() < changes:
+                await write(rm.MODE, random_mode())
+            await write(rm.PARAM, head[sent] if sent < len(head) else word())
+            sent += 1
+            place = model.read(rm.PARAM)
+            assert await bench.read(rm.PARAM) == place, f"after {sent} words, mode {model.mode:#06x}"
+            if place == 0:
+                return sent
+
+    async def load_vertex(number, changes=0.0):
+        await write(rm.VTX_ADDR, number)
+        about = positions()[:2]
+        at = 0
+        while True:
+            if rng.random() < changes:
+                await write(rm.MODE, random_mode())
+            await write(rm.VTX_DATA, about[at] if at < 2 else word())
+            at = model.vtx_word
+            assert await bench.read(rm.VTX_ADDR) == model.read(rm.VTX_ADDR), f"mode {model.mode:#06x}"
+            if at == 0:
+                return
+
+    # Every place of the list gets a word first (it is in flip-flops
+    # without a reset), and every word of the vertices in use.
+    await write(rm.DST_SIZE, height << 16 | width)
+    await write(rm.SCISSOR_MIN, 0)
+    await write(rm.SCISSOR_MAX, 0)
+    everything = rm.MODE_SHADE | rm.MODE_TEXTURE | rm.MODE_PERSP | rm.MODE_MIP | rm.MODE_TWO_TEXTURES
+    await write(rm.MODE, everything)
+    assert await send_list() == rm.PARAMS_TWO == 74
+    await same_list("the first list")
+    vertices = [0, 1, 2, 3, 128, 254, 255]
+    for number in vertices:
+        await load_vertex(number)
+
+    seen = collections.Counter()
+    for n in range(700):
+        await write(rm.MODE, random_mode())
+        changes = 0.04 if rng.random() < 0.3 else 0.0
+        mode = model.mode
+        if rng.random() < 0.5:
+            sent = await send_list(changes)
+            assert changes or sent == rm.list_length(mode)
+            what = "a list"
+        else:
+            if rng.random() < 0.5:
+                await load_vertex(rng.choice(vertices), changes)
+            if rng.random() < 0.3:
+                await write(rm.MODE, random_mode())
+            mode, before = model.mode, model.indexed_count
+            await write(rm.PRIM, rng.randrange(16))
+            while model.indexed_count == before:
+                await write(rm.INDEX, word() if model.lod_wait else rng.choice(vertices))
+            what = "an indexed triangle"
+        await same_list(f"{n}: {what}")
+        seen[what, rm.two_textures_on(mode), bool(mode & rm.MODE_PERSP)] += 1
+        assert await bench.read(rm.TRIANGLES) == model.read(rm.TRIANGLES)
+    assert len(seen) == 8 and min(seen.values()) > 20, seen
+    assert model.rejected > 50 and model.culled > 20 and model.read(rm.TRIANGLES) > 300, (model.rejected, model.culled)
+    assert not bench.log and not bench.reads and not bench.errors
+
+    # The setup's clocks for one triangle, with one texture and with two: 12
+    # more in primitive assembly, or 36 in perspective, and 12 in attribute setup.
+    for number, (x, y) in enumerate([(16, 16), (300, 40), (90, 400)]):
+        await write(rm.VTX_ADDR, number)
+        await write(rm.MODE, everything)
+        for value in (x, y, 5, 0, 0, *[word() for _ in range(4)], 0, 0x0400, *[word() for _ in range(4)]):
+            await write(rm.VTX_DATA, value)
+    await write(rm.PRIM, 0)
+    for persp, more in ((0, 24), (rm.MODE_PERSP, 48)):
+        waits = []
+        for two in (0, rm.MODE_TWO_TEXTURES):
+            await write(rm.MODE, rm.MODE_TEXTURE | persp | two)
+            before = model.read(rm.TRIANGLES)
+            for number in range(3):
+                await write(rm.INDEX, number)
+            waits.append(await bench.write(rm.COLOR, 0))
+            await same_list("timed")
+            assert await bench.read(rm.TRIANGLES) == model.read(rm.TRIANGLES) == before + 1
+        dut._log.info(f"an indexed triangle{' in perspective' if persp else ''} with nothing to draw: {waits[0]} clocks with one texture, "
+                      f"{waits[1]} with two")
+        assert waits[1] - waits[0] == more, waits
+    for rule in rules:
+        rule.value = 0
+
+
 @cocotb.test()
 async def indexed_triangles(dut):
     """Vertices loaded into the vertex buffer and drawn by their indices
@@ -2202,8 +2351,9 @@ async def speed(dut):
     assert await clocks_for(trilinear=True, texture=False) == plain < one
 
 
-def run(tex_bits, cache_sets, only=None, way="gradients", blend_fifo=64):
-    build_dir = ROOT / "build" / "cocotb" / f"rasteriser_tex{tex_bits}_cache{cache_sets}{'' if way == 'gradients' else '_' + way}"
+def run(tex_bits, cache_sets, only=None, way="gradients", blend_fifo=64, two=False):
+    name = f"rasteriser_tex{tex_bits}_cache{cache_sets}{'' if way == 'gradients' else '_' + way}{'_two' if two else ''}"
+    build_dir = ROOT / "build" / "cocotb" / name
     rtl = ROOT / "rtl"
     runner = get_runner("verilator")
     runner.build(
@@ -2233,7 +2383,8 @@ def run(tex_bits, cache_sets, only=None, way="gradients", blend_fifo=64):
             rtl / "common" / "delay_line.sv",
         ],
         hdl_toplevel="rasteriser",
-        parameters={"DEPTH_WORDS": DEPTH_WORDS, "TEX_BITS": tex_bits, "CACHE_SETS": cache_sets, "BLEND_FIFO": blend_fifo},
+        parameters={"DEPTH_WORDS": DEPTH_WORDS, "TEX_BITS": tex_bits, "CACHE_SETS": cache_sets, "BLEND_FIFO": blend_fifo,
+                    "TWO_TEXTURES": int(two)},
         build_args=["-Wall"],
         timescale=("1ns", "1ps"),
         build_dir=build_dir,
@@ -2244,7 +2395,8 @@ def run(tex_bits, cache_sets, only=None, way="gradients", blend_fifo=64):
         test_module="test_rasteriser",
         build_dir=build_dir,
         test_dir=build_dir,
-        extra_env={"RAST_TEX_BITS": str(tex_bits), "RAST_CACHE_SETS": str(cache_sets), "RAST_FORMAT": way},
+        extra_env={"RAST_TEX_BITS": str(tex_bits), "RAST_CACHE_SETS": str(cache_sets), "RAST_FORMAT": way,
+                   "RAST_TWO_TEXTURES": str(int(two))},
         test_filter=only,
     )
 
@@ -2268,6 +2420,12 @@ def test_rasteriser_indexed():
     """And with every triangle as three vertices in the FPGA's vertex buffer
     and their three indices."""
     run(7, 6, way="indexed")
+
+
+def test_rasteriser_two_textures():
+    """The build that sets triangles up for two textures: what it makes of
+    such a triangle, and that everything with one texture is as it was."""
+    run(7, 6, way="indexed", two=True)
 
 
 def test_rasteriser_smallest_cache():

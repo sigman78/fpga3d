@@ -209,8 +209,8 @@ lowest 12: it is right for u and v below 4,096 texels either way.
 
 A second texture
 ----------------
-(docs/light-maps.md. Not in the hardware yet: a model made with
-`two_textures` off is without all of it.)
+(docs/light-maps.md. The hardware does not draw it yet, though it can set a
+triangle up for it: a model made with `two_textures` off is without all of it.)
 
 With mode bit 13, and texture on, a pixel has a second texture, meant for a
 light map: a coarse picture of how much light falls on a surface. It has
@@ -635,7 +635,7 @@ P_R, P_G, P_B = 25, 31, 37                  # only with shading on
 P_U, P_V = 43, 49                           # only with texture on: S and T
 P_Q = 55                                    # only with texture and perspective on
 P_LOD = 61                                  # only with texture and mip levels on
-PARAMS = 62                                 # places in the list with one texture: all that the hardware has today
+PARAMS = 62                                 # places in the list with one texture
 P_U2, P_V2 = 62, 68                         # only with a second texture: S2 and T2
 PARAMS_TWO = 74                             # places in the list with two
 Q_ONE = 1 << 28                             # the Q of a triangle without perspective

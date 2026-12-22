@@ -45,8 +45,10 @@
 //   S, T     words 43..48 and 49..54: 32 bits a vertex,
 //            low half first, with a sign                    to the same places
 //   Q        words 55..60, the same without a sign          to 55..60
+//   S2, T2   words 62..67 and 68..73, like S and T          to the same places
 //
-// Colour with `shade`, S and T with `texture`, Q with `persp` too.
+// Colour with `shade`, S and T with `texture`, Q with `persp` too, S2 and T2
+// (the second texture's) with `texture` and `two`.
 //
 // How. A pipeline: an attribute enters every six clocks and the attributes
 // follow each other through the same registers and four multipliers. Six,
@@ -86,7 +88,8 @@
 //
 // A word is written in the clock in which `wr` is high; `done` comes after
 // the last one, never with it. 28 clocks from `go` to `done` with depth
-// only, six more for each attribute more: 64 with all seven. (If the
+// only, six more for each attribute more: 64 with the first seven, 76 with
+// all nine. (If the
 // reciprocal is not there at `go`, the pipeline waits for it. Edge setup
 // takes longer than the reciprocal, so with edge setup as it is this does
 // not happen.)
@@ -115,7 +118,8 @@ module rast_attr_setup (
     // All of these stay as they are from `go` to `done`.
     input  logic        shade,     // the list has colour,
     input  logic        texture,   //   S and T,
-    input  logic        persp,     //   and with them Q
+    input  logic        persp,     //   and with them Q,
+    input  logic        two,       //   and with them S2 and T2
     input  logic [95:0]        verts,      // a.x, a.y, b.x, b.y, c.x, c.y (a.x lowest), in order from the top
     input  logic [31:0]        area,       // the direction's sum without its sign: above 0
     input  logic               left,       // its sign: the long edge is the right one
@@ -124,16 +128,16 @@ module rast_attr_setup (
     input  logic signed [16:0] long_step,  //   and its whole step per row
 
     // The list.
-    output logic [5:0]  rd_at,     // a place,
+    output logic [6:0]  rd_at,     // a place,
     input  logic [15:0] rd_data,   //   and the word there, in the same clock
     output logic        wr,        // a word for the list
-    output logic [5:0]  wr_at,     // its place, 19 to 60
+    output logic [6:0]  wr_at,     // its place, 19 to 73
     output logic [15:0] wr_data,
 
     output logic        busy,      // from the clock after `go` to the clock before `done`: a flip-flop
     output logic        done       // one clock
 );
-    typedef enum logic [2:0] {V_Z, V_B, V_G, V_R, V_S, V_T, V_Q} value_t;
+    typedef enum logic [3:0] {V_Z, V_B, V_G, V_R, V_S, V_T, V_Q, V_S2, V_T2} value_t;
 
     // ---- the reciprocal ------------------------------------------------------------------
     logic        recip_ready;
@@ -152,45 +156,51 @@ module rast_attr_setup (
 
     // ---- which attribute is where ----------------------------------------------------------
     // The attribute after one, if there is one.
-    function automatic logic [3:0] after(input value_t value);    // {it is the last, the next}
+    function automatic logic [4:0] after(input value_t value);    // {it is the last, the next}
         unique case (value)
             V_Z:     return shade ? {1'b0, V_B} : texture ? {1'b0, V_S} : {1'b1, V_Z};
             V_B:     return {1'b0, V_G};
             V_G:     return {1'b0, V_R};
             V_R:     return texture ? {1'b0, V_S} : {1'b1, V_Z};
             V_S:     return {1'b0, V_T};
-            V_T:     return persp ? {1'b0, V_Q} : {1'b1, V_Z};
+            V_T:     return persp ? {1'b0, V_Q} : two ? {1'b0, V_S2} : {1'b1, V_Z};
+            V_Q:     return two ? {1'b0, V_S2} : {1'b1, V_Z};
+            V_S2:    return {1'b0, V_T2};
             default: return {1'b1, V_Z};
         endcase
     endfunction
 
     // Where an attribute's first per-vertex word is, and its six words.
-    function automatic logic [5:0] first_of(input value_t value);
+    function automatic logic [6:0] first_of(input value_t value);
         unique case (value)
-            V_Z:     return 6'd19;
-            V_B:     return 6'd26;
-            V_G:     return 6'd25;
-            V_R:     return 6'd25;
-            V_S:     return 6'd43;
-            V_T:     return 6'd49;
-            default: return 6'd55;
+            V_Z:     return 7'd19;
+            V_B:     return 7'd26;
+            V_G:     return 7'd25;
+            V_R:     return 7'd25;
+            V_S:     return 7'd43;
+            V_T:     return 7'd49;
+            V_Q:     return 7'd55;
+            V_S2:    return 7'd62;
+            default: return 7'd68;
         endcase
     endfunction
 
-    function automatic logic [5:0] base_of(input value_t value);
+    function automatic logic [6:0] base_of(input value_t value);
         unique case (value)
-            V_Z:     return 6'd19;
-            V_B:     return 6'd37;
-            V_G:     return 6'd31;
-            V_R:     return 6'd25;
-            V_S:     return 6'd43;
-            V_T:     return 6'd49;
-            default: return 6'd55;
+            V_Z:     return 7'd19;
+            V_B:     return 7'd37;
+            V_G:     return 7'd31;
+            V_R:     return 7'd25;
+            V_S:     return 7'd43;
+            V_T:     return 7'd49;
+            V_Q:     return 7'd55;
+            V_S2:    return 7'd62;
+            default: return 7'd68;
         endcase
     endfunction
 
     function automatic logic is_wide(input value_t value);       // 32 bits a vertex, in two words
-        return value == V_S || value == V_T || value == V_Q;
+        return value == V_S || value == V_T || value == V_Q || value == V_S2 || value == V_T2;
     endfunction
 
     logic        waiting;      // `go` has come, and the reciprocal is not there yet
@@ -205,10 +215,10 @@ module rast_attr_setup (
     value_t      wr_value;     //   and the attribute whose results are written
     logic        ending;       // the last word is written: `done` next
 
-    wire value_t rd_next = value_t'(after(rd_value)[2:0]);
-    wire         rd_last = after(rd_value)[3];
-    wire value_t wr_next = value_t'(after(wr_value)[2:0]);
-    wire         wr_last = after(wr_value)[3];
+    wire value_t rd_next = value_t'(after(rd_value)[3:0]);
+    wire         rd_last = after(rd_value)[4];
+    wire value_t wr_next = value_t'(after(wr_value)[3:0]);
+    wire         wr_last = after(wr_value)[4];
 
     // ---- a per-vertex value, from one word of the list or two ----------------------------
     logic        [15:0] word;      // the word read,
@@ -219,7 +229,7 @@ module rast_attr_setup (
 
     wire in_wide = is_wide(in_value);
 
-    // In 1/65536: a whole number 16 bits up; S and T with their sign, Q without.
+    // In 1/65536: a whole number 16 bits up; S, T, S2 and T2 with their sign, Q without.
     wire signed [32:0] whole = in_wide           ? {in_value != V_Q && word[15], word, low}
                              : in_value == V_Z   ? {1'b0, word, 16'd0}
                              : in_value == V_R   ? {9'd0, word[15:8], 16'd0}
@@ -233,7 +243,7 @@ module rast_attr_setup (
     // half unit of depth and colour (whose value has nothing below bit 16).
     // (The one register here that must not take what a clock without an
     // attribute brings: the last attribute's is still waiting in it then.)
-    logic [31:0] kept [8];
+    logic [31:0] kept [16];
 
     // ---- the triangle, as edge setup has it --------------------------------------------
     wire signed [15:0] ax = verts[15:0];
@@ -395,13 +405,13 @@ module rast_attr_setup (
     end
 
     // ---- the clocks, the reading and the writing ---------------------------------------
-    task automatic put(input logic [5:0] at, input logic [15:0] data);
+    task automatic put(input logic [6:0] at, input logic [15:0] data);
         wr      <= 1'b1;
         wr_at   <= at;
         wr_data <= data;
     endtask
 
-    wire [5:0] base = base_of(wr_value);
+    wire [6:0] base = base_of(wr_value);
 
     always_ff @(posedge clk) begin
         wr   <= 1'b0;
@@ -435,8 +445,8 @@ module rast_attr_setup (
                         rd_value <= rd_next;
                         rd_at    <= first_of(rd_next);
                     end
-                end else if (is_wide(rd_value)) rd_at <= rd_at + 6'd1;
-                else if (phase == 3'd2 || phase == 3'd4) rd_at <= rd_at + (rd_value == V_Z ? 6'd1 : 6'd2);
+                end else if (is_wide(rd_value)) rd_at <= rd_at + 7'd1;
+                else if (phase == 3'd2 || phase == 3'd4) rd_at <= rd_at + (rd_value == V_Z ? 7'd1 : 7'd2);
             end
 
             // Writing: the first result is in `result` in clock 21, which is
@@ -444,13 +454,13 @@ module rast_attr_setup (
             // start first.
             if (since == 5'd20) writing <= 1'b1;
             if (writing) unique case (phase)
-                3'd3:    put(base + 6'd4, result[15:0]);
-                3'd4:    put(base + 6'd5, result[31:16]);
-                3'd5:    put(base + 6'd2, result[15:0]);
-                3'd0:    put(base + 6'd3, result[31:16]);
-                3'd1:    put(base + 6'd0, result[15:0]);
+                3'd3:    put(base + 7'd4, result[15:0]);
+                3'd4:    put(base + 7'd5, result[31:16]);
+                3'd5:    put(base + 7'd2, result[15:0]);
+                3'd0:    put(base + 7'd3, result[31:16]);
+                3'd1:    put(base + 7'd0, result[15:0]);
                 default: begin
-                    put(base + 6'd1, result[31:16]);
+                    put(base + 7'd1, result[31:16]);
                     if (wr_last) begin
                         writing <= 1'b0;
                         ending  <= 1'b1;
