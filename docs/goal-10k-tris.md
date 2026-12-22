@@ -30,8 +30,8 @@ that, so this is a new front end, not a tuning of the one there is.
 
 ## Why setup stays in the FPGA
 
-The other way to take setup out of the frame is to do it on the PC and send the `gradients`
-format, as the first stage of this project did. It does not reach the goal either:
+The other way to take setup out of the frame is to do it on the PC and send the `pc_setup`
+format (now obsolete), as the first stage of this project did. It does not reach the goal either:
 
 - A triangle in that format is 62 words with everything on. Loaded at one 16-bit word a clock
   that is 62 of the 139 clocks, before a pixel is drawn.

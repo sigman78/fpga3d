@@ -47,13 +47,13 @@ with HostLink(args.port) as link:
         r.texture(AT + W * H + 4096, 64, filter=True, levels="levels" in what)
         r.trilinear("levels" in what)
         out = []
-        for how in ("vertices", "indexed list", "indexed strips"):
-            r.send_as("vertices" if how == "vertices" else "indexed")
+        for how in ("unindexed", "indexed list", "indexed strips"):
+            r.send_as("unindexed" if how == "unindexed" else "indexed")
             r.clear_depth(); r.sync(); r.clear_stats()
             sent, t0, count = link.sent, time.perf_counter(), 0
             for _ in range(REPEAT):
                 r.clear_depth()
-                if how == "vertices":
+                if how == "unindexed":
                     for a, b, c in tris:
                         more = {}
                         if cols: more["colors"] = [cols[a], cols[b], cols[c]]

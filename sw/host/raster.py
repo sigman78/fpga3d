@@ -2,10 +2,11 @@
 
     from hostlink import HostLink
     from gfx import Gfx, rgb
-    from raster import Raster, texture_words
+    from raster import Raster, format_of, texture_words
 
     with HostLink() as link:
         g, r = Gfx(link), Raster(link)
+        r.send_as(format_of(link))      # the best way to send triangles that the design has
         g.clear(0)
         r.clear_depth()
         r.triangle((160, 20, 100), (300, 200, 100), (20, 220, 100), rgb(255, 160, 0))
@@ -26,10 +27,24 @@ depth, 0 (near) to 65535 (far).
 
 The FPGA walks along the triangle's edges row by row and fills the pixels
 between them, adding a constant, the gradient, to the depth (and to red,
-green and blue) from each pixel to the next. This file does the triangle
-setup: it works out the numbers the FPGA needs for that, everything that
-takes a division. What the FPGA does with them is defined by
+green and blue) from each pixel to the next. The numbers it needs for that,
+everything that takes a division, are the triangle setup. The FPGA does that
+itself: it is sent the three vertices. What it does with them is defined by
 sim/models/raster_model.py.
+
+How a triangle is sent is its submission format (FORMATS, Raster.send_as):
+
+    "pc_setup"    the triangle setup done here, all of it: edge parameters
+                  and each attribute's gradients. OBSOLETE: it is kept for
+                  designs without triangle setup, and for comparing with; a
+                  new program should not use it
+    "unindexed"   three vertices with their attributes
+    "indexed"     vertices written into the FPGA's vertex buffer, and their
+                  indices: see "The vertex buffer and indexed drawing"
+
+The next sections say how the setup is done, in the numbers of "pc_setup".
+The FPGA's setup (docs/edge-setup.md, docs/attribute-setup.md) keeps to the
+same rules.
 
 Which pixels a triangle covers
 ------------------------------
@@ -50,10 +65,7 @@ So in each row the first pixel is x = ceil(left - 0.5) and the first pixel
 gives that x for the first row, and how it changes from a row to the next,
 as a whole step plus a fraction n/d kept exactly.
 
-(Raster.edge_setup(True) sends the three vertices' x and y in place of all
-that, and the FPGA does the edge setup, with the same edge parameters as
-here: for a design that has it, which has_edge_setup(link) finds out.
-docs/edge-setup.md.)
+(The FPGA's edge setup gives the same edge parameters as this.)
 
 Attributes across a triangle
 ----------------------------
@@ -68,7 +80,7 @@ of a texel.
 How precise
 -----------
 The rule, for this library and for anything else that makes the words (the
-C++ player, later the FPGA itself):
+FPGA itself, the C++ player):
 
   - The edge parameters are exact, always: which pixels a triangle has does
     not depend on how anything was rounded.
@@ -88,17 +100,14 @@ C++ player, later the FPGA itself):
 "Exact" is the arithmetic in whole numbers of any size, class Whole of
 sim/models/setup_study.py; a test holds the library to the rule.
 
-(Raster.attr_setup(True) sends each attribute as it is at the three
-vertices, for the FPGA to do the attribute setup: docs/attribute-setup.md,
-for a design that has it, which format_of(link) finds out. The words are
-then within the rule for the per-vertex values as they are sent: depth and
-colour are whole numbers there anyway, and the texture coordinates are
-rounded to 2**-16 at each vertex, as the start word is at the first pixel
-now. The FPGA divides by multiplying with a reciprocal of the area
-(docs/attribute-reciprocal.md), so its words are not always this library's:
-a word in a few hundred is 1 away, and about one pixel in a million gets a
-depth one step away from what the same triangle gets in the "gradients"
-format.)
+(The FPGA's attribute setup keeps to the rule for the per-vertex values as
+they are sent: depth and colour are whole numbers there anyway, and the
+texture coordinates are rounded to 2**-16 at each vertex, as the start word
+is at the first pixel here. The FPGA divides by multiplying with a
+reciprocal of the area (docs/attribute-reciprocal.md), so its words are not
+always this library's: a word in a few hundred is 1 away, and about one
+pixel in a million gets a depth one step away from what the same triangle
+gets in the "pc_setup" format.)
 
 The vertex buffer and indexed drawing
 -------------------------------------
@@ -290,7 +299,8 @@ RAST_CAPS = RAST + 0x68       # read only: [31:24] the version of what the regis
 RAST_LIMITS = RAST + 0x6C     # read only: sizes as powers of two: [3:0] the largest texture's side, [7:4] the cache's
                               #   blocks, [11:8] the vertex buffer's vertices, [15:12] the multiple a texture's address is
 RAST_DEPTH_WORDS = RAST + 0x70  # read only: the words of the depth buffer
-VERSION = 1                   # the version of the registers' meaning that this library is written for
+VERSION = 2                   # the version of the registers' meaning that this library is written for (it draws the
+                              #   same on version 1: see MODE_SETUP)
 RAST_SCISSOR_MIN = RAST + 0x60  # the scissor rectangle: [10:0] its left column, [26:16] its top row
 RAST_SCISSOR_MAX = RAST + 0x64  #   [10:0] the first column right of it, [26:16] the first row below it
 RAST_TEX2_BASE = RAST + 0x78  # the second texture: its address
@@ -304,8 +314,10 @@ CTRL_ZERO = 4
 MODE_MORTON = 256    # the surface is in Morton order, as textures are: see Raster.target
 MODE_FOG = 512
 MODE_TRILINEAR = 1024
-MODE_EDGE_SETUP = 2048  # edge setup: the parameter list begins with the vertices' x and y
-MODE_ATTR_SETUP = 4096  # attribute setup: and it has each attribute as it is at the vertices
+# Triangle setup in the FPGA: the parameter list has the three vertices. That is bit 11. Bit 12 does nothing
+# since version 2, and reads 0. In version 1 bit 11 was edge setup alone and bit 12 attribute setup: with both
+# written, such a design does the same. (So the mode reads back without bit 12, or with it.)
+MODE_SETUP = 2048 | 4096
 CACHE_BLOCKS = 1024  # blocks of TEX_BLOCK words that the FPGA's texture cache keeps
 TEX_BLOCK = 64       # the FPGA fetches a texture 64 words at a time; a texture's address is a multiple
 MODE_TWO_TEXTURES = 8192  # with MODE_TEXTURE: a second texture on every pixel
@@ -732,7 +744,7 @@ def texture_words(rows, size=None, levels=True, format="rgb565", premultiplied=F
     return out
 
 
-def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=None, mip=None, edge_setup=False, attr_setup=False,
+def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=None, mip=None, fpga_setup=False,
                    uvs2=None, wrap2=None):
     """The parameter words for a triangle, or None if it has no pixels.
     Vertices are (x, y, z) with x and y in sub-pixels; `colors` are three
@@ -748,23 +760,17 @@ def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=No
     has is exact. The interpolants are worked out in 64-bit floating point
     (see above class Plane).
 
-    `edge_setup`: the list for mode bit MODE_EDGE_SETUP, which begins with
-    the three vertices' x and y, top to bottom, in place of the nineteen
-    words of edge parameters. The interpolants' words are the same either
-    way: they count from the long edge's first pixel, which is worked out
-    here as the FPGA does it.
-
-    `attr_setup`: the list for mode bits MODE_EDGE_SETUP and
-    MODE_ATTR_SETUP: the vertices' x and y, then each attribute as it is at
-    the top, the middle and the bottom vertex. Depth, one word a vertex;
-    colour, two words a vertex (red and green, then blue; depth and colour
-    to the nearest whole number); u and v, or S, T and Q, each rounded to
-    2**-16, two words a vertex, low half first. The LOD base is the same as
-    in the other lists.
+    `fpga_setup`: the list for the mode with MODE_SETUP, in which the FPGA
+    does the triangle setup: the three vertices' x and y, top to bottom,
+    then each attribute as it is at the top, the middle and the bottom
+    vertex. Depth, one word a vertex; colour, two words a vertex (red and
+    green, then blue; depth and colour to the nearest whole number); u and
+    v, or S, T and Q, each rounded to 2**-16, two words a vertex, low half
+    first. The LOD base is the same as in the other list.
 
     `uvs2`, with `uvs`: the three (u, v) in a second texture, in texels of
     that (`wrap2`: its size, as `wrap`). Their words are the list's last, in
-    every form of it, and are made as those of u and v."""
+    both forms of it, and are made as those of u and v."""
     for v in (a, b, c):
         if not (abs(v[0]) <= MAX_COORD and abs(v[1]) <= MAX_COORD and 0 <= v[2] <= 65535):
             raise ValueError(f"vertex {v} is out of range")
@@ -801,14 +807,8 @@ def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=No
     # middle vertex is to its right, so the long edge is the left one and the
     # FPGA walks to the right from it; otherwise it walks to the left.
     to_the_left = area2 < 0
-    major = Edge(a, c)
-    words = [FLAG_DIR if to_the_left else 0, top, middle - top, bottom - middle]
-    words += major.words(top)
-    words += Edge(a, b).words(top) if middle > top else [0] * 5
-    words += Edge(b, c).words(middle) if bottom > middle else [0] * 5
-    if edge_setup or attr_setup:
+    if fpga_setup:
         words = [part & M16 for vert in (a, b, c) for part in vert[:2]]
-    if attr_setup:
         words += [round(vert[2]) for vert in (a, b, c)]
         if colour_a:
             for red, green, blue in (colour_a, colour_b, colour_c):
@@ -825,6 +825,12 @@ def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=No
             words.append(mip_base(a, b, c, (uv_a, uv_b, uv_c), mip, still))
         at_vertices(uv2_a, uv2_b, uv2_c)
         return words
+
+    major = Edge(a, c)
+    words = [FLAG_DIR if to_the_left else 0, top, middle - top, bottom - middle]
+    words += major.words(top)
+    words += Edge(a, b).words(top) if middle > top else [0] * 5
+    words += Edge(b, c).words(middle) if bottom > middle else [0] * 5
 
     # The first row's first pixel: at the long edge, on the triangle's side of it.
     x_first = major.at_row(top)[0] - (1 if to_the_left else 0)
@@ -927,33 +933,32 @@ class Textures:
 
 
 # The submission formats, how a triangle is sent: as edge parameters and each
-# attribute's gradients, all set up here; as its three vertex positions (x
-# and y), with the attributes' gradients; as three vertices with their
-# attributes; or as three vertices written into the FPGA's vertex buffer,
-# and their indices. Each later format needs a design that has it.
-FORMATS = ("gradients", "positions", "vertices", "indexed")
-SENT_AS = {"gradients": "edge parameters and gradients", "positions": "vertex positions and gradients",
-           "vertices": "vertices with their attributes", "indexed": "indices into the vertex buffer"}
+# attribute's gradients, the triangle setup all done here (obsolete: for
+# designs without triangle setup, and for comparing with); as three vertices
+# with their attributes; or as three vertices written into the FPGA's vertex
+# buffer, and their indices. Each later format needs a design that has it.
+FORMATS = ("pc_setup", "unindexed", "indexed")
+SENT_AS = {"pc_setup": "edge parameters and gradients", "unindexed": "vertices with their attributes",
+           "indexed": "indices into the vertex buffer"}
 
 
-def _probe_format(link):
-    """The last of FORMATS that the design on the board has: its mode
-    register keeps bit 11 if it has edge setup, and takes a triangle as its
-    three vertex positions (docs/edge-setup.md), and bit 12 if it has
-    attribute setup, and takes the attributes as they are at the vertices
-    (docs/attribute-setup.md); and it has a register RAST_PRIM if it has a
-    vertex buffer (docs/vertex-buffer.md). Both registers are left as they
-    were (a strip or fan that was begun is not: writing RAST_PRIM restarts
-    the primitive)."""
+def _probe_setup(link):
+    """Which of the first three CAPABILITIES a design from before the
+    capability register has, as a set of their names. Its mode register
+    keeps bit 11 if it has edge setup, and bit 12 if it has attribute setup
+    (in such a design they are two bits: see MODE_SETUP); and it has a
+    register RAST_PRIM if it has a vertex buffer (docs/vertex-buffer.md).
+    Both registers are left as they were (a strip or fan that was begun is
+    not: writing RAST_PRIM restarts the primitive)."""
     before = link.read(RAST_MODE)
-    link.write(RAST_MODE, before | MODE_EDGE_SETUP | MODE_ATTR_SETUP)
+    link.write(RAST_MODE, before | MODE_SETUP)
     kept = link.read(RAST_MODE)
     link.write(RAST_MODE, before)
     prim = link.read(RAST_PRIM)
     link.write(RAST_PRIM, prim ^ 1)
     keeps = link.read(RAST_PRIM) == prim ^ 1
     link.write(RAST_PRIM, prim)
-    return "indexed" if keeps else "vertices" if kept & MODE_ATTR_SETUP else "positions" if kept & MODE_EDGE_SETUP else "gradients"
+    return {name for name, there in (("edge_setup", kept & 2048), ("attr_setup", kept & 4096), ("indexed", keeps)) if there}
 
 
 def _probe_depth_state(link):
@@ -1038,8 +1043,7 @@ def capabilities(link):
         return Capabilities(caps >> 24, has, 1 << (limits & 15), 1 << (limits >> 4 & 15),
                             1 << (limits >> 8 & 15) if "indexed" in has else 0, 1 << (limits >> 12 & 15),
                             link.read(RAST_DEPTH_WORDS))
-    fmt = _probe_format(link)
-    has = set(CAPABILITIES[:FORMATS.index(fmt)])                     # each format came with the one before it
+    has = _probe_setup(link)
     # (What is newer than the capability register is not tried for: such a design has the register.)
     for name, probe in (("depth_state", _probe_depth_state), ("blend", _probe_blend), ("alpha_test", _probe_alpha_test),
                         ("scissor", _probe_scissor), ("clamp", _probe_clamp)):
@@ -1050,12 +1054,12 @@ def capabilities(link):
 
 def format_of(link):
     """The last of FORMATS that the design on the board has: "indexed" if
-    it has a vertex buffer (docs/vertex-buffer.md), else "vertices" if it
-    has attribute setup (docs/attribute-setup.md), else "positions" if it
-    has edge setup (docs/edge-setup.md), else "gradients"."""
+    it has a vertex buffer (docs/vertex-buffer.md), else "unindexed" if it
+    has triangle setup, else "pc_setup". Triangle setup is edge setup and
+    attribute setup: a design with edge setup alone (there was one on
+    2026-12-20) is sent "pc_setup", which it takes as well."""
     has = capabilities(link).has
-    return "indexed" if "indexed" in has else "vertices" if "attr_setup" in has else "positions" if "edge_setup" in has \
-        else "gradients"
+    return "indexed" if "indexed" in has else "unindexed" if {"edge_setup", "attr_setup"} <= has else "pc_setup"
 
 
 def has_depth_state(link):
@@ -1099,12 +1103,6 @@ def has_two_textures(link):
     """Whether the design on the board can draw a second texture on every
     pixel (Raster.texture2)."""
     return "two_textures" in capabilities(link).has
-
-
-def has_edge_setup(link):
-    """Whether the design on the board has edge setup: whether it takes a
-    triangle as its three vertex positions."""
-    return "edge_setup" in capabilities(link).has
 
 
 def capabilities_text(caps):
@@ -1234,33 +1232,20 @@ class Raster:
         self._set_depth()
         self._set_mode((MODE_DEPTH_TEST, MODE_DEPTH_WRITE), (test, write))
 
-    def edge_setup(self, on=True):
-        """Send a triangle's three vertex positions (x and y) in place of
-        its edge parameters, and let the FPGA do the edge setup: 13 words
-        less a triangle. For a design that has that (docs/edge-setup.md;
-        has_edge_setup(link) says whether): an older one would take such a
-        list for one of the other kind. The demo and the check here send
-        vertex positions if the design has edge setup."""
-        self._set_mode((MODE_EDGE_SETUP, MODE_ATTR_SETUP), (on, on and bool(self._mode & MODE_ATTR_SETUP)))
-        self._indexed = False
-
-    def attr_setup(self, on=True):
-        """Send each attribute (depth, colour, the texture coordinates) as
-        it is at the three vertices, and let the FPGA do the attribute
-        setup: with everything on, 34 words a triangle for 49. That is on
-        top of edge_setup(), which this turns on too; attr_setup(False)
-        leaves the edge setup on. For a design that has it
-        (docs/attribute-setup.md; format_of(link) says)."""
-        self._set_mode((MODE_EDGE_SETUP, MODE_ATTR_SETUP), (on or bool(self._mode & MODE_EDGE_SETUP), on))
-        self._indexed = False
-
     def send_as(self, fmt):
         """Send triangles in the submission format `fmt`, one of FORMATS,
-        from now on. (With "indexed", triangle() writes its three vertices
-        into the FPGA's vertex buffer and draws them by their indices:
-        nothing is shared, but it is drawn that way. load_vertices() and
-        draw_indexed() are there for sharing.)"""
-        self._set_mode((MODE_EDGE_SETUP, MODE_ATTR_SETUP), (fmt != "gradients", fmt in ("vertices", "indexed")))
+        from now on, for a design that has it (format_of(link) says).
+        "unindexed" is 34 words a triangle with one texture and everything
+        on; "pc_setup", which is obsolete, 62. (With "indexed", triangle()
+        writes its three vertices into the FPGA's vertex buffer and draws
+        them by their indices: nothing is shared, but it is drawn that way.
+        load_vertices() and draw_indexed() are there for sharing.)
+
+        A new Raster sends "pc_setup", which every design takes, until this
+        is called."""
+        if fmt not in FORMATS:
+            raise ValueError(f"a submission format is one of {', '.join(FORMATS)}")
+        self._set_mode((MODE_SETUP,), (fmt != "pc_setup",))
         self._indexed = fmt == "indexed"
 
     @property
@@ -1802,8 +1787,7 @@ class Raster:
         if uvs2 is not None:
             self._check_clamped(uvs2, self._tex2_clamp)
         words = triangle_words(*verts, colors, uvs, self.height, ws, self._wrap(), mip,
-                               bool(self._mode & MODE_EDGE_SETUP), bool(self._mode & MODE_ATTR_SETUP),
-                               uvs2, self._tex2_wrap() if uvs2 is not None else None)
+                               bool(self._mode & MODE_SETUP), uvs2, self._tex2_wrap() if uvs2 is not None else None)
         if words is None:
             return False
         if self._indexed:
@@ -2920,17 +2904,15 @@ def main():
     p.add_argument("--ball", type=int, nargs="?", const=1, default=0, choices=[0, 1, 2],
                    help="the third solid is a ball of 80 faces (2: of 320), whose vertices are shared: for --format indexed")
     p.add_argument("--format", choices=FORMATS, default=None,
-                   help="how a triangle is sent: edge parameters and gradients, set up here; vertex positions and "
-                        "gradients; three vertices with their attributes; or vertices in the FPGA's vertex buffer, "
-                        "and indices (default: the last of these that the design has)")
-    p.add_argument("--gradients", action="store_const", dest="format", const="gradients", help="the same as --format gradients")
+                   help="how a triangle is sent: edge parameters and gradients, set up here (obsolete); three vertices "
+                        "with their attributes; or vertices in the FPGA's vertex buffer, and indices (default: the "
+                        "last of these that the design has)")
     sub.add_parser("caps", help="what the design on the board is and has: its version, capabilities and sizes")
     p = sub.add_parser("check", help="random triangles off screen, compared with the reference model")
     p.add_argument("--format", choices=FORMATS, default=None,
-                   help="how a triangle is sent: edge parameters and gradients, set up here; vertex positions and "
-                        "gradients; three vertices with their attributes; or vertices in the FPGA's vertex buffer, "
-                        "and indices (default: the last of these that the design has)")
-    p.add_argument("--gradients", action="store_const", dest="format", const="gradients", help="the same as --format gradients")
+                   help="how a triangle is sent: edge parameters and gradients, set up here (obsolete); three vertices "
+                        "with their attributes; or vertices in the FPGA's vertex buffer, and indices (default: the "
+                        "last of these that the design has)")
     p.add_argument("--rounds", type=int, default=5)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--screen", action="store_true", help="draw on the screen, to be watched, and compare all the same")

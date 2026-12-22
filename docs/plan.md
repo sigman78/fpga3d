@@ -9,8 +9,9 @@ an earlier outline and replaces it. Progress is logged in `worklog.md`.
 - **Voodoo-class, not a Voodoo clone.** Same feature set as a 1996 SST-1 (Gouraud, perspective-correct
   texturing, bilinear filtering, Z-buffer, alpha blend, fog, RGB565 output) behind our own register
   interface. Register compatibility with real Glide software is a possible later project, not a goal.
-- **Triangle setup on the host**, as on the Voodoo 1: the PC transforms, clips and computes
-  per-triangle start values and gradients; the FPGA rasterises.
+- **Triangle setup in the FPGA** since 2026-12-20: the PC transforms, clips and lights, and sends
+  vertices. (The plan began with setup on the host, as on the Voodoo 1. The PC can still do it, the
+  submission format `pc_setup`, which is obsolete.)
 - **Output:** 640×480 @ 60 Hz DVI over the GPDI connector. Rendering starts at 320×240, pixel-doubled.
 - **Portable core, thin board wrapper.** Everything in `rtl/` is board-independent;
   `boards/ulx3s/` holds pads, PLLs and constraints, so a later custom board only replaces that directory.
@@ -414,7 +415,7 @@ five steps of work from the model to the board. Step 1 of the five is done (mode
 `docs/hist/2026-12-20-corners-in-the-model.md`), and step 2 (the serial divider with its proof,
 `docs/hist/2026-12-20-serial-divider.md`), step 3 (the edge setup module, the model's words in
 simulation, `docs/hist/2026-12-20-setup-module.md`), and step 4 (wired into the register block,
-mode bit 11, the rasteriser's and the system's tests in the `positions` format,
+mode bit 11, the rasteriser's and the system's tests in the `positions` format (dropped 2026-12-22),
 `docs/hist/2026-12-20-corners-wired-in.md`), and step 5 (timing, the board, measurements,
 `docs/hist/2026-12-20-corners-on-the-board.md`): edge setup is in the FPGA. Next: attribute setup,
 designed in `docs/attribute-setup.md` (2026-12-20; its four decisions taken by the user as

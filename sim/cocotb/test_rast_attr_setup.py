@@ -70,7 +70,7 @@ def packed(words):
 
 
 def mode_of(shade, texture, persp, two):
-    return (rm.MODE_EDGE_SETUP | rm.MODE_ATTR_SETUP | (rm.MODE_SHADE if shade else 0)
+    return (rm.MODE_SETUP | (rm.MODE_SHADE if shade else 0)
             | (rm.MODE_TEXTURE if texture else 0) | (rm.MODE_PERSP if persp else 0)
             | (rm.MODE_TWO_TEXTURES if two else 0))
 

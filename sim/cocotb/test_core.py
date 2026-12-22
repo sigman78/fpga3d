@@ -442,10 +442,10 @@ async def triangles_and_rectangles(dut):
     comes out in the wrong order.
 
     This test bench's input buffer holds 64 bytes, a sixteenth of the
-    board's, and a triangle is 55 bytes, or 91 with a colour per vertex. So
-    the test waits for the drawing
-    (sync) after most commands, where on the board the library would send a
-    few hundred triangles first."""
+    board's, and a triangle is 55 bytes as edge parameters and gradients, as
+    the first two are sent. So the test waits for the drawing (sync) after
+    most commands, where on the board the library would send a few hundred
+    triangles first."""
     pc = await start(dut)
     mem = Memory()
     link = DrawLink((gfx.BLT, blit_model.BlitModel(mem)), (raster.RAST, raster_model.RasterModel(mem)))
@@ -473,9 +473,10 @@ async def triangles_and_rectangles(dut):
     r.triangle((-20, 0, 3000), (200, 0, 3000), (30, 150, 3000), color=0xF800)
     r.sync()
 
-    # From here on a triangle is sent as its three vertex positions, and the
-    # rasteriser works its edge parameters out (rtl/rast/rast_edge_setup.sv).
-    r.edge_setup()
+    # From here on a triangle is sent as its three vertices, and the
+    # rasteriser does the triangle setup (rtl/rast/rast_edge_setup.sv,
+    # rtl/rast/rast_attr_setup.sv).
+    r.send_as("unindexed")
 
     # A second triangle through the first: nearer at its right end, further
     # away at its left.
@@ -496,10 +497,6 @@ async def triangles_and_rectangles(dut):
     r.triangle((150, 50, 0), (150, 200, 0), (300, 200, 0), color=0x8410)
     g.fill(160, 170, 50, 25, 0xFFFF)
     g.sync()
-
-    # From here on each attribute is sent as it is at the vertices too,
-    # and the rasteriser works its gradients out (rtl/rast/rast_attr_setup.sv).
-    r.attr_setup()
 
     # A triangle with a colour per vertex, dithered.
     r.dither()
@@ -570,7 +567,8 @@ async def triangles_and_rectangles(dut):
     assert await pc.read(raster.RAST_PARAM) == 3
     await pc.write(raster.RAST_CTRL, 0)
     assert await pc.read(raster.RAST_PARAM) == 0
-    assert await pc.read(raster.RAST_MODE) == raster.MODE_FILTER | raster.MODE_EDGE_SETUP | raster.MODE_ATTR_SETUP
+    # (The library writes mode bit 12 too, which is not kept.)
+    assert await pc.read(raster.RAST_MODE) == raster.MODE_FILTER | raster_model.MODE_SETUP
     assert await pc.read(raster.RAST_COLOR) == 0x2104
     assert await pc.read(raster.RAST_PRIM) == raster.PRIMS["fan"] and await pc.read(raster.RAST_VTX_ADDR) == 2
     assert await pc.read(raster.RAST_TEX_BASE) == texture_at and await pc.read(raster.RAST_TEX_SIZE) == 0x44

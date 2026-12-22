@@ -144,7 +144,7 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | The slope | The larger of the depth gradient per pixel across and per row down, without its sign | Their sum, or the true length of the gradient (a square root) |
 | The slope's factor | A power of two chosen by a few register bits, with its own sign; 0 is none | Any factor, which would be a multiplier in triangle setup |
 | What is biased | The depth that is compared and the depth that is written, both | The compared depth alone |
-| Where it is added | Once a triangle, to the depth's start value in triangle setup, where the gradients are made (`rast_attr_setup` for the indexed and vertex formats; the library for the two formats in which the PC makes the gradients). Nothing is added per pixel | A per-pixel adder |
+| Where it is added | Once a triangle, to the depth's start value in triangle setup, where the gradients are made (`rast_attr_setup` for the formats `indexed` and `unindexed`; the library for `pc_setup`, in which the PC makes the gradients). Nothing is added per pixel | A per-pixel adder |
 | At the ends of the range | Nothing: a biased depth that leaves 0 to 65535 wraps round, as the interpolant does today. The program leaves room (DEP-13) | A stop at the ends, per pixel |
 | What it applies to | Every triangle drawn while the register is not 0 | Enables by kind of primitive (DEP-14) |
 | The register | One new register of the rasteriser, +0x74, and a capability bit in `RAST_CAPS` (CMD-05). Its fields are fixed when it is built | Bits of `RAST_DEPTH`, which has 12 free: fewer than the constant term's 16 and the factor's |
@@ -157,7 +157,7 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | GEO-02 | Triangle lists, strips, fans | **Done** | `RAST_PRIM` bits 1:0; indexed only |
 | GEO-03 | Primitive restart | **Done** | bit 15 of an index, or a write to `RAST_PRIM` |
 | GEO-04 | Indexed drawing from a vertex buffer | **Done** | 256 vertices, 8-bit indices; the index that completes a triangle draws it |
-| GEO-05 | A triangle by itself, without the vertex buffer | **Done** | three formats on `RAST_PARAM`: `vertices`, `positions` (with gradients), `gradients` (all of setup done by the PC) |
+| GEO-05 | A triangle by itself, without the vertex buffer | **Done** | `RAST_PARAM`, in the format `unindexed`: three vertices with their attributes, setup in the FPGA (`RAST_MODE` bit 11). `pc_setup`, all of setup done by the PC, is obsolete: kept for old designs and for comparing with. A third format (`positions`) was dropped on 2026-12-22 |
 | GEO-06 | Points and lines | **No?** | Drawn by the program as thin triangles, as on the Voodoo |
 | GEO-07 | Quads, polygons | **No?** | A fan does it |
 | GEO-08 | Drawing a run of vertices without indices (`draw(first, count)`) | **Missing** | Every vertex of a run needs an index word today (`command-stream.md`, rough edge 3) |
@@ -169,7 +169,7 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | GEO-14 | The same for triangles sent on `RAST_PARAM` | **Done**, in the library | `triangle(cull=)`, by the same rule (the sign of the area), in every format. Such a triangle reaches the FPGA with its vertices sorted from top to bottom, so only the PC knows its winding; and a culled one is not sent, which saves the link |
 | GEO-15 | The same in the FPGA for `RAST_PARAM` | **No** | Decided 2026-12-21: it would take a state write per triangle to say the winding |
 | GEO-16 | Degenerate and empty triangles rejected | **Done** | on one line, or covering no row's centre: nothing drawn, not counted |
-| GEO-17 | Triangle setup in the FPGA: edges and attribute gradients | **Done** | about 310 clocks for an indexed triangle with everything on |
+| GEO-17 | Triangle setup in the FPGA: edges and attribute gradients | **Done** | `RAST_MODE` bit 11 turns on both for a triangle sent on `RAST_PARAM`; an indexed one always has them. (In the design on the board, version 1, it is bits 11 and 12.) About 310 clocks for an indexed triangle with everything on |
 | GEO-18 | Mip level selection entirely in the FPGA | **Missing** | Today the PC computes each triangle's texel density (the triangle LOD: its LOD at a reference distance) and sends it as an extra word; the FPGA only adjusts it per pixel for distance. Triangle setup would compute it from the texture coordinate gradients. Removes DEF-10 |
 | GEO-19 | Clipping against the near plane and the view volume | **No** | The PC's, as on every unit of this class (`vertex-buffer.md`). The library does not do it either: the program keeps triangles beyond the near plane |
 | GEO-20 | Viewport transform | **No** | Vertices arrive in pixels |
@@ -307,7 +307,7 @@ alpha test and depth test; depth write; blend; dither; write.
 | CMD-02 | Commands sent back to back without polling | **Done** | A write waits while the unit is busy |
 | CMD-03 | Busy bit | **Done** | `RAST_CTRL` bit 0 |
 | CMD-04 | Counters: triangles, pixels, pixels written, texture blocks fetched, busy clocks, cache clocks | **Done** | `RAST_TRIANGLES` and on |
-| CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (1) and a bit for each capability a design might lack (ten so far); `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
+| CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (2, since `RAST_MODE` bit 11 alone is triangle setup and bit 12 free; the design on the board is still 1) and a bit for each capability a design might lack (ten so far); `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
 | CMD-06 | Several state items in one command | **Missing** | 7 bytes an item (`command-stream.md`, rough edge 5) |
 | CMD-07 | Packets, a command FIFO, display lists in the SDRAM | **Missing** | Notes in `command-stream.md`; nothing decided |
 | CMD-08 | A faster link than 3 Mbaud | **Planned** | `plan.md` phase 7. The link is what limits the triangle rate today: the FPGA is busy 9 % of the time at 17,200 triangles a second |
@@ -337,7 +337,7 @@ alpha test and depth test; depth write; blend; dither; write.
 
 **Done:** RGB565 targets up to 1024x1024, page flip, render to texture; 16-bit depth with
 eight functions, write switch, clear value, depth only; indexed lists, strips and fans with
-restart, culling in every submission format, three formats of single triangles, setup in the FPGA, sub-pixel
+restart, culling in every submission format, single triangles, setup in the FPGA, sub-pixel
 positions, guard band; Gouraud and constant colour; one texture of up to 256x256 in three
 formats, repeat, nearest, bilinear, mip levels, trilinear, perspective correction; table fog;
 alpha test; four blend modes (alpha, additive, multiplying, premultiplied alpha); dithering; 2D fill, box and copy; counters; a
@@ -394,7 +394,7 @@ None of them is reached by the library, the demos or the checks as they are.
 | DEF-03 | A lost byte inside a block write derails the command stream until a pause of 100 ms; false writes can reach any register | **Open** | `review-2026-12-19.md`. Read `STATUS` at a demo's end and on a link error. A packet layer (CMD-07) would bound it |
 | DEF-04 | A byte with a bad stop bit is dropped without a flag | **Open** | `review-2026-12-19.md`. One more sticky bit in `STATUS` |
 | DEF-05 | Many long 2D copies inside one window of 4,000 bytes take more than the reply's time limit of a second: "no reply" with nothing wrong | **Open** | `review-2026-12-19.md` |
-| DEF-06 | An edge at x = -32768 walked to the left: the hardware draws a row from the right, the model nothing | **Open** | `review-2026-12-19.md`. Only the `gradients` format can say it, and the library does not |
+| DEF-06 | An edge at x = -32768 walked to the left: the hardware draws a row from the right, the model nothing | **Open** | `review-2026-12-19.md`. Only the `pc_setup` format, which is obsolete, can say it, and the library does not |
 | DEF-07 | Flow control is by replies: every 4,000 bytes the PC waits for a read to come back. Most likely what limits strips with attributes | **Open** | `command-stream.md`, rough edge 6. Goes with the faster link (CMD-08) |
 | DEF-08 | A filtered pixel at a clamped edge (TEX-12) still reads the texel of the opposite edge, with a weight of 0: on textures above 8x8 a cache block can be fetched for nothing | **Open** | `hist/2026-12-21-scissor-and-clamp.md`. Not measured. Two more bits through the pixel queue would stop the neighbour at the edge |
 | DEF-09 | A target of more than 76,800 pixels has no depth beyond that many (LIM-02): pixels there are drawn as if the depth test were off, and nothing says so | **Open** | The model does the same, so it is defined. Since CMD-05 a program can read the buffer's size (`RAST_DEPTH_WORDS`); the library does not yet hold a target against it. Goes with DEP-07 |

@@ -1,7 +1,7 @@
 // Primitive assembly, a triangle's list from three vertices of the vertex
-// buffer: what the rasteriser's parameter list has for a triangle whose
-// attributes are sent as they are at the vertices (rtl/rast/rast_regs.sv,
-// mode bits 11 and 12), made of three vertices that are in the vertex buffer.
+// buffer: what the rasteriser's parameter list has for a triangle that is
+// sent as its three vertices (rtl/rast/rast_regs.sv, mode bit 11), made of
+// three vertices that are in the vertex buffer.
 //
 // What comes out is defined by `assemble` in sim/models/raster_model.py, word
 // for word; docs/vertex-buffer.md says what it is for. A vertex is 16 words

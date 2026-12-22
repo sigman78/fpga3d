@@ -1,5 +1,10 @@
 # Attribute setup in the FPGA: design
 
+*Note of 2026-12-22: the submission formats have other names now. `positions` was dropped (it was a halfway
+stage), `gradients` is `pc_setup` and obsolete, `vertices` is `unindexed`. Bit 11 of `RAST_MODE` alone turns on
+all of the triangle setup, edge setup and attribute setup, and bit 12 is free. The text below is as it was written.
+`hist/2026-12-22-triangle-formats.md`.*
+
 *2026-12-20. A plan, written before any model or hardware. Third of the four steps towards
 sending triangles as vertices (`plan.md`). Four things in it were the user's to decide; each
 had a recommendation, and the user took all four the same day ("go with all four

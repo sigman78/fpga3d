@@ -26,22 +26,21 @@ import raster  # noqa: E402
 import raster_model as rm  # noqa: E402
 
 SUB, HALF = raster.SUB, raster.HALF
-FEATURES = rm.MODE_MASK & ~(rm.MODE_EDGE_SETUP | rm.MODE_ATTR_SETUP | rm.MODE_TWO_TEXTURES)      # every mode bit that is about what is drawn with one texture
+FEATURES = rm.MODE_MASK & ~(rm.MODE_SETUP | rm.MODE_TWO_TEXTURES)      # every mode bit that is about what is drawn with one texture
 
-# Every test here runs four times, once in each submission format: with a
+# Every test here runs three times, once in each submission format: with a
 # triangle sent as its edge parameters and its attributes' gradients, all
-# ready to rasterise with ("gradients", the first list there was); with its
-# three vertex positions in place of the edge parameters, the model working
-# those out as the FPGA does ("positions", docs/edge-setup.md); with each
-# attribute as it is at the vertices, the model working the gradients out
-# too ("vertices", docs/attribute-setup.md); and with its three vertices
-# written into the model's vertex buffer and drawn by their indices
+# ready to rasterise with ("pc_setup", the first list there was; obsolete,
+# and tested as long as it is there); with its three vertices, the model
+# doing the triangle setup as the FPGA does ("unindexed", docs/edge-setup.md
+# and docs/attribute-setup.md); and with its three vertices written into the
+# model's vertex buffer and drawn by their indices
 # ("indexed", docs/vertex-buffer.md). setup() below makes the model and the
 # library for the format of the moment. A test that is about one format's
 # words, or goes through all formats by itself, says so with @once.
 FORMATS = raster.FORMATS
-assert FORMATS == ("gradients", "positions", "vertices", "indexed")
-FORMAT = "gradients"
+assert FORMATS == ("pc_setup", "unindexed", "indexed")
+FORMAT = "pc_setup"
 
 
 @pytest.fixture(autouse=True)
@@ -49,7 +48,7 @@ def each_format(request):
     global FORMAT
     FORMAT = request.param
     yield
-    FORMAT = "gradients"
+    FORMAT = "pc_setup"
 
 
 def pytest_generate_tests(metafunc):
@@ -786,93 +785,6 @@ def test_edge_setup_gives_the_library_s_edges():
     assert drawn > 15000 and nothing > 3000 and rows_walked > 500000, (drawn, nothing, rows_walked)      # the test did see both
 
 
-@once
-def test_the_list_of_positions():
-    """The list that begins with the vertex positions: its length, its count,
-    what is not drawn, and the same picture as the list of edge parameters."""
-    assert [rm.list_length(rm.MODE_EDGE_SETUP | mode) for mode in (0, rm.MODE_SHADE, rm.MODE_TEXTURE, FEATURES)] == [12, 30, 24, 49]
-
-    def models(width=64, height=48):
-        out = []
-        for verts in (False, True):
-            mem = CountingMemory()
-            model = rm.RasterModel(mem)
-            r = raster.Raster(ModelLink(model), 0, width, height)
-            r.edge_setup(verts)
-            r.clear_depth()
-            out.append((mem, model, r))
-        return out
-
-    # The mode register keeps thirteen bits, this one the twelfth.
-    (_, plain, _), (mem, model, r) = models()
-    plain.write(rm.MODE, 0xFFFFFFFF)
-    assert plain.read(rm.MODE) == rm.MODE_MASK == 0x3FFF and model.mode & rm.MODE_EDGE_SETUP and not r._mode & ~rm.MODE_MASK
-
-    # The count: six words of vertex positions, then word 19.
-    words = raster.triangle_words((16, 16, 5), (16 * 30, 16 * 2, 5), (16 * 3, 16 * 40, 5), edge_setup=True)
-    assert len(words) == 12 and words[:6] == [16, 16, 16 * 30, 16 * 2, 16 * 3, 16 * 40]
-    for n, word in enumerate(words):
-        assert model.read(rm.PARAM) == (n if n < 6 else n + 13) and not mem
-        model.write(rm.PARAM, word)
-    assert model.read(rm.PARAM) == 0 and len(mem) > 300 and model.read(rm.TRIANGLES) == 1
-    assert model.params[:rm.P_Z] == raster.triangle_words((16, 16, 5), (16 * 30, 16 * 2, 5), (16 * 3, 16 * 40, 5))[:4] + model.params[4:rm.P_Z]
-
-    # Not drawn and not counted: vertices out of order, on one line, between two rows, off the surface.
-    # (Without the depth test: these lists have the depth words of the triangle above.)
-    mem.clear()
-    model.write(rm.MODE, rm.MODE_EDGE_SETUP)
-    for verts in ([16, 16 * 9, 16 * 30, 16 * 2, 16 * 3, 16 * 40],                 # the first is below the second
-                    [16, 16, 16 * 30, 16 * 20, 16 * 3, 16 * 4],                      # the second is below the third
-                    [0, 0, 160, 160, 320, 320],                                      # on one line
-                    [0, 9, 300, 10, 100, 23],                                        # no row's centre between
-                    [0, -900, 300, -400, 100, -8 & 0xFFFF],                          # above the surface
-                    [0, 16 * 48, 300, 16 * 60, 100, 16 * 70]):                       # below it
-        for word in [part & 0xFFFF for part in verts] + words[6:]:
-            model.write(rm.PARAM, word)
-        assert model.read(rm.PARAM) == 0 and not mem and model.read(rm.TRIANGLES) == 1, verts
-    # The height is the surface's when the list is complete: one row more, and the last of these has a row.
-    model.write(rm.DST_SIZE, 49 << 16 | 64)
-    for word in [0, 16 * 48, 300, 16 * 60, 100, 16 * 70] + words[6:]:
-        model.write(rm.PARAM, word)
-    assert mem and all(addr // 64 == 48 for addr in mem) and model.read(rm.TRIANGLES) == 2
-
-    # The same picture in both formats: memory, the order of the writes, depths, counters.
-    rng = random.Random(23)
-    (mem_a, model_a, r_a), (mem_b, model_b, r_b) = models()
-    picture = raster.texture_crate(32)
-    for mem_x, r_x in ((mem_a, r_a), (mem_b, r_b)):
-        for n, word in enumerate(raster.texture_words(picture)):
-            dict.__setitem__(mem_x, 0x10000 + n, word)
-        r_x.texture(0x10000, 32, levels=True)
-        r_x.dither(True)
-    sent = [0, 0]
-    for n in range(600):
-        tri = random_triangle(rng, 64, 48)
-        more = {}
-        if rng.random() < 0.6:
-            more["colors"] = random_colours(rng)
-        if rng.random() < 0.6:
-            more["uvs"] = [(rng.uniform(-40, 80), rng.uniform(-40, 80)) for _ in range(3)]
-            if rng.random() < 0.6:
-                more["ws"] = [rng.uniform(1, 9) for _ in range(3)]
-        if n % 50 == 0:
-            for r_x in (r_a, r_b):
-                r_x.filter(n % 100 == 0)
-                r_x.trilinear(n % 150 == 0)
-                r_x.depth(test=n % 200 != 0)
-        color = rng.randrange(65536)
-        for i, r_x in enumerate((r_a, r_b)):
-            before = len(r_x.link.sent)
-            r_x.triangle(*tri, color=color, **more)
-            sent[i] += len(r_x.link.sent) - before
-    assert mem_a == mem_b and mem_a.log == mem_b.log and len(mem_a.log) > 20000
-    assert model_a.depth == model_b.depth and model_a.counters == model_b.counters and model_a.counters[rm.TRIANGLES] > 400
-    assert sent[0] - sent[1] == 13 * model_a.counters[rm.TRIANGLES]            # 13 words less a triangle
-
-
-FULL_SETUP = rm.MODE_EDGE_SETUP | rm.MODE_ATTR_SETUP
-
-
 def in_the_list(words, mode):
     """Parameter words put where the list's count puts them: the list's 62
     places, and the places in the order they were filled."""
@@ -927,17 +839,17 @@ def test_vertex_attributes_give_words_within_the_rule():
 
     def check(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=None, mip=None):
         args = (a, b, c, colors, uvs, height, ws, wrap, mip)
-        sent, plain = raster.triangle_words(*args, attr_setup=True), raster.triangle_words(*args)
+        sent, plain = raster.triangle_words(*args, fpga_setup=True), raster.triangle_words(*args)
         assert (sent is None) == (plain is None), args
         if sent is None:
             seen["nothing"] += 1
             return
-        mode = FULL_SETUP | (rm.MODE_SHADE if colors else 0) | (rm.MODE_TEXTURE if uvs else 0) | (
+        mode = rm.MODE_SETUP | (rm.MODE_SHADE if colors else 0) | (rm.MODE_TEXTURE if uvs else 0) | (
             rm.MODE_PERSP if uvs and ws else 0) | (rm.MODE_MIP if uvs and mip is not None else 0)
         assert len(sent) == rm.list_length(mode) and all(0 <= word <= 0xFFFF for word in sent), args
         params, _places = in_the_list(sent, mode)
         head = rm.edge_setup_words(params[:6], height)
-        assert head == rm.edge_setup_words(raster.triangle_words(*args, edge_setup=True)[:6], height) and head[:4] == plain[:4]
+        assert head[:4] == plain[:4]
 
         # What was given, vertex by vertex from the top, as it should have arrived.
         order = sorted(range(3), key=lambda i: ((a, b, c)[i][1], (a, b, c)[i][0]))
@@ -1067,10 +979,10 @@ def test_the_reciprocal_s_words_are_within_the_rule():
     # own per-vertex values: the measured arithmetic gives the same words.
     for kind in ("on screen", "extreme"):
         for a, b, c, colors, uvs, height, ws, wrap, mip in setup_study.random_triangles(rng, 1500, kind):
-            sent = raster.triangle_words(a, b, c, colors, uvs, height, ws, wrap, mip, attr_setup=True)
+            sent = raster.triangle_words(a, b, c, colors, uvs, height, ws, wrap, mip, fpga_setup=True)
             if sent is None:
                 continue
-            mode = FULL_SETUP | (rm.MODE_SHADE if colors else 0) | (rm.MODE_TEXTURE if uvs else 0) | (
+            mode = rm.MODE_SETUP | (rm.MODE_SHADE if colors else 0) | (rm.MODE_TEXTURE if uvs else 0) | (
                 rm.MODE_PERSP if uvs and ws else 0) | (rm.MODE_MIP if uvs and mip is not None else 0)
             params, _places = in_the_list(sent, mode)
             head = rm.edge_setup_words(params[:6], height)
@@ -1097,18 +1009,18 @@ def test_the_reciprocal_s_words_are_within_the_rule():
 
 @once
 def test_the_list_of_vertices():
-    """The list that has each attribute as it is at the vertices: its
-    length, its count, what the mode register keeps, what is not drawn, and
-    the same picture as the other two lists, and as vertices in the vertex
-    buffer drawn by their indices."""
+    """The list that has the three vertices, their positions and then each
+    attribute as it is at them: its length, its count, what the mode register
+    keeps, what is not drawn, and the same picture as the list of edge
+    parameters and gradients, and as vertices in the vertex buffer drawn by
+    their indices."""
     shade, texture, persp, mip = rm.MODE_SHADE, rm.MODE_TEXTURE, rm.MODE_PERSP, rm.MODE_MIP
-    assert [rm.list_length(FULL_SETUP | mode) for mode in (0, shade, texture, texture | persp, shade | texture | persp | mip)] == [9, 15, 21, 27, 34]
-    # Bit 12 without bit 11 changes nothing, and neither changes a list's last place but for depth and colour alone.
+    assert [rm.list_length(rm.MODE_SETUP | mode) for mode in (0, shade, texture, texture | persp, shade | texture | persp | mip)] == [9, 15, 21, 27, 34]
+    # Triangle setup changes a list's last place for depth and colour alone.
     for mode in range(0, 256, 4):
-        assert rm.list_length(rm.MODE_ATTR_SETUP | mode) == rm.list_length(mode) and rm.last_word(rm.MODE_ATTR_SETUP | mode) == rm.last_word(mode)
-        assert rm.last_word(FULL_SETUP | mode) == (rm.last_word(mode) if mode & texture else 30 if mode & shade else 21)
+        assert rm.last_word(rm.MODE_SETUP | mode) == (rm.last_word(mode) if mode & texture else 30 if mode & shade else 21)
         # The count goes up and stays in the list, whatever the mode is at each word.
-        for way in (0, rm.MODE_EDGE_SETUP, rm.MODE_ATTR_SETUP, FULL_SETUP):
+        for way in (0, rm.MODE_SETUP):
             for count in range(rm.last_word(mode | way)):
                 assert count < rm.next_place(count, mode | way) < rm.PARAMS
 
@@ -1120,18 +1032,17 @@ def test_the_list_of_vertices():
         r.clear_depth()
         return mem, model, r
 
-    # The mode register keeps bit 12, the highest it has.
-    (_, _, r_plain), (mem, model, r) = made("positions"), made("vertices")
-    assert r._mode & FULL_SETUP == FULL_SETUP and r_plain._mode & FULL_SETUP == rm.MODE_EDGE_SETUP
-    r.attr_setup(False)
-    assert model.read(rm.MODE) & FULL_SETUP == rm.MODE_EDGE_SETUP                # attribute setup off: edge setup stays
-    r.attr_setup()
-    r.edge_setup(False)
-    assert model.read(rm.MODE) & FULL_SETUP == 0                              # edge setup off: attribute setup goes too
-    r.attr_setup()
-    assert model.read(rm.MODE) & FULL_SETUP == FULL_SETUP
+    # The mode register keeps bit 11, and not bit 12.
+    (_, plain, _), (mem, model, r) = made("pc_setup"), made("unindexed")
+    assert not plain.read(rm.MODE) & rm.MODE_SETUP and model.read(rm.MODE) & rm.MODE_SETUP
+    r.send_as("pc_setup")
+    assert not model.read(rm.MODE) & rm.MODE_SETUP
+    r.send_as("indexed")
+    assert model.read(rm.MODE) & rm.MODE_SETUP
+    with pytest.raises(ValueError):
+        r.send_as("positions")
     model.write(rm.MODE, 0xFFFFFFFF)
-    assert model.read(rm.MODE) == 0x3FFF
+    assert model.read(rm.MODE) == rm.MODE_MASK == 0x2FFF
 
     # The count, in each kind of list.
     tri = ((16, 16, 5), (16 * 30, 16 * 2, 7), (16 * 3, 16 * 40, 9))
@@ -1142,88 +1053,144 @@ def test_the_list_of_vertices():
                                ({"uvs": uvs, "mip": 0}, texture | mip, [19, 20, 21, *range(43, 55), 61]),
                                ({"uvs": uvs, "ws": ws}, texture | persp, [19, 20, 21, *range(43, 61)]),
                                ({"colors": colors, "uvs": uvs, "ws": ws, "mip": 0}, shade | texture | persp | mip, [19, 20, 21, *range(25, 31), *range(43, 62)])):
-        words = raster.triangle_words(*tri, **more, attr_setup=True)
-        assert in_the_list(words, FULL_SETUP | mode)[1] == [*range(6), *places], more
+        words = raster.triangle_words(*tri, **more, fpga_setup=True)
+        assert in_the_list(words, rm.MODE_SETUP | mode)[1] == [*range(6), *places], more
         mem.clear()
         model.write(rm.CTRL, rm.CTRL_ZERO | rm.CTRL_CLEAR_DEPTH)
-        model.write(rm.MODE, FULL_SETUP | mode | rm.MODE_DEPTH_TEST | rm.MODE_DEPTH_WRITE)
+        model.write(rm.MODE, rm.MODE_SETUP | mode | rm.MODE_DEPTH_TEST | rm.MODE_DEPTH_WRITE)
         for place, word in zip([*range(6), *places], words):
             assert model.read(rm.PARAM) == place and not mem
             model.write(rm.PARAM, word)
         assert model.read(rm.PARAM) == 0 and len(mem) > 300 and model.read(rm.TRIANGLES) == 1
-        # What the list holds afterwards: the words that the list of today is sent with.
+        # What the list holds afterwards: the words that the PC's own setup gives.
         today = raster.triangle_words(*tri, **more)
         assert model.params[:4] == today[:4] and model.params[rm.P_Z:rm.P_Z + 6] == today[19:25]
         if "colors" in more:
             assert model.params[rm.P_R:rm.P_R + 18] == today[25:43]
         if "uvs" in more and "ws" not in more:                                        # (u and v here are whole numbers of texels)
             assert model.params[rm.P_U:rm.P_U + 12] == today[-13:-1] if "mip" in more else model.params[rm.P_U:rm.P_U + 12] == today[-12:]
-    assert words[6:9] == [5, 7, 9] and words[9:15] == [255 << 8, 9, 255, 8, 1 << 8 | 2, 3]   # (the vertices are in order as given)
+    assert words[:6] == [16, 16, 16 * 30, 16 * 2, 16 * 3, 16 * 40]                            # (the vertices are in order as given)
+    assert words[6:9] == [5, 7, 9] and words[9:15] == [255 << 8, 9, 255, 8, 1 << 8 | 2, 3]
 
     # Not drawn and not counted: vertices out of order, on one line, between two rows, off the surface.
     mem.clear()
-    model.write(rm.MODE, FULL_SETUP)
-    words = raster.triangle_words(*tri, attr_setup=True)
-    for verts in ([16, 16 * 9, 16 * 30, 16 * 2, 16 * 3, 16 * 40], [0, 0, 160, 160, 320, 320], [0, 9, 300, 10, 100, 23],
-                    [0, -900, 300, -400, 100, -8 & 0xFFFF], [0, 16 * 48, 300, 16 * 60, 100, 16 * 70]):
+    model.write(rm.MODE, rm.MODE_SETUP)
+    words = raster.triangle_words(*tri, fpga_setup=True)
+    for verts in ([16, 16 * 9, 16 * 30, 16 * 2, 16 * 3, 16 * 40],                    # the first is below the second
+                  [16, 16, 16 * 30, 16 * 20, 16 * 3, 16 * 4],                        # the second is below the third
+                  [0, 0, 160, 160, 320, 320],                                        # on one line
+                  [0, 9, 300, 10, 100, 23],                                          # no row's centre between
+                  [0, -900, 300, -400, 100, -8],                                     # above the surface
+                  [0, 16 * 48, 300, 16 * 60, 100, 16 * 70]):                         # below it
         for word in [part & 0xFFFF for part in verts] + words[6:]:
             model.write(rm.PARAM, word)
         assert model.read(rm.PARAM) == 0 and not mem and model.read(rm.TRIANGLES) == 1, verts
-    assert model.rejected == 5
-
-    # Bit 12 without bit 11: the list of edge parameters, as if the bit were not there.
-    words = raster.triangle_words(*tri, colors=colors)
-    model.write(rm.MODE, rm.MODE_ATTR_SETUP | shade)
-    for n, word in enumerate(words):
-        assert model.read(rm.PARAM) == n
+    assert model.rejected == 6
+    # The height is the surface's when the list is complete: one row more, and the last of these has a row.
+    model.write(rm.DST_SIZE, 49 << 16 | 64)
+    for word in [0, 16 * 48, 300, 16 * 60, 100, 16 * 70] + words[6:]:
         model.write(rm.PARAM, word)
-    assert model.read(rm.PARAM) == 0 and len(mem) > 300 and model.read(rm.TRIANGLES) == 2 and model.params[:len(words)] == words
+    assert mem and all(addr // 64 == 48 for addr in mem) and model.read(rm.TRIANGLES) == 2
 
-    # The same picture in all four formats: memory, the order of the writes,
+    # The same picture in all three formats: memory, the order of the writes,
     # depths, counters. Depth, colour, and a texture without perspective
     # whose u and v are what the list can carry (the library rounds them to
     # 1/256 of a texel): there the per-vertex values as sent are the values
     # as given. (In perspective S, T and Q are rounded at the vertices, and
-    # a pixel may get another texel than it gets today: the other tests of
-    # this file say what a pixel must show, and run with this list too.)
+    # a pixel may get another texel than it gets from the PC's own setup: so
+    # with `ws` only the pixels, their order and their depths are compared.
+    # The other tests of this file say what a pixel must show, and run with
+    # this list too.)
     #
     # The same for these 600 triangles, that is. The two formats in which the
-    # FPGA works the gradients out do it with a reciprocal of the area
+    # FPGA does the setup do it with a reciprocal of the area
     # (docs/attribute-reciprocal.md), and a word of theirs can be 1 away
     # from the PC's: about one pixel in a million gets a depth one step
-    # away then. No pixel here is such a one. (Between those two formats,
-    # and between the other two, the picture is the same always.)
-    rng = random.Random(31)
-    all_formats = [made(way) for way in FORMATS]
+    # away then. No pixel here is such a one. (Between those two formats
+    # the picture is the same always.)
     picture = raster.texture_crate(32)
-    for mem_x, _, r_x in all_formats:
-        for n, word in enumerate(raster.texture_words(picture)):
-            dict.__setitem__(mem_x, 0x10000 + n, word)
-        r_x.texture(0x10000, 32, levels=True)
-        r_x.dither(True)
-    sent = [0] * len(FORMATS)
-    for n in range(600):
-        tri = random_triangle(rng, 64, 48)
-        more = {}
-        if rng.random() < 0.6:
-            more["colors"] = random_colours(rng)
-        if rng.random() < 0.6:
-            more["uvs"] = [(rng.uniform(-40, 80), rng.uniform(-40, 80)) for _ in range(3)]
-        if n % 50 == 0:
-            for _, _, r_x in all_formats:
-                r_x.filter(n % 100 == 0)
-                r_x.trilinear(n % 150 == 0)
-                r_x.depth(test=n % 200 != 0)
-        color = rng.randrange(65536)
-        for i, (_, _, r_x) in enumerate(all_formats):
-            before = len(r_x.link.sent)
-            r_x.triangle(*tri, color=color, **more)
-            sent[i] += len(r_x.link.sent) - before
-    (mem_a, model_a, _) = all_formats[0]
-    for mem_x, model_x, _ in all_formats[1:]:
-        assert mem_x == mem_a and mem_x.log == mem_a.log and model_x.depth == model_a.depth and model_x.counters == model_a.counters
-    # (Indexed triangles with nothing shared are a few words more than the list of vertices: the three indices.)
-    assert len(mem_a.log) > 20000 and model_a.counters[rm.TRIANGLES] > 400 and sent[0] > sent[1] > sent[2] and sent[3] > sent[2]
+    for in_perspective in (False, True):
+        rng = random.Random(31)
+        all_formats = [made(way) for way in FORMATS]
+        for mem_x, _, r_x in all_formats:
+            for n, word in enumerate(raster.texture_words(picture)):
+                dict.__setitem__(mem_x, 0x10000 + n, word)
+            r_x.texture(0x10000, 32, levels=True)
+            r_x.dither(True)
+        sent = [0] * len(FORMATS)
+        for n in range(600):
+            tri = random_triangle(rng, 64, 48)
+            more = {}
+            if rng.random() < 0.6:
+                more["colors"] = random_colours(rng)
+            if rng.random() < 0.6:
+                more["uvs"] = [(rng.uniform(-40, 80), rng.uniform(-40, 80)) for _ in range(3)]
+                if in_perspective:
+                    more["ws"] = [rng.uniform(1, 9) for _ in range(3)]
+            if n % 50 == 0:
+                for _, _, r_x in all_formats:
+                    r_x.filter(n % 100 == 0)
+                    r_x.trilinear(n % 150 == 0)
+                    r_x.depth(test=n % 200 != 0)
+            color = rng.randrange(65536)
+            for i, (_, _, r_x) in enumerate(all_formats):
+                before = len(r_x.link.sent)
+                r_x.triangle(*tri, color=color, **more)
+                sent[i] += len(r_x.link.sent) - before
+        (mem_a, model_a, _) = all_formats[0]
+        for mem_x, model_x, _ in all_formats[1:]:
+            assert model_x.depth == model_a.depth and model_x.counters == model_a.counters
+            if in_perspective:
+                assert [addr for addr, _word in mem_x.log] == [addr for addr, _word in mem_a.log]
+            else:
+                assert mem_x == mem_a and mem_x.log == mem_a.log
+        # (Indexed triangles with nothing shared are a few words more than the list of vertices: the three indices.)
+        assert len(mem_a.log) > 20000 and model_a.counters[rm.TRIANGLES] > 400 and sent[0] > sent[2] > sent[1]
+
+
+@once
+def test_mode_bit_11_alone_is_triangle_setup():
+    """What version 2 of the registers changed: bit 11 turns on all of the
+    triangle setup, and bit 12 is not kept and does nothing, with bit 11 or
+    without. The library writes both all the same: a design of version 1, in
+    which bit 12 is attribute setup, then does the same."""
+    assert (rm.MODE_SETUP, raster.MODE_SETUP, raster.VERSION, rm.VERSION) == (2048, 2048 | 4096, 2, 2)
+    tri = ((16, 16, 5), (16 * 30, 16 * 2, 7), (16 * 3, 16 * 40, 9))
+    colors = [(255, 0, 9), (0, 255, 8), (1, 2, 3)]
+    drawn = {}
+    for bits in (0, 4096, 2048, 2048 | 4096):
+        mem = CountingMemory()
+        model = rm.RasterModel(mem)
+        model.write(rm.MODE, bits | rm.MODE_SHADE)
+        assert model.read(rm.MODE) == bits & 2048 | rm.MODE_SHADE
+        for word in raster.triangle_words(*tri, colors=colors, fpga_setup=bool(bits & 2048)):
+            model.write(rm.PARAM, word)
+        assert model.read(rm.PARAM) == 0 and model.read(rm.TRIANGLES) == 1 and len(mem.log) > 300
+        drawn[bits] = mem.log
+    assert drawn[0] == drawn[4096] == drawn[2048] == drawn[2048 | 4096]
+
+    for way, bits in (("pc_setup", 0), ("unindexed", 2048 | 4096), ("indexed", 2048 | 4096)):
+        r = raster.Raster(ModelLink(rm.RasterModel(CountingMemory())), 0, 64, 48)
+        r.send_as(way)
+        del r.link.sent[:]
+        r.dither()
+        r.triangle((2, 2, 1), (38, 2, 1), (2, 28, 1), colors=colors)
+        r.triangle((2, 2, 1), (38, 2, 1), (2, 28, 1), color=9)
+        modes = [value for addr, value in r.link.sent if addr == rm.MODE]
+        assert len(modes) >= 3 and all(mode & (2048 | 4096) == bits for mode in modes), (way, modes)
+
+    # Which format a design that has the capability register is sent: with one half of the setup alone, none of it.
+    class Having(ModelLink):
+        def __init__(self, caps):
+            super().__init__(rm.RasterModel({}))
+            self.caps = caps
+
+        def read(self, addr):
+            return self.caps if addr == raster.RAST_CAPS else super().read(addr)
+
+    for caps, fmt in ((0x010003FF, "indexed"), (0x010003FB, "unindexed"), (0x010003F9, "pc_setup"), (0x010003FA, "pc_setup"),
+                      (0x020003FF, "indexed"), (0x020003FB, "unindexed"), (0x020003F8, "pc_setup")):
+        assert raster.format_of(Having(caps)) == fmt, hex(caps)
 
 
 def thinner_than_a_pixel(a, b, c):
@@ -2043,8 +2010,8 @@ def test_capabilities():
     link.sent.clear()
     caps = raster.capabilities(link)
     assert link.sent == []                                          # nothing was written
-    assert caps == raster.Capabilities(1, frozenset(raster.CAPABILITIES), 256, 1024, 256, 64, rm.DEPTH_WORDS)
-    assert model.read(rm.CAPS) == 1 << 24 | 0x3FF and model.read(rm.LIMITS) == 0x6808 | rm.CACHE_SETS << 4
+    assert caps == raster.Capabilities(2, frozenset(raster.CAPABILITIES), 256, 1024, 256, 64, rm.DEPTH_WORDS)
+    assert model.read(rm.CAPS) == 0x020003FF and model.read(rm.LIMITS) == 0x6808 | rm.CACHE_SETS << 4
     for addr in (rm.CAPS, rm.LIMITS, rm.DEPTH_WORDS_REG):          # read only
         before = model.read(addr)
         model.write(addr, 0x5A5A5A5A)
@@ -2052,49 +2019,59 @@ def test_capabilities():
     small = rm.CachedRasterModel({}, 3000, 5, 4)
     assert raster.capabilities(ModelLink(small))[2:] == (32, 16, 256, 64, 3000)
     assert raster.format_of(link) == "indexed" and all(
-        ask(link) for ask in (raster.has_edge_setup, raster.has_depth_state, raster.has_blend, raster.has_alpha_test,
+        ask(link) for ask in (raster.has_depth_state, raster.has_blend, raster.has_alpha_test,
                               raster.has_scissor, raster.has_clamp, raster.has_blend_modes, raster.has_two_textures))
     text = raster.capabilities_text(caps)
-    assert "version 1" in text and text.count("yes") == 10 and "76800 words" in text and "NEWER" not in text
-    assert "NEWER" in raster.capabilities_text(caps._replace(version=2))
+    assert "version 2" in text and text.count("yes") == 10 and "76800 words" in text and "NEWER" not in text
+    assert "NEWER" in raster.capabilities_text(caps._replace(version=3))
+    assert "NEWER" not in raster.capabilities_text(caps._replace(version=1))
 
     # Designs from before the capability register, each without the
     # registers from some address on (their writes go nowhere, they read 0),
     # the oldest with a mode register that keeps no setup bits and a
     # TEX_SIZE that keeps no clamp bits: found by trying, with every
-    # register left as it was.
+    # register left as it was. (In all of them mode bit 12 is a bit of its
+    # own, attribute setup, unlike in the model: what it was last written
+    # as is kept here.)
     def older(first_missing, mode_mask=0xFFFFFFFF, size_mask=0xFFFFFFFF):
         class Older(ModelLink):
+            bit_12 = 0
+
             def write(self, addr, value):
                 offset = addr - raster.RAST
                 if offset < first_missing:
                     value &= mode_mask if offset == rm.MODE else size_mask if offset == rm.TEX_SIZE else 0xFFFFFFFF
+                    if offset == rm.MODE:
+                        self.bit_12 = value & 4096
                     super().write(addr, value)
 
             def read(self, addr):
                 offset = addr - raster.RAST
                 mask = mode_mask if offset == rm.MODE else size_mask if offset == rm.TEX_SIZE else 0xFFFFFFFF
-                return super().read(addr) & mask if offset < first_missing else 0
+                more = self.bit_12 if offset == rm.MODE else 0
+                return super().read(addr) & mask | more if offset < first_missing else 0
         return Older(model)
 
     names = raster.CAPABILITIES[:8]     # (what came after the register is not tried for)
     model.write(rm.MODE, 3)             # (a mode that the oldest of them can be in)
-    for first_missing, masks, want in [
-            (rm.CAPS, {}, names),                                                    # everything but the register
-            (rm.SCISSOR_MIN, {}, names[:6] + ("clamp",)),
-            (rm.SCISSOR_MIN, {"size_mask": 0x7FF}, names[:6]),
-            (rm.ALPHA_TEST, {"size_mask": 0x7FF}, names[:5]),
-            (rm.BLEND, {"size_mask": 0x7FF}, names[:4]),
-            (rm.DEPTH, {"size_mask": 0x7FF}, names[:3]),
-            (rm.VTX_ADDR, {"size_mask": 0x7FF}, names[:2]),
-            (rm.VTX_ADDR, {"size_mask": 0x7FF, "mode_mask": 0xFFF}, names[:1]),
-            (rm.VTX_ADDR, {"size_mask": 0x7FF, "mode_mask": 0x7FF}, ())]:
+    for first_missing, masks, want, fmt in [
+            (rm.CAPS, {}, names, "indexed"),                                         # everything but the register
+            (rm.SCISSOR_MIN, {}, names[:6] + ("clamp",), "indexed"),
+            (rm.SCISSOR_MIN, {"size_mask": 0x7FF}, names[:6], "indexed"),
+            (rm.ALPHA_TEST, {"size_mask": 0x7FF}, names[:5], "indexed"),
+            (rm.BLEND, {"size_mask": 0x7FF}, names[:4], "indexed"),
+            (rm.DEPTH, {"size_mask": 0x7FF}, names[:3], "indexed"),
+            (rm.VTX_ADDR, {"size_mask": 0x7FF}, names[:2], "unindexed"),
+            (rm.VTX_ADDR, {"size_mask": 0x7FF, "mode_mask": 0xFFF}, names[:1], "pc_setup"),   # edge setup alone: not used
+            (rm.VTX_ADDR, {"size_mask": 0x7FF, "mode_mask": 0x7FF}, (), "pc_setup")]:
         state = [model.read(addr) for addr in range(0, 0x68, 4)]
-        old = raster.capabilities(older(first_missing, **masks))
+        design = older(first_missing, **masks)
+        old = raster.capabilities(design)
         assert old.version == 0 and old.has == frozenset(want), (hex(first_missing), masks, sorted(old.has))
         assert old.vertices == (256 if "indexed" in want else 0) and old.depth_words == 320 * 240
         assert [model.read(addr) for addr in range(0, 0x68, 4)] == state
-        assert raster.format_of(older(first_missing, **masks)) == raster.FORMATS[min(len(want), 3)]
+        assert design.bit_12 == 0
+        assert raster.format_of(design) == fmt
     assert "found by trying" in raster.capabilities_text(old) and raster.capabilities_text(old).count("yes") == 0
 
 
@@ -3346,7 +3323,7 @@ def test_assembly_sorts_and_scales():
         if mode & rm.MODE_TEXTURE and mode & rm.MODE_MIP:
             want[61] = level
         assert words == want
-        assert len(words) == rm.list_length(mode | rm.MODE_EDGE_SETUP | rm.MODE_ATTR_SETUP)
+        assert len(words) == rm.list_length(mode | rm.MODE_SETUP)
         seen.add(len(words))
     assert seen == {9, 15, 21, 22, 27, 28, 33, 34}
 
@@ -3390,21 +3367,31 @@ def test_vertex_buffer_registers():
         model.write(rm.PRIM, value)
         assert model.read(rm.PRIM) == value & 0xF
 
-    # The library asks: the fourth format for this model, and the third for a
+    # The library asks: the third format for this model, and the second for a
     # design without the registers (their writes go nowhere, they read 0).
+    # That is one from before version 2: its mode register keeps bit 12.
     class Older(ModelLink):
+        bit_12 = 0
+
         def write(self, addr, value):
             if addr - raster.RAST < rm.VTX_ADDR:
+                if addr == raster.RAST_MODE:
+                    self.bit_12 = value & 4096
                 super().write(addr, value)
 
         def read(self, addr):
-            return super().read(addr) if addr - raster.RAST < rm.VTX_ADDR else 0
+            more = self.bit_12 if addr == raster.RAST_MODE else 0
+            return super().read(addr) | more if addr - raster.RAST < rm.VTX_ADDR else 0
 
     for kind in (0, 5):
         model.write(rm.PRIM, kind)
-        model.write(rm.MODE, 0x1003)
-        assert raster.format_of(ModelLink(model)) == "indexed" and raster.format_of(Older(model)) == "vertices"
-        assert model.read(rm.PRIM) == kind and model.read(rm.MODE) == 0x1003
+        model.write(rm.MODE, 0x0803)
+        assert raster.format_of(ModelLink(model)) == "indexed" and model.read(rm.MODE) == 0x0803
+        for mode in (0x0003, 0x0803, 0x1003, 0x1803):              # left as it was, each of the two bits too
+            older = Older(model)
+            older.write(raster.RAST_MODE, mode)
+            assert raster.format_of(older) == "unindexed" and older.read(raster.RAST_MODE) == mode
+        assert model.read(rm.PRIM) == kind
 
 
 def grid(across, down, width, height, rng=None, z=lambda x, y: 100):
@@ -3440,7 +3427,7 @@ def grid_strips(across, down):
 def test_strips_and_fans_are_their_triangles():
     """A grid whose vertices are loaded into the vertex buffer once and
     drawn as strips; as an indexed triangle list; and each triangle sent by
-    itself, in the "vertices" format: the same picture, write for write. And
+    itself, in the "unindexed" format: the same picture, write for write. And
     a fan. Depth and colour and a texture without perspective, where the
     per-vertex values as sent are the values as given."""
     rng = random.Random(72)
@@ -3461,8 +3448,8 @@ def test_strips_and_fans_are_their_triangles():
             r.dither(n % 5 == 0)
             r.clear_depth()
             del r.link.sent[:]
-            if way == "vertices":
-                r.send_as("vertices")
+            if way == "unindexed":
+                r.send_as("unindexed")
                 for three in triangles:
                     more = {"colors": [colors[k] for k in three]} if colors else {"color": color}
                     if uvs:
@@ -3477,7 +3464,7 @@ def test_strips_and_fans_are_their_triangles():
                     r.draw_indexed([first + k for three in triangles for k in three], color=color)
             return mem, model, len(r.link.sent)
 
-        (mem_a, model_a, sent_a), (mem_b, model_b, sent_b), (mem_c, model_c, sent_c) = made("vertices"), made("list"), made("strips")
+        (mem_a, model_a, sent_a), (mem_b, model_b, sent_b), (mem_c, model_c, sent_c) = made("unindexed"), made("list"), made("strips")
         # (A strip's triangles come in the list's order here, and their vertices are sorted: write for write.)
         assert mem_a == mem_b == mem_c and mem_a.log == mem_b.log == mem_c.log and len(mem_a.log) >= width * height - 200
         assert model_a.depth == model_b.depth == model_c.depth
@@ -3497,8 +3484,8 @@ def test_strips_and_fans_are_their_triangles():
         def fan(way):
             mem, model, r = indexed_setup(width, height)
             r.clear_depth()
-            if way == "vertices":
-                r.send_as("vertices")
+            if way == "unindexed":
+                r.send_as("unindexed")
                 for at in range(len(numbers) - 2):
                     three = (0, numbers[at + 1], numbers[at + 2])
                     r.triangle(*(points[k] for k in three), colors=[colors[k] for k in three])
@@ -3507,7 +3494,7 @@ def test_strips_and_fans_are_their_triangles():
                 assert r.draw_indexed([40 + k for k in numbers], "fan") == len(numbers) - 2
             return mem, model
 
-        (mem_a, model_a), (mem_b, model_b) = fan("vertices"), fan("fan")
+        (mem_a, model_a), (mem_b, model_b) = fan("unindexed"), fan("fan")
         assert mem_a == mem_b and mem_a.log == mem_b.log and model_a.depth == model_b.depth and len(mem_a.log) > 300
         assert model_a.counters == model_b.counters
 
@@ -3812,7 +3799,7 @@ def test_the_demo_s_solids_share_their_vertices():
 
     for textured, third, ticks, least in ((False, raster.icosahedron(), (0, 400), 1.0), (True, raster.icosahedron(), (77,), 1.0),
                                           (False, raster.ball(), (77, 1234), 1.2), (True, raster.ball(), (400,), 1.4)):
-        for values, kept in zip(frames("vertices", textured, third, ticks), frames("indexed", textured, third, ticks)):
+        for values, kept in zip(frames("unindexed", textured, third, ticks), frames("indexed", textured, third, ticks)):
             (bytes_values, drawn_values, _none, near_values, picture_values) = values
             (bytes_kept, drawn_kept, left_out, near_kept, picture_kept) = kept
             faces = len(third[1])
@@ -3976,7 +3963,7 @@ def test_a_translucent_solid_back_faces_first():
     import collections
     W, H = 96, 72
     pictures = []
-    for way in ("vertices", "indexed"):
+    for way in ("unindexed", "indexed"):
         mem = CountingMemory()
         model = rm.RasterModel(mem, W * H)
         r = raster.Raster(ModelLink(model), 0, W, H)
@@ -4396,11 +4383,11 @@ def test_the_lists_words_with_two_textures():
         (0, mip): run((0, 24), (43, 54), (61, 73)),
         (0, persp): run((0, 24), (43, 60), (62, 73)),
         (0, shade | persp | mip): run((0, 73)),
-        (rm.MODE_EDGE_SETUP, shade): run((0, 5), (19, 54), (62, 73)),
-        (FULL_SETUP, 0): run((0, 5), (19, 21), (43, 54), (62, 73)),
-        (FULL_SETUP, mip): run((0, 5), (19, 21), (43, 54), (61, 73)),
-        (FULL_SETUP, shade | persp): run((0, 5), (19, 21), (25, 30), (43, 60), (62, 73)),
-        (FULL_SETUP, shade | persp | mip): run((0, 5), (19, 21), (25, 30), (43, 73))}
+        (rm.MODE_SETUP, 0): run((0, 5), (19, 21), (43, 54), (62, 73)),
+        (rm.MODE_SETUP, mip): run((0, 5), (19, 21), (43, 54), (61, 73)),
+        (rm.MODE_SETUP, shade): run((0, 5), (19, 21), (25, 30), (43, 54), (62, 73)),
+        (rm.MODE_SETUP, shade | persp): run((0, 5), (19, 21), (25, 30), (43, 60), (62, 73)),
+        (rm.MODE_SETUP, shade | persp | mip): run((0, 5), (19, 21), (25, 30), (43, 73))}
     for (setup_bits, attributes), places in want.items():
         for mode, places in ((setup_bits | attributes | TWO, places),
                              (setup_bits | attributes | rm.MODE_TEXTURE, [place for place in places if place < 62])):
@@ -4440,9 +4427,9 @@ def test_the_second_textures_registers():
         assert model.read(addr) == 0 or addr == rm.MODE
         model.write(addr, value)
         today.write(addr, value)
-    assert model.read(rm.TEX2_BASE) == 0xFFFFC0 and model.read(rm.TEX2_SIZE) == 0xFE88 and model.read(rm.MODE) == 0x3FFF
-    assert today.read(rm.TEX2_BASE) == today.read(rm.TEX2_SIZE) == 0 and today.read(rm.MODE) == 0x1FFF
-    assert today.read(rm.CAPS) == 1 << 24 | 0x1FF and "two_textures" not in raster.capabilities(ModelLink(today)).has
+    assert model.read(rm.TEX2_BASE) == 0xFFFFC0 and model.read(rm.TEX2_SIZE) == 0xFE88 and model.read(rm.MODE) == 0x2FFF
+    assert today.read(rm.TEX2_BASE) == today.read(rm.TEX2_SIZE) == 0 and today.read(rm.MODE) == 0x0FFF
+    assert today.read(rm.CAPS) == 2 << 24 | 0x1FF and "two_textures" not in raster.capabilities(ModelLink(today)).has
     assert model.read(rm.TEX_SIZE) == model.read(rm.TEX_BASE) == 0 and model.read(0x74) == 0
     model.write(rm.TEX_SIZE, 0x166)
     assert model.read(rm.TEX2_SIZE) == 0xFE88

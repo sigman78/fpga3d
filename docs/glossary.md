@@ -55,7 +55,7 @@ sentences around the terms.
 | alpha | A pixel's opacity, 0 to 255: the blend weight, and what the alpha test compares. Here the constant alpha times the texture's alpha | (unchanged) |
 | constant alpha | The alpha that is one value for everything drawn while it stands (`RAST_BLEND` bits 7:0) | (new) |
 | texture alpha | The alpha a texel carries, in a texture whose texel format has one | (new) |
-| capability | Something a bitstream may or may not have, with a bit of its own in `RAST_CAPS` (CMD-05): edge setup, blending, the scissor rectangle | "what the design has" |
+| capability | Something a bitstream may or may not have, with a bit of its own in `RAST_CAPS` (CMD-05): attribute setup, blending, the scissor rectangle | "what the design has" |
 | version (of the registers) | The number in `RAST_CAPS` bits 31:24: it goes up when a register, a parameter word or a command changes its meaning | (new) |
 | scissor rectangle | The part of the render target that triangles draw into (`RAST_SCISSOR_MIN`, `RAST_SCISSOR_MAX`) | (new) |
 | texture addressing: repeat, clamp | What a texture coordinate beyond the texture's edge gives: the texture again, or the edge's texel (`RAST_TEX_SIZE` bits 11 and 12, for u and for v) | "wraps around" for repeat |
@@ -64,19 +64,19 @@ sentences around the terms.
 | alpha reference value, alpha compare function | The two halves of the alpha test: bits 7:0 and 10:8 of `RAST_ALPHA_TEST` | (new) |
 | cut-out | A shape made by a texture's transparent texels and the alpha test, not by triangles | (new) |
 | translucent, opaque | Drawn with blending, and without | see-through, solid |
-| submission format | How the PC sends a triangle: one of the four below | way |
+| submission format | How the PC sends a triangle: one of the three below | way |
 | surface | A rectangle of 16-bit pixels in the SDRAM that is drawn into: a render target | (unchanged) |
 
 ## Submission formats
 
-Each later one moves a stage of the pipeline from the PC into the FPGA.
+Each later one moves a stage of the pipeline from the PC into the FPGA. The names are of 2026-12-22.
 
 | Format | What the PC sends for a triangle | The FPGA does | Was called |
 | --- | --- | --- | --- |
-| `gradients` | Edge parameters and attribute gradients: the full output of triangle setup | rasterisation | edges |
-| `positions` | Three vertex positions, then attribute gradients | edge setup | corners |
-| `vertices` | Three vertices with their attributes | edge and attribute setup | values |
-| `indexed` | Vertices into the vertex buffer, then indices | primitive assembly, culling, setup | kept |
+| `pc_setup` (**obsolete**) | Edge parameters and attribute gradients: the full output of triangle setup. For designs without triangle setup and for comparing with; not for new programs | rasterisation | `gradients`; before that edges |
+| `unindexed` | Three vertices with their attributes | triangle setup | `vertices`; before that values |
+| `indexed` | Vertices into the vertex buffer, then indices | primitive assembly, culling, triangle setup | kept |
+| (removed 2026-12-22) | Three vertex positions, then attribute gradients | edge setup | `positions`; before that corners |
 
 ## Registers and constants
 
@@ -89,8 +89,7 @@ Each later one moves a stage of the pipeline from the PC into the FPGA.
 | `PRIM_LIST`, `PRIM_STRIP`, `PRIM_FAN` | `KIND_LIST`, `KIND_STRIP`, `KIND_FAN` |
 | `PRIM_CULL`, `PRIM_CULL_CCW` | `KIND_CULL`, `KIND_OTHERS` |
 | `INDEX_RESTART` | `DRAW_ANEW` |
-| `MODE_EDGE_SETUP` (mode bit 11) | `MODE_CORNERS` |
-| `MODE_ATTR_SETUP` (mode bit 12) | `MODE_VALUES` |
+| `MODE_SETUP` (mode bit 11: triangle setup; bit 12 is free) | `MODE_EDGE_SETUP` (bit 11) and `MODE_ATTR_SETUP` (bit 12); before that `MODE_CORNERS`, `MODE_VALUES` |
 | `VTX_COUNT` (256) | `KEPT` |
 | `V_X`, `V_Y`, `V_Z`, `V_RG`, `V_B`, `V_U`, `V_V`, `V_W` | `K_X` ... `K_W` |
 
@@ -118,12 +117,12 @@ Each later one moves a stage of the pipeline from the PC into the FPGA.
 | `Raster.alloc_vertices(count)` | `Raster.free(count)` |
 | `Raster.near_plane(distance)` | `Raster.nearest(distance)` |
 | `Raster.indexed` | `Raster.by_numbers` |
-| `Raster.edge_setup(on)`, `Raster.attr_setup(on)` | `Raster.corners(on)`, `Raster.values(on)` |
+| (removed; use `Raster.send_as(fmt)`) | `Raster.edge_setup(on)`, `Raster.attr_setup(on)`; before that `Raster.corners(on)`, `Raster.values(on)` |
 | `Raster.send_as(fmt)`, `FORMATS`, `format_of(link)` | `send_as(way)`, `WAYS`, `way_of(link)` |
-| `triangle_words(..., edge_setup=, attr_setup=)` | `triangle_words(..., corners=, values=)` |
+| `triangle_words(..., fpga_setup=)` | `edge_setup=`, `attr_setup=`; before that `corners=`, `values=` |
 | `primitives(indices, topology)` | `by_numbers(numbers, kind)` |
 | `make_vertex`, `vertex_words`, `Vertex` | `kept_corner`, `kept_words`, `Kept` |
-| `demo --format`, `check --format`; `--gradients` | `--way`; `--edges` |
+| `demo --format`, `check --format` | `--way`; `--format pc_setup` was also `--gradients`, before that `--edges` |
 
 ## Model (`sim/models/raster_model.py`)
 
@@ -132,7 +131,7 @@ Each later one moves a stage of the pipeline from the PC into the FPGA.
 | `VTX_ADDR`, `VTX_DATA`, `PRIM`, `INDEX` | `CORNER_AT`, `CORNER`, `KIND`, `DRAW` |
 | `assemble(vertices, mode, lod_base)` | `gather(kept, mode, level)` |
 | `edge_setup_words`, `edge_words` | `corner_words`, `corner_edge` |
-| `vertex_attrs`, `attr_setup_words`, `attr_setup_on` | `corner_values`, `value_words`, `values_at_corners` |
+| `vertex_attrs`, `attr_setup_words` | `corner_values`, `value_words` |
 | `sort_by_y` | `top_to_bottom` |
 | `RasterModel.vertices`, `.indices`, `.rejected`, `.indexed_count`, `.lod_wait` | `.kept`, `.numbers`, `.nothing`, `.numbered`, `.waiting` |
 | `BlockCache.flush()` | `BlockCache.forget()` |
@@ -141,7 +140,7 @@ Each later one moves a stage of the pipeline from the PC into the FPGA.
 
 | Now | Was |
 | --- | --- |
-| `edge_on`, `attr_on`, `attr_list` | `corners`, `values`, `at_corners` |
+| `setup_on` (triangle setup, mode bit 11) | `edge_on`, `attr_on`, `attr_list`; before that `corners`, `values`, `at_corners` |
 | `edge_*`, `attr_*`, `asm_*` (each module's signals) | `setup_*`, `values_*`, `gather_*` |
 | `vtx_index`, `vtx_word`, `vtx_we`, `vtx_waddr`, `vtx_wdata` | `corner_no`, `corner_word`, `keep_we`, `keep_at`, `keep_word` |
 | `topology`, `cull`, `culled` | `kind`, `cull`, `left_out` |

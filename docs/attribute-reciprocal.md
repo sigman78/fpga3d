@@ -125,8 +125,8 @@ no user in the design.
 - **The model** (`attr_setup_words`) does this arithmetic, and the hardware is checked against
   it word for word, as now. Its own test, which compares with exact arithmetic, becomes "each
   quotient within 1".
-- **The four formats.** `gradients` and `positions` are the PC's words, exactly rounded, and
-  stay. `vertices` and `indexed` are the FPGA's. The same triangle sent in two formats can
+- **The submission formats.** `pc_setup` (obsolete; `gradients` when this was written) is the PC's
+  words, exactly rounded. `unindexed` (then `vertices`) and `indexed` are the FPGA's. The same triangle sent in two formats can
   then differ by a depth step at one pixel in a million or so. Every check compares the board
   with the model in the same format, so the checks stay pixel for pixel.
 - **Edge setup** says when the area is known (one more output).

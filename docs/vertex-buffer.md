@@ -7,11 +7,13 @@ with its reason; none of them was asked back.*
 
 *Where it stands: all four steps of "The order of work" are done, and the design on the
 board takes indexed triangles (7 of 8 placements at 83.33 MHz). Measured on the board, a
-grid of small triangles with everything on: 3,858 triangles a second in the `vertices`
+grid of small triangles with everything on: 3,858 triangles a second in the `unindexed`
 format, 13,208 as an indexed triangle list, 14,481 as triangle strips; with depth only
 12,361, 28,128 and 49,555. What the building changed in this plan is marked "as built". The
 write-ups: `hist/2026-12-20-corners-kept-in-the-model.md`, `hist/2026-12-20-gather-module.md`,
-`hist/2026-12-20-corners-kept-wired-in.md`, `hist/2026-12-20-corners-kept-on-the-board.md`.*
+`hist/2026-12-20-corners-kept-wired-in.md`, `hist/2026-12-20-corners-kept-on-the-board.md`.
+(2026-12-22: the format called `vertices` until then is `unindexed`, and bit 11 of the mode alone
+turns triangle setup on.)*
 
 After stage 3 (`attribute-setup.md`) a triangle on the line is three vertices, each with its
 attributes, and one word for the triangle LOD. But every triangle still brings all three of its
@@ -36,7 +38,7 @@ clocks a triangle with everything on, 41,000 triangles a second at 83.33 MHz, so
 triangles the line is still what is slow.
 
 As built, counted by the model for a frame of the demo (three solids and the floor, with
-everything on): 1,346 bytes in the `vertices` format, 1,303 indexed. The demo's solids have
+everything on): 1,346 bytes in the `unindexed` format, 1,303 indexed. The demo's solids have
 flat faces, and a vertex of a cube has another colour and other texture coordinates on
 each face it is in: little is shared. With a ball of 80 faces as the third solid it is
 3,536 against 2,179, and with one of 320 faces 10,982 against 6,739. There the indices
@@ -44,7 +46,7 @@ themselves are the larger part (three and a triangle LOD for each triangle), and
 would cut them to a third; the library draws strips but does not find them in a mesh.
 
 Measured on the board for a grid of 16 by 16 vertices with everything on: 73.1 bytes a
-triangle in the `vertices` format, 20.6 as an indexed triangle list, 16.9 as triangle strips
+triangle in the `unindexed` format, 20.6 as an indexed triangle list, 16.9 as triangle strips
 (the estimates above: 73, 17 for a grid; the difference is the blocks' headers and the LOD
 bases). In triangles a second: 3,858, 13,208 and 14,481. As an indexed triangle list the
 line is all but full again; as strips it is four fifths full and the FPGA busy a third of
@@ -59,7 +61,7 @@ A vertex's attributes are that vertex's alone, whoever uses it.
 A place in the vertex buffer, a memory of 256 places, 16 words each, of which 11 are in use:
 
     word  what
-    0     x, in sixteenths of a pixel, signed                  (as in a `positions` list)
+    0     x, in sixteenths of a pixel, signed                  (as in an `unindexed` list)
     1     y, the same
     2     depth, 0 to 65535
     3     red in the upper half, green in the lower            (with shading)
@@ -84,8 +86,8 @@ For a triangle of the vertices with indices i, j, k, in the order the indices ca
    by x: the order in which the library sends a parameter list's vertices today. (Three
    comparisons.) So what is drawn does not depend on the order of a triangle's indices, and
    a triangle drawn this way gets the very words it gets as a parameter list in the
-   `vertices` format.
-2. **Copy** x and y, depth and the colour words into the places a list in the `vertices`
+   `unindexed` format.
+2. **Copy** x and y, depth and the colour words into the places a list in the `unindexed`
    format has them in (0 to 5, 19 to 21, 25 to 30).
 3. **Texture without perspective**: copy u and v (places 43 to 54).
 4. **Texture in perspective**: make S, T and Q.
@@ -98,7 +100,7 @@ For a triangle of the vertices with indices i, j, k, in the order the indices ca
      32 bits. That is today's S (u/w in the PC's scale) as a whole number of 1/65536.
    - They go to places 43 to 60.
 5. **The triangle LOD**, which the PC sends with the triangle, goes to place 61.
-6. Then everything is as for a list in the `vertices` format that has just got its last
+6. Then everything is as for a list in the `unindexed` format that has just got its last
    word: edge setup, attribute setup, the drawing. Neither of the two modules is touched.
 
 About 40 clocks for the copying, up to 120 with perspective (the shifting is a bit a clock,
@@ -152,9 +154,9 @@ were given in never arrives.
                           list's word 61).
 
 A block of words written to RAST_VTX_DATA is many vertices; a block written to RAST_INDEX is
-a strip. The mode's bits 11 and 12 do not matter for RAST_INDEX: an indexed triangle always
-gets edge setup and attribute setup. A parameter list sent to RAST_PARAM works as before, in
-all three formats. A design that has all this keeps the bits of RAST_PRIM; an older one
+a strip. The mode's bit 11 does not matter for RAST_INDEX: an indexed triangle always gets
+edge setup and attribute setup. A parameter list sent to RAST_PARAM works as before, in both
+formats (`unindexed`, and `pc_setup`, which is obsolete). A design that has all this keeps the bits of RAST_PRIM; an older one
 reads 0 there, which is how the library finds out.
 
 Writes to all four wait for the drawing before them, as every write to the rasteriser does.
@@ -206,7 +208,7 @@ of a texel and the gradients' rounding shows.
 As in stages 2 and 3, `sim/models/raster_model.py` gets all of it first and is the
 definition: the vertex buffer, the four registers, the sort, the scaling, the products,
 the culling. The library gets `Raster.load_vertices()` (write vertices),
-`Raster.draw_indexed()` (indices, as a triangle list, strip or fan) and a fourth submission
+`Raster.draw_indexed()` (indices, as a triangle list, strip or fan) and one more submission
 format for `Raster.triangle()`, "indexed": three vertices written and their three indices,
 with nothing shared, so that every test and the board check that draw triangles can run in
 this format too.

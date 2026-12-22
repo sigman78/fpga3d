@@ -158,12 +158,19 @@ it can show a texture, a picture stretched over it, lit by that colour.
 
 The work is split between the PC and the FPGA where the arithmetic changes character:
 
-- **The PC** (`sw/host/raster.py`) does what needs division, once per triangle, and sends the
-  result as a list of 16-bit numbers: 25 for a triangle of one colour, 18 more with shading,
-  12 more with a texture, 6 more if the texture is to be in perspective, 1 more if it is to
-  be drawn from its mip levels.
-- **The FPGA** does what happens per row and per pixel: additions, and for a texture one
+- **The PC** (`sw/host/raster.py`) transforms, projects and lights the vertices, and sends them:
+  three with their attributes for a triangle (the submission format `unindexed`), or each one once
+  into the FPGA's vertex buffer and then indices (`indexed`).
+- **The FPGA's triangle setup** does what needs division once per triangle. It makes the parameter
+  list, 16-bit numbers for the drawing to go by: 25 for a triangle of one colour, 18 more with
+  shading, 12 more with a texture, 6 more if the texture is to be in perspective, 1 more if it is
+  to be drawn from its mip levels, 12 more with a second texture.
+- **The FPGA's drawing** does what happens per row and per pixel: additions, and for a texture one
   division per pixel.
+
+(The PC can do the triangle setup too and send the finished list, as it did at first: the format
+`pc_setup`. That is obsolete, and kept for old designs and for comparing with. `command-stream.md`
+has the formats, `edge-setup.md` and `attribute-setup.md` the setup.)
 
 ![Inside the rasteriser](diagrams/raster.svg)
 

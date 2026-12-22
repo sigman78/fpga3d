@@ -39,20 +39,24 @@ the PlayStation's or the N64's (a stream of self-describing command packets).
 
 | To do | What is sent | Bytes |
 | --- | --- | --- |
-| Set render state | `W` to `RAST_MODE` (depth test and write, shading, dithering, texture, filtering, perspective, mip, Morton, fog, trilinear, setup stages, two textures), `RAST_DEPTH` (depth compare function, depth clear value, depth only), `RAST_BLEND` (alpha blending on, additive, alpha), `RAST_COLOR`, `RAST_DST_BASE`, `RAST_DST_SIZE`, `RAST_TEX_BASE`, `RAST_TEX_SIZE` (size, mip levels, texel format, clamping), `RAST_TEX2_BASE`, `RAST_TEX2_SIZE` (the second texture: the same, its filtering, the combine mode), `RAST_SCISSOR_MIN`, `RAST_SCISSOR_MAX`, `RAST_FOG_COLOR`, `RAST_FOG_TABLE` | 7 each |
+| Set render state | `W` to `RAST_MODE` (depth test and write, shading, dithering, texture, filtering, perspective, mip, Morton, fog, trilinear, triangle setup, two textures), `RAST_DEPTH` (depth compare function, depth clear value, depth only), `RAST_BLEND` (alpha blending on, additive, alpha), `RAST_COLOR`, `RAST_DST_BASE`, `RAST_DST_SIZE`, `RAST_TEX_BASE`, `RAST_TEX_SIZE` (size, mip levels, texel format, clamping), `RAST_TEX2_BASE`, `RAST_TEX2_SIZE` (the second texture: the same, its filtering, the combine mode), `RAST_SCISSOR_MIN`, `RAST_SCISSOR_MAX`, `RAST_FOG_COLOR`, `RAST_FOG_TABLE` | 7 each |
 | Clear depth, flush the texture cache, zero the counters | `W` to `RAST_CTRL` | 7 |
-| Draw one triangle, not indexed | `w` to `RAST_PARAM`: the triangle's parameter words, in one of three formats chosen by `RAST_MODE` bits 11 and 12. The last word starts the drawing | see below |
+| Draw one triangle, not indexed | `w` to `RAST_PARAM`: the triangle's parameter words, in one of two formats chosen by `RAST_MODE` bit 11. The last word starts the drawing | see below |
 | Load vertices | `W` to `RAST_VTX_ADDR` (first index; not needed when continuing), then `w` to `RAST_VTX_DATA`: 3 to 15 words a vertex | 5 + 6..30 a vertex |
 | Draw indexed triangles | `W` to `RAST_PRIM` when topology or culling changes, then `w` to `RAST_INDEX`: one word an index. The index that completes a triangle draws it | 5 + 2 an index |
 | Read statistics | `R` of the counters at +0x24..+0x38 | 3 each |
 
 **Triangle formats on `RAST_PARAM`** (words that the mode does not use are not sent):
 
-| Format | Mode bits 12, 11 | Words | Bytes a triangle |
+| Format | Mode bit 11 | Words | Bytes a triangle |
 | --- | --- | --- | --- |
-| `gradients` | 0, 0 | 25 to 74: edge parameters, then start value and two gradients of each attribute | 55 to 153 |
-| `positions` | 0, 1 | 12 to 61: three vertex positions, then the same attribute words | 29 to 127 |
-| `vertices` | 1, 1 | 9 to 46: three vertices, attribute by attribute | 23 to 97 |
+| `unindexed` | 1 | 9 to 46: three vertices, attribute by attribute. The FPGA does the triangle setup | 23 to 97 |
+| `pc_setup` (**obsolete**) | 0 | 25 to 74: edge parameters, then start value and two gradients of each attribute. The PC does the triangle setup | 55 to 153 |
+
+`pc_setup` is kept, and tested, for designs without triangle setup and for comparing with; new programs should
+not use it. Mode bit 12 is free: it is not kept and reads 0. In version 1 of the registers bit 11 was edge setup
+alone and bit 12 attribute setup, so the library writes both, which draws the same on either version. (Version 2 is not on the
+board yet.)
 
 **A vertex in the vertex buffer** (256 vertices, 8-bit indices), 16 words of which the mode's are
 written: x, y (12.4, signed); z; with shading R/G and B; with texture u and v (32 bits each); with
@@ -89,9 +93,10 @@ signed. It has no mip levels, and its alpha is not used. (`two-textures.md`.)
 
 **What the design has (CMD-05):** three read-only registers, so that a program reads what a
 bitstream can do and need not try. `RAST_CAPS` (+0x68): bits 31:24 the version of what the
-registers, parameter words and commands mean (1 now; it goes up when one of them changes its
-meaning, not when a capability is added), bits 23:0 a bit for each capability that a design
-might lack: 0 edge setup, 1 attribute setup, 2 the vertex buffer with indexed triangles and
+registers, parameter words and commands mean (2 now, since `RAST_MODE` bit 11 alone turns
+triangle setup on; it goes up when one of them changes its meaning, not when a capability is
+added), bits 23:0 a bit for each capability that a design
+might lack: 0 edge setup and 1 attribute setup (together triangle setup), 2 the vertex buffer with indexed triangles and
 culling, 3 `RAST_DEPTH`, 4 `RAST_BLEND`, 5 `RAST_ALPHA_TEST` and texel formats with alpha, 6
 the scissor rectangle, 7 clamped texture coordinates, 8 the multiplying and premultiplied
 blend modes, 9 a second texture. `RAST_LIMITS` (+0x6C): sizes as powers
@@ -106,7 +111,7 @@ same bits. Triangles draw only inside it, and inside the target. After reset 0, 
 
 Measured on the board, a 15 x 15 grid of quads, triangles a second (bytes a triangle):
 
-| | `vertices` | `indexed`, list | `indexed`, strips |
+| | `unindexed` | `indexed`, list | `indexed`, strips |
 | --- | --- | --- | --- |
 | depth only | 12,361 (23.0) | 28,128 (9.5) | 49,555 (5.8) |
 | shading, texture, perspective, mip | 3,858 (73.1) | 13,208 (20.6) | 14,481 (16.9) |
@@ -114,10 +119,9 @@ Measured on the board, a 15 x 15 grid of quads, triangles a second (bytes a tria
 ## What the pipeline looks like behind it
 
     RAST_INDEX -> primitive assembly -> edge setup (culling) -> attribute setup -> rasteriser
-                  (vertex buffer)          ^                          ^
-    RAST_PARAM ---- vertices format -------+                          |
-               ---- positions format ------+ (attribute words pass) --+
-               ---- gradients format ----------------------------------> rasteriser
+                  (vertex buffer)          ^
+    RAST_PARAM ---- unindexed format ------+
+               ---- pc_setup format (obsolete) ----------------------------------> rasteriser
 
 Vertices are in screen space: the PC transforms, lights and projects them, and keeps them beyond
 the near plane.
@@ -129,9 +133,9 @@ the surface (a guard band), and pixels outside are not drawn.
 | System | Command model | Vertices |
 | --- | --- | --- |
 | This design | Register writes; a block of words to one register | 256-entry post-transform vertex buffer, 8-bit indices, list/strip/fan |
-| 3dfx Voodoo 1 | Registers: start values and gradients, `triangleCMD` draws. PC does setup | none (our `gradients` format) |
+| 3dfx Voodoo 1 | Registers: start values and gradients, `triangleCMD` draws. PC does setup | none (our `pc_setup` format) |
 | 3dfx Voodoo 2, Banshee | The same registers plus a setup engine (`sVx`, `sARGB`, ..., `sDrawTriCMD`) and a command FIFO of packets: a header with a register mask or vertex layout, then the data | per-packet vertex stream with strips and fans; no indices |
-| N64 | Display lists of 64-bit commands. The RSP microcode's `G_VTX` loads vertices into a buffer of 16 or 32 (more in some microcodes), `G_TRI1` draws by index; the RDP's triangle commands carry edge and gradient coefficients | closest to ours: small indexed vertex buffer in front of a `gradients`-format rasteriser |
+| N64 | Display lists of 64-bit commands. The RSP microcode's `G_VTX` loads vertices into a buffer of 16 or 32 (more in some microcodes), `G_TRI1` draws by index; the RDP's triangle commands carry edge and gradient coefficients | closest to ours: small indexed vertex buffer in front of a rasteriser that takes what our `pc_setup` format has |
 | PlayStation | `GP0` packets: the opcode byte says primitive type and which attributes follow | in the packet, no sharing |
 | Direct3D 7 and later | Draw calls on vertex buffers with a declared vertex format and 16-bit index buffers; state set separately | buffers in memory, any size |
 
@@ -206,7 +210,7 @@ What follows from that:
   the register, but the bridge only gets to it after every write before it. Status read that way
   is the status after the queue has drained, never during.
 - **The buffer is counted in the wrong unit.** 4,096 bytes of bridge commands are 56 triangles
-  in the `vertices` format with everything on, or about 240 as strips.
+  in the `unindexed` format with everything on, or about 240 as strips.
 - **What is good about it and must survive:** order. A state change applies to exactly the
   triangles sent after it, a texture upload is finished before the triangle that samples it, a
   read of a pixel sees everything drawn before. No command needs a "wait until done".
@@ -336,7 +340,7 @@ What it would be:
   | VERTICES | format mask, first index, count, the vertices packed to the mask |
   | INDICES | topology and culling, count, one byte an index; a new packet is a restart |
   | DRAW RANGE | topology, first index, count: consecutive vertices without sending indices |
-  | TRIANGLE | one triangle in the `gradients`, `positions` or `vertices` format, as today |
+  | TRIANGLE | one triangle in the `unindexed` format, as today |
   | FENCE | a number that comes back when the packet is reached |
   | FLIP | show a surface at the next vertical blank, then go on |
   | MEMORY | address, count, words for the SDRAM |
