@@ -67,6 +67,9 @@ The fix has two halves and needs both:
 | Groups of four, RAMs left to the placer | 0 of 16 | 76.22 | about 190 s |
 | Groups of four, sites fixed, every site at the logic's end taken | 0 of 16 | 74.78 | 58 to 82 s |
 | Groups of four, sites fixed, 4 sites a row left free at the logic's end | 15 of 16 | 91.66 | 50 to 86 s |
+| The same, and the UART FIFO's two RAMs fixed in two of those four | 10 of 16 | 87.56 | |
+| 8 sites a row left free at the logic's end | 14 of 16 | 93.12 | |
+| 4 free at the end and one more after every two groups along the row | 16 of 16 | 91.56 | 54 to 69 s |
 
 Wire, as the sum over all nets of half the perimeter of the box around a net's cells, in
 tiles, for the placement that never routed (seed 15) and the one that routed quickest
@@ -83,6 +86,15 @@ apart in the middle case, and the path from RAM to register then had a choice an
 wire in it. Its third line is the other one: the fixed RAMs took every site near the logic,
 the UART's FIFO landed at the far side of the chip, and its word came too late. The hook
 with the old per-RAM registers was not tried.
+
+The last three lines are about the seventeen small RAMs that the placer places itself (FIFOs,
+the vertex buffer, line buffers). Each has a register to reach in the clock its word comes
+out, so each has to stand near its own logic, and they compete for the free sites there.
+Fixing one of them (the UART's FIFO, which had failed in one seed) took sites from the
+others and moved the failure to the blender's FIFO in six seeds. More free sites at the end
+helped the typical seed and not the worst. Free sites all along the rows, so that every
+small RAM finds one near its logic, is what gave 16 of 16, with the slowest seed at 86.34 MHz.
+
 
 ## Running place and route
 

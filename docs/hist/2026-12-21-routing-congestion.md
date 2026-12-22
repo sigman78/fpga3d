@@ -97,6 +97,16 @@ formats, 20 rounds each; the benchmark and the demo give the same numbers as bef
 (indexed strips with everything 17,202 triangles a second, the demo 2.80 ms busy a frame),
 as they should: the clock and the latencies are the same.
 
+## Later the same day: room for the small RAMs
+
+After another change one seed of sixteen failed again in the UART FIFO's RAM, at 75 MHz.
+The first fix tried was the obvious one, a fixed site for that FIFO's two RAMs among the
+four kept free: 10 of 16, the blender's FIFO now too far in six seeds. Eight free sites at
+the end of each row in place of four: 14 of 16. One free site after every two groups, all
+along each row, besides the four at the end: 16 of 16, 86.34 to 94.32 MHz, middle 91.56.
+The seventeen RAMs that are not in groups each want to stand next to their own logic, and
+that logic is not all at one end.
+
 ## What it says
 
 - The time a router takes is a measurement of the design. It was read as bad luck of some

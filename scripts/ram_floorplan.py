@@ -12,10 +12,14 @@
 # The ECP5-85 has four rows of 52 RAM sites, at y = 22, 46, 70 and 82. Here
 # a group takes four sites next to each other in a row; the cache's groups
 # fill the two upper rows from the right, the depth buffer's the two lower
-# ones. Every other RAM is left to the placer, and KEEP_FREE sites at the
-# right end of each row are left for them: the logic stands on that side, and
-# with every site there taken, the UART's FIFO went to the far end of the
-# chip and its word did not arrive in time.
+# ones. Every other RAM (seventeen small ones: FIFOs, the vertex buffer, line
+# buffers) is left to the placer, and sites are left free for them where the
+# logic is: KEEP_FREE at the right end of each row, and one after every
+# FREE_EVERY groups along it. Each of those RAMs has a register to reach in
+# the clock its word comes out, and has to stand near it. With every site at
+# the logic's end taken, no seed met the clock; with four free there only,
+# one seed in sixteen put the UART's FIFO too far; and giving that FIFO two
+# of the four made the blender's FIFO the one that was too far, in six.
 #
 # The RAMs are found by their names in the design. If the names change and
 # none is found for one of the memories, the run is stopped here: a design
@@ -48,15 +52,18 @@ for name, cell in ctx.cells:
         quarter, block = int(m.group(1)), int(m.group(2))
         groups["cache"].setdefault(quarter * 64 + block // 4, []).append((block, cell))
 
-KEEP_FREE = 4
+KEEP_FREE = 4      # sites left free at the right end of each row
+FREE_EVERY = 2     # and one more after every so many groups along the row
 placed = 0
 for what, pair in (("cache", ys[:2]), ("depth", ys[2:])):
     for at, key in enumerate(sorted(groups[what])):
         row = rows[pair[at % 2]]
-        first = KEEP_FREE + 4 * (at // 2)
+        nth = at // 2                              # the group's number in its row
+        first = KEEP_FREE + 4 * nth + nth // FREE_EVERY
         for k, (_number, cell) in enumerate(sorted(groups[what][key], key=lambda e: e[0])):
             cell.setAttr("BEL", row[first + k])
             placed += 1
+
 print(f"ram_floorplan: {placed} block RAMs given their sites "
       f"({len(groups['cache'])} groups of the cache, {len(groups['depth'])} of the depth buffer)")
 for what in groups:
