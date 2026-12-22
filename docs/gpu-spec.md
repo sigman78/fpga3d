@@ -256,8 +256,9 @@ alpha test and depth test; depth write; blend; dither; write.
 | BLD-07 | Alpha from: a constant | **Done** | `RAST_BLEND` bits 7:0 |
 | BLD-08 | Alpha from: the texture | **Done** | A texel format with alpha (TEX-07, TEX-08); TEX-25 |
 | BLD-09 | Alpha from: the vertices | **Planned** | ATT-06 |
-| BLD-10 | Multiplying blend (what is there times the pixel) | **Missing** | For light maps and shadows; needs no alpha. Listed in `alpha.md` as not built |
-| BLD-11 | A free choice of source and destination factors | **Missing** | The three modes above cover most uses; a factor table is the regular form |
+| BLD-10 | Blend mode: multiplying (what is there times the pixel) | **Missing** | For light maps and shadows; needs no alpha. Listed in `alpha.md` as not built. Fits the blender's one multiplier a colour part |
+| BLD-16 | Blend mode: premultiplied alpha (the pixel, plus what is there times the rest of its alpha) | **Missing** | Added 2026-12-21, asked about by the user. Fits the one multiplier too, with one more adder. Goes wrong with fog on (the fog's colour would be added where the pixel is transparent) |
+| BLD-11 | Configurable blend factors: a source factor and a destination factor, each chosen from a list | **Missing** | The general form (`glBlendFunc`). It needs two multipliers a colour part where the blend modes need one. Only if something wants a combination that no blend mode gives |
 | BLD-12 | Subtractive blending | **No?** | |
 | BLD-13 | Blending with destination alpha | **No?** | TGT-15 |
 | BLD-14 | Sorting of translucent triangles | **No** | The program's business (`alpha.md`) |
@@ -322,7 +323,9 @@ frame with overlapping setup (SPD-08, SPD-09, SPD-12); more pixels a clock (SPD-
 
 **Missing**, in the order proposed for the plan:
 
-1. BLD-10, BLD-11: a multiplying blend, and with it a table of blend factors.
+1. BLD-10: the multiplying blend mode; with it, if wanted, BLD-16, premultiplied alpha.
+   (BLD-11, configurable blend factors, only if something needs a combination that no blend
+   mode gives.)
 2. TEX-26: a colour combine register (add, decal, texture alpha only).
 3. GEO-18: the LOD base worked out in the FPGA. It makes the index stream regular.
 4. DEP-08: depth bias.

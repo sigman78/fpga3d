@@ -235,7 +235,7 @@ has three); 158 block RAMs, as before the pixel's alpha.
 - **Alpha per vertex.** Postponed: it is an eighth interpolant, one more word per vertex and
   more triangle setup, and belongs with the setup work of `goal-10k-tris.md`. It would be a
   third factor in the product above.
-- **Other blend factors.** There are two modes. A multiplying one (the framebuffer times the
+- **Other blend modes.** There are two. A multiplying one (the framebuffer times the
   pixel, for light maps and shadows) would need no alpha; destination alpha would need a
   framebuffer that stores one.
 - **Drawing into a texture with alpha.**
