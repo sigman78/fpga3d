@@ -170,7 +170,7 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | GEO-15 | The same in the FPGA for `RAST_PARAM` | **No** | Decided 2026-12-21: it would take a state write per triangle to say the winding |
 | GEO-16 | Degenerate and empty triangles rejected | **Done** | on one line, or covering no row's centre: nothing drawn, not counted |
 | GEO-17 | Triangle setup in the FPGA: edges and attribute gradients | **Done** | `RAST_MODE` bit 11 turns on both for a triangle sent on `RAST_PARAM`; an indexed one always has them. (In the design on the board, version 1, it is bits 11 and 12.) About 310 clocks for an indexed triangle with everything on |
-| GEO-18 | Mip level selection entirely in the FPGA | **Missing** | Today the PC computes each triangle's texel density (the triangle LOD: its LOD at a reference distance) and sends it as an extra word; the FPGA only adjusts it per pixel for distance. Triangle setup would compute it from the texture coordinate gradients. Removes DEF-10 |
+| GEO-18 | Mip level selection entirely in the FPGA | **Planned** | Today the PC computes each triangle's texel density (the triangle LOD: its LOD at a reference distance) and sends it as an extra word; the FPGA only adjusts it per pixel for distance. Triangle setup would compute it from the texture coordinate gradients. Removes DEF-10. Designed: `triangle-lod.md` |
 | GEO-19 | Clipping against the near plane and the view volume | **No** | The PC's, as on every unit of this class (`vertex-buffer.md`). The library does not do it either: the program keeps triangles beyond the near plane |
 | GEO-20 | Viewport transform | **No** | Vertices arrive in pixels |
 | GEO-21 | Transform and lighting | **No** | `plan.md`: setup class, not a T&L unit |
