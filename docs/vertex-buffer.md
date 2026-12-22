@@ -13,7 +13,8 @@ format, 13,208 as an indexed triangle list, 14,481 as triangle strips; with dept
 write-ups: `hist/2026-12-20-corners-kept-in-the-model.md`, `hist/2026-12-20-gather-module.md`,
 `hist/2026-12-20-corners-kept-wired-in.md`, `hist/2026-12-20-corners-kept-on-the-board.md`.
 (2026-12-22: the format called `vertices` until then is `unindexed`, and bit 11 of the mode alone
-turns triangle setup on.)*
+turns triangle setup on. Triangle setup makes the triangle LOD too (GEO-18), and nothing but indices is written to `RAST_INDEX`: the
+byte counts below, measured before, have a word a triangle more.)*
 
 After stage 3 (`attribute-setup.md`) a triangle on the line is three vertices, each with its
 attributes, and one word for the triangle LOD. But every triangle still brings all three of its
@@ -99,7 +100,8 @@ For a triangle of the vertices with indices i, j, k, in the order the indices ca
    - S = u * Q / 2**28 and T = v * Q / 2**28, rounded to the nearest (halves up), the low
      32 bits. That is today's S (u/w in the PC's scale) as a whole number of 1/65536.
    - They go to places 43 to 60.
-5. **The triangle LOD**, which the PC sends with the triangle, goes to place 61.
+5. **The triangle LOD**, which the PC sent with the triangle until 2026-12-22, goes to place 61; it is made beside edge
+   setup now (`triangle-lod.md`).
 6. Then everything is as for a list in the `unindexed` format that has just got its last
    word: edge setup, attribute setup, the drawing. Neither of the two modules is touched.
 
@@ -148,16 +150,12 @@ were given in never arrives.
                           forgotten.
     +0x50 RAST_INDEX      write [7:0] the index of a vertex; [15] primitive restart with
                           this one (a new strip or fan without a write to RAST_PRIM). The
-                          index that completes a triangle starts it, or, with texture and
-                          mip levels on, the word written here after it does: the triangle
-                          LOD for that triangle (signed, sixteenths of a level, as the
-                          list's word 61).
+                          index that completes a triangle starts it.
 
 A block of words written to RAST_VTX_DATA is many vertices; a block written to RAST_INDEX is
 a strip. The mode's bit 11 does not matter for RAST_INDEX: an indexed triangle always gets
 edge setup and attribute setup. A parameter list sent to RAST_PARAM works as before, in both
-formats (`unindexed`, and `pc_setup`, which is obsolete). A design that has all this keeps the bits of RAST_PRIM; an older one
-reads 0 there, which is how the library finds out.
+formats (`unindexed`, and `pc_setup`, which is obsolete).
 
 Writes to all four wait for the drawing before them, as every write to the rasteriser does.
 As built, the rasteriser is also busy for two clocks after every word written to `RAST_INDEX`
@@ -174,9 +172,6 @@ it with shading on takes what was there before.
 ## What the PC still does
 
 - Projects vertices to the screen and to the range of 1/w.
-- Works the triangle LOD out, one logarithm a triangle (decided in stage 3 and kept: it is
-  one word a triangle here as well). For that the library does the FPGA's sort and its
-  scaling of Q again for the triangle, in whole numbers, which is cheap.
 - Keeps u and v within 2,048 texels of 0 at every vertex that is drawn in perspective, and
   the distances within a triangle within 4,096 of each other (both as today; but today the
   library moves u and v by whole textures for each triangle, and with a vertex buffer it
@@ -196,8 +191,7 @@ copies. In perspective:
 - S and T are rounded once more than today, by half a unit of 1/65536 of today's S: with Q
   at 2**30 or more that is under 2**-17 of a texel.
 - The nearest vertex's Q is between 2**30 and 2**31 and not exactly 2**31: at worst one
-  bit less for what is interpolated. The triangle LOD takes the real Q into account (the PC
-  works it out for the Q that the FPGA will have).
+  bit less for what is interpolated. The triangle LOD is made of the same Q.
 
 So a triangle far away is drawn as precisely as one close by, which one fixed scale for the
 whole scene would not give: with Q at 2**19 all over a far triangle, a unit of S is 1/128
@@ -232,6 +226,5 @@ this format too.
 - No more than 256 vertices in the vertex buffer. A mesh with more is sent in parts that
   share an edge's vertices twice.
 - No clipping: a triangle that reaches in front of the eye is still the PC's to cut.
-- The triangle LOD is still the PC's.
 - No transform or lighting in the FPGA: vertices arrive on the screen, lit. (Classic
   "pre-T&L" hardware, which this now is, stopped here too.)

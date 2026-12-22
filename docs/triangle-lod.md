@@ -1,12 +1,13 @@
-# Mip level selection entirely in the FPGA: design
+# Mip level selection entirely in the FPGA
 
-*2026-12-22. GEO-18. A design with a study of its arithmetic, agreed with the user; nothing is built. The numbers are from `sim/models/lod_study.py`; those marked "estimate" are read off the code.*
+*2026-12-22. GEO-18. Study, design and what was built. Done, and on the board. The numbers of the study
+are from `sim/models/lod_study.py`.*
 
 ## What it is about
 
-Which mip level a pixel is drawn from (its LOD) is the log2 of how many texels a step of one pixel crosses. Today
-the PC works out one number a triangle, the **triangle LOD**, and sends it as a word. The FPGA adjusts it for each
-pixel's distance. With this change triangle setup works the number out, and the PC only turns mip levels on.
+Which mip level a pixel is drawn from (its LOD) is the log2 of how many texels a step of one pixel crosses. Until now
+the PC worked out one number a triangle, the **triangle LOD**, and sent it as a word. The FPGA adjusts it for each
+pixel's distance. Now triangle setup works the number out, and the PC only turns mip levels on.
 
 What it gives:
 
@@ -68,31 +69,47 @@ and v; S, T and Q are in the parameter list for both formats. One way for both.
 
 ## In the hardware
 
-None of this is built, and the clocks and the size are estimates.
+`rtl/rast/rast_triangle_lod.sv`, a unit beside edge setup. The model's `triangle_lod_word` defines its word, bit for bit.
 
-- **A unit of its own,** beside edge setup: about 64 multiplications, one after another through one multiplier block (48 for the
-  twelve products in full, 12 by the differences of x and y, 4 squares), adders of 64 bits, and a shifter that finds the first 1.
-- **When:** S, T and Q are in the list before edge setup starts, and edge setup takes about 150 clocks. The unit needs about
-  100 (estimate: the multiplications, reading the words, about twenty shifts), so a triangle should take no clock longer. The area comes
-  after ten clocks and is needed last.
-- **The risk is the size and the speed of the shifter and the wide adders,** not the multiplier. The placements will say.
-- **Where it reads:** the copy of the list in LUT RAM that attribute setup reads. Attribute setup does not read it at that time.
-- **The word** goes to place 61 of the list, where the PC's goes today. The engine does not change, but for the fixed level below.
-- **Primitive assembly** no longer waits for a word after an index.
+- **Two shared shifts, not twenty.** The study cut every number to 17 bits by itself. The unit finds one shift for the six differences
+  of products (the largest gets 17 bits) and one for the four N. What a small one loses is small beside the largest, and only that counts.
+- **A better log2.** The bits below the first 1 are up to 0.086 too low as a fraction. A table of 32 entries corrects that. The word is then
+  the PC's own for about 97 % of 33,000 random triangles, magnified ones among them, and never more than 2/16 off.
+- **114 clocks, always:** 54 for the twelve products in full (48 multiplications), 21 for the four N, 13 for the squares, the rest for
+  shifts and logarithms. The shortest edge setup of a triangle that is drawn is 111 clocks, and attribute setup takes 40 more after it, so
+  a triangle takes no clock longer. An assertion in `rast_regs.sv` watches that.
+- **What it takes** (synthesis of the unit alone): one multiplier block, 1,221 LUTs and 178 carry cells, 759 flip-flops, 25 small LUT memories, no block RAM.
+- **S, T and Q** are caught in two small memories as the list is written, so the unit does not read the list.
+- **The word** goes straight into place 61. The list's own way in is edge setup's at that time.
+- **A triangle that is rejected or culled** stops the unit. Otherwise its word could overwrite the one of a `pc_setup` triangle after it.
+- **Primitive assembly** does not wait for a word after an index any more, and is a clock shorter with texture.
 
 ## Decided
 
 1. **LOD bias and a fixed level** get a register, `RAST_TEX_LOD` (+0x80): a signed bias in sixteenths of a level, and a bit that
    says the number is the level itself. As OpenGL's and Direct3D's LOD bias. The half level that rounds to the nearest mip
-   level, which the library adds today unless filtering is trilinear, is added in the FPGA.
+   level, which the library added unless filtering is trilinear, is added in the FPGA.
 2. **`indexed` and `unindexed` triangles** no longer have the word. `pc_setup`, which is obsolete, keeps it. The version of
-   the registers is 2, as for the change of the triangle formats: no bitstream is made between the two.
+   the registers is 2, as for the change of the triangle formats: no bitstream is made between the two. The library drives version 2
+   only; it had support for version 1 for a day, and the user dropped it.
 3. **Mip levels for the second texture** are a step of their own, after this one.
 
-## The order of the work
+## On the board
 
-1. This study. Done.
-2. The reference model and the library: the arithmetic above word for word, the register, the streams without the word. The code
-   takes the name "triangle LOD".
-3. The unit, against the model on random and extreme triangles; then primitive assembly, the register block, all of it together.
-4. 16 placements, the board, and the demo and the grid benchmark before and after.
+15 of 16 placements meet 83.33 MHz, the best at 94.51 (seed 16, in SRAM and in the flash; 95.15 without the unit). The unit is among the 20 slowest
+registers in few of them. Random triangles in all three formats, the corridor (nearest, trilinear, two textures in one pass) and the corridor
+with a bias of 1.25 and -2 and fixed levels 2 and 1.5 are the model's picture, every pixel.
+
+`scripts/bench_grid.py`, a grid with colours, texture, perspective and mip levels, before and after:
+
+| Format | Bytes a triangle | Triangles a second |
+| --- | --- | --- |
+| `unindexed` | 73.1, now 71.1 | 3,858, now 3,998 |
+| `indexed`, list | 20.6, now 18.6 | 13,206, now 15,478 |
+| `indexed`, strips | 16.9, now 14.9 | 17,258, now 19,502 |
+
+Without mip levels, and in the demo, nothing changes: the demo's 104 triangles a frame are few, and the FPGA is busy 3.27 ms as before.
+
+## Not done
+
+- Mip levels for the second texture.

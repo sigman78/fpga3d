@@ -157,7 +157,7 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | GEO-02 | Triangle lists, strips, fans | **Done** | `RAST_PRIM` bits 1:0; indexed only |
 | GEO-03 | Primitive restart | **Done** | bit 15 of an index, or a write to `RAST_PRIM` |
 | GEO-04 | Indexed drawing from a vertex buffer | **Done** | 256 vertices, 8-bit indices; the index that completes a triangle draws it |
-| GEO-05 | A triangle by itself, without the vertex buffer | **Done** | `RAST_PARAM`, in the format `unindexed`: three vertices with their attributes, setup in the FPGA (`RAST_MODE` bit 11). `pc_setup`, all of setup done by the PC, is obsolete: kept for old designs and for comparing with. A third format (`positions`) was dropped on 2026-12-22 |
+| GEO-05 | A triangle by itself, without the vertex buffer | **Done** | `RAST_PARAM`, in the format `unindexed`: three vertices with their attributes, setup in the FPGA (`RAST_MODE` bit 11). `pc_setup`, all of setup done by the PC, is obsolete: kept for comparing with. A third format (`positions`) was dropped on 2026-12-22 |
 | GEO-06 | Points and lines | **No?** | Drawn by the program as thin triangles, as on the Voodoo |
 | GEO-07 | Quads, polygons | **No?** | A fan does it |
 | GEO-08 | Drawing a run of vertices without indices (`draw(first, count)`) | **Missing** | Every vertex of a run needs an index word today (`command-stream.md`, rough edge 3) |
@@ -169,8 +169,8 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | GEO-14 | The same for triangles sent on `RAST_PARAM` | **Done**, in the library | `triangle(cull=)`, by the same rule (the sign of the area), in every format. Such a triangle reaches the FPGA with its vertices sorted from top to bottom, so only the PC knows its winding; and a culled one is not sent, which saves the link |
 | GEO-15 | The same in the FPGA for `RAST_PARAM` | **No** | Decided 2026-12-21: it would take a state write per triangle to say the winding |
 | GEO-16 | Degenerate and empty triangles rejected | **Done** | on one line, or covering no row's centre: nothing drawn, not counted |
-| GEO-17 | Triangle setup in the FPGA: edges and attribute gradients | **Done** | `RAST_MODE` bit 11 turns on both for a triangle sent on `RAST_PARAM`; an indexed one always has them. (In the design on the board, version 1, it is bits 11 and 12.) About 310 clocks for an indexed triangle with everything on |
-| GEO-18 | Mip level selection entirely in the FPGA | **Planned** | Today the PC computes each triangle's texel density (the triangle LOD: its LOD at a reference distance) and sends it as an extra word; the FPGA only adjusts it per pixel for distance. Triangle setup would compute it from the texture coordinate gradients. Removes DEF-10. Designed: `triangle-lod.md` |
+| GEO-17 | Triangle setup in the FPGA: edges and attribute gradients | **Done** | `RAST_MODE` bit 11 turns on both for a triangle sent on `RAST_PARAM`; an indexed one always has them. About 310 clocks for an indexed triangle with everything on |
+| GEO-18 | Mip level selection entirely in the FPGA | **Done** | Triangle setup works out the triangle LOD from the texture coordinates at the vertices (`rtl/rast/rast_triangle_lod.sv`, 114 clocks beside edge setup), and the FPGA adjusts it for each pixel's distance. Same as the PC's word for 97 % of triangles, never more than 2/16 of a level off in about 33,000. `RAST_TEX_LOD`: LOD bias, fixed level. For the first texture. `triangle-lod.md` |
 | GEO-19 | Clipping against the near plane and the view volume | **No** | The PC's, as on every unit of this class (`vertex-buffer.md`). The library does not do it either: the program keeps triangles beyond the near plane |
 | GEO-20 | Viewport transform | **No** | Vertices arrive in pixels |
 | GEO-21 | Transform and lighting | **No** | `plan.md`: setup class, not a T&L unit |
@@ -238,9 +238,9 @@ Perspective has an effect only with texture.
 | TEX-15 | Nearest filter | **Done** | |
 | TEX-16 | Bilinear filter | **Done** | `RAST_MODE` bit 5; weights in sixteenths |
 | TEX-17 | Separate filters for enlarging and for reducing | **Missing** | One bit serves both |
-| TEX-18 | Mip levels, the level chosen per pixel | **Done** | `RAST_MODE` bit 7, `RAST_TEX_SIZE` bit 8. From 1/w per pixel plus the triangle LOD |
+| TEX-18 | Mip levels, the level chosen per pixel | **Done** | `RAST_MODE` bit 7, `RAST_TEX_SIZE` bit 8. From 1/w per pixel plus the triangle LOD (GEO-18) |
 | TEX-19 | Trilinear filter | **Done** | `RAST_MODE` bit 10; two clocks a pixel |
-| TEX-20 | LOD bias, a forced level | **Done** | In the library, through the triangle LOD |
+| TEX-20 | LOD bias, a forced level | **Done** | `RAST_TEX_LOD` (+0x80), in sixteenths of a level. A forced level holds in perspective too |
 | TEX-21 | LOD kept within the levels there are | **Done** | |
 | TEX-22 | Anisotropic filter | **No?** | |
 | TEX-23 | Perspective correction per pixel | **Done** | `RAST_MODE` bit 6; one division a pixel, within 1/16 texel |
@@ -307,7 +307,7 @@ alpha test and depth test; depth write; blend; dither; write.
 | CMD-02 | Commands sent back to back without polling | **Done** | A write waits while the unit is busy |
 | CMD-03 | Busy bit | **Done** | `RAST_CTRL` bit 0 |
 | CMD-04 | Counters: triangles, pixels, pixels written, texture blocks fetched, busy clocks, cache clocks | **Done** | `RAST_TRIANGLES` and on |
-| CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (2, since `RAST_MODE` bit 11 alone is triangle setup and bit 12 free; the design on the board is still 1) and a bit for each capability a design might lack (ten so far); `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
+| CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (2, since `RAST_MODE` bit 11 alone is triangle setup and bit 12 free, and no triangle LOD is sent with triangle setup or after an index) and a bit for each capability a design might lack (ten so far); `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
 | CMD-06 | Several state items in one command | **Missing** | 7 bytes an item (`command-stream.md`, rough edge 5) |
 | CMD-07 | Packets, a command FIFO, display lists in the SDRAM | **Missing** | Notes in `command-stream.md`; nothing decided |
 | CMD-08 | A faster link than 3 Mbaud | **Planned** | `plan.md` phase 7. The link is what limits the triangle rate today: the FPGA is busy 9 % of the time at 17,200 triangles a second |
@@ -398,7 +398,7 @@ None of them is reached by the library, the demos or the checks as they are.
 | DEF-07 | Flow control is by replies: every 4,000 bytes the PC waits for a read to come back. Most likely what limits strips with attributes | **Open** | `command-stream.md`, rough edge 6. Goes with the faster link (CMD-08) |
 | DEF-08 | A filtered pixel at a clamped edge (TEX-12) still reads the texel of the opposite edge, with a weight of 0: on textures above 8x8 a cache block can be fetched for nothing | **Open** | `hist/2026-12-21-scissor-and-clamp.md`. Not measured. Two more bits through the pixel queue would stop the neighbour at the edge |
 | DEF-09 | A target of more than 76,800 pixels has no depth beyond that many (LIM-02): pixels there are drawn as if the depth test were off, and nothing says so | **Open** | The model does the same, so it is defined. Since CMD-05 a program can read the buffer's size (`RAST_DEPTH_WORDS`); the library does not yet hold a target against it. Goes with DEP-07 |
-| DEF-10 | The index stream is not only indices: with texture and mip levels on, a triangle LOD word follows each index that completes a triangle, so its layout depends on the mode | **Open** | `command-stream.md`, rough edge 2. GEO-18 removes it |
+| DEF-10 | The index stream is not only indices: with texture and mip levels on, a triangle LOD word follows each index that completes a triangle, so its layout depends on the mode | **Fixed** | 2026-12-22, by GEO-18: triangle setup makes that number |
 | DEF-11 | What a triangle covers left or right of the target costs a clock a pixel (TGT-12), which a scene with walls beside the eye has much of: a corridor clipped at the near plane only took 527,000 clocks for 76,800 pixels, and 149,000 clipped to the view | **Open** | `two-textures.md`, "The reference, measured". The program clips to the view's sides meanwhile (`sw/host/corridor.py`). In the FPGA the interpolants would have to jump to the target's edge: a product for each |
 
 The review's list of where a fault could hide with every test passing (verification gaps,

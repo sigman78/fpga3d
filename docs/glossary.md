@@ -35,7 +35,7 @@ sentences around the terms.
 | degenerate triangle | Zero area: the three vertices on one line. Rejected by edge setup | nothing to draw |
 | rejected | Not drawn and not counted: degenerate, or no pixel row of the surface between its top and bottom vertex | nothing to draw |
 | mip level, mip chain | A texture's half-size copies, down to 1x1 | smaller copies |
-| LOD, triangle LOD | Level of detail: which mip level a pixel is drawn from, the log2 of how many texels a step of one pixel covers. The triangle LOD is one number a triangle (signed, sixteenths of a level): how dense the texture is on it, as the LOD at a reference distance. The FPGA adjusts it for each pixel's distance | "LOD base", which the code still says (`mip_base`, `lod_base`); level, the level's base, the level's word |
+| LOD, triangle LOD | Level of detail: which mip level a pixel is drawn from, the log2 of how many texels a step of one pixel covers. The triangle LOD is one number a triangle (signed, sixteenths of a level): how dense the texture is on it, as the LOD at a reference distance. The FPGA adjusts it for each pixel's distance | "LOD base" (the library's `mip_base`, for `pc_setup`, still has that name); level, the level's base, the level's word |
 | second texture | The other of a pixel's two textures, with texture coordinates of its own, u2 and v2 (`RAST_TEX2_*`): `two-textures.md` | "light map", which is one use of it |
 | combine mode | How a pixel's two textures become one colour: modulate (their product), modulate 2x, add, add signed. Not the blend mode, which is about the framebuffer | "once", "twice" |
 | light map | A coarse second texture that says how much light falls on a surface, combined by modulate | (new) |
@@ -129,11 +129,11 @@ Each later one moves a stage of the pipeline from the PC into the FPGA. The name
 | Now | Was |
 | --- | --- |
 | `VTX_ADDR`, `VTX_DATA`, `PRIM`, `INDEX` | `CORNER_AT`, `CORNER`, `KIND`, `DRAW` |
-| `assemble(vertices, mode, lod_base)` | `gather(kept, mode, level)` |
+| `assemble(vertices, mode)` | `gather(kept, mode, level)` |
 | `edge_setup_words`, `edge_words` | `corner_words`, `corner_edge` |
 | `vertex_attrs`, `attr_setup_words` | `corner_values`, `value_words` |
 | `sort_by_y` | `top_to_bottom` |
-| `RasterModel.vertices`, `.indices`, `.rejected`, `.indexed_count`, `.lod_wait` | `.kept`, `.numbers`, `.nothing`, `.numbered`, `.waiting` |
+| `RasterModel.vertices`, `.indices`, `.rejected`, `.indexed_count` | `.kept`, `.numbers`, `.nothing`, `.numbered` |
 | `BlockCache.flush()` | `BlockCache.forget()` |
 
 ## Signals in `rast_regs.sv` and other modules
@@ -146,10 +146,10 @@ Each later one moves a stage of the pipeline from the PC into the FPGA. The name
 | `topology`, `cull`, `culled` | `kind`, `cull`, `left_out` |
 | `idx_seen`, `idx_first`, `idx_prev`, `strip_odd` | `seen`, `first_no`, `second_no`, `odd` |
 | `tri_indices`, `tri_odd` | `three`, `three_odd` |
-| `lod_base`, `lod_wait` | `level`, `waiting` |
+| `lod_word` (of `rast_triangle_lod`); there is no wait for it | `lod_base`, `lod_wait`; before that `level`, `waiting` |
 | `indexed`, `index_we`, `index_word` | `by_numbers`, `draw_we`, `draw_word` |
 | `IW` (index width) | `NW` |
-| `asm_shade`, `asm_texture`, `asm_persp`, `asm_mip` | `g_shade`, `g_texture`, `g_persp`, `g_mip` |
+| `asm_shade`, `asm_texture`, `asm_persp` | `g_shade`, `g_texture`, `g_persp` |
 | ports `verts`, `verts_q`, `reject`, `indices` | `corners`, `kept`, `none`, `numbers` |
-| `S_LOD`, `V_LAST` in `rast_prim_assembly` | `S_LEVEL`, `K_LAST` |
+| `V_LAST` in `rast_prim_assembly` | `K_LAST` |
 | `C_FLUSH`, `flush_at` in `rast_cache` | `C_FORGET`, `forget_at` |

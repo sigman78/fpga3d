@@ -50,13 +50,12 @@ the PlayStation's or the N64's (a stream of self-describing command packets).
 
 | Format | Mode bit 11 | Words | Bytes a triangle |
 | --- | --- | --- | --- |
-| `unindexed` | 1 | 9 to 46: three vertices, attribute by attribute. The FPGA does the triangle setup | 23 to 97 |
+| `unindexed` | 1 | 9 to 45: three vertices, attribute by attribute. The FPGA does the triangle setup | 23 to 95 |
 | `pc_setup` (**obsolete**) | 0 | 25 to 74: edge parameters, then start value and two gradients of each attribute. The PC does the triangle setup | 55 to 153 |
 
-`pc_setup` is kept, and tested, for designs without triangle setup and for comparing with; new programs should
+`pc_setup` is kept, and tested, for comparing with: it is the check on the FPGA's own setup. New programs should
 not use it. Mode bit 12 is free: it is not kept and reads 0. In version 1 of the registers bit 11 was edge setup
-alone and bit 12 attribute setup, so the library writes both, which draws the same on either version. (Version 2 is not on the
-board yet.)
+alone and bit 12 attribute setup. The library drives version 2 only and refuses a design of another version.
 
 **A vertex in the vertex buffer** (256 vertices, 8-bit indices), 16 words of which the mode's are
 written: x, y (12.4, signed); z; with shading R/G and B; with texture u and v (32 bits each); with
@@ -90,6 +89,10 @@ texture.
 `RAST_TEX2_SIZE` (+0x7C) its size, texel format and clamping in the same bits as `RAST_TEX_SIZE`; bit
 13 bilinear filtering of this one; bits 15:14 the combine mode: 0 modulate, 1 modulate 2x, 2 add, 3 add
 signed. It has no mip levels, and its alpha is not used. (`two-textures.md`.)
+
+**Mip level selection (GEO-18):** `RAST_TEX_LOD` (+0x80). Triangle setup works out each triangle's LOD, and the FPGA adjusts it for each
+pixel's distance. Bits 11:0 are the LOD bias, signed, in sixteenths of a level. With bit 12 they are a fixed level instead: the LOD
+of every pixel. (`triangle-lod.md`.)
 
 **What the design has (CMD-05):** three read-only registers, so that a program reads what a
 bitstream can do and need not try. `RAST_CAPS` (+0x68): bits 31:24 the version of what the
@@ -148,10 +151,8 @@ does something more regular.
    written, and again by `RAST_MODE` when it is drawn. Nothing in the FPGA checks that the two
    agree; the library does. A vertex format register of the buffer's own (Direct3D's FVF, the
    Voodoo 2 packet's layout mask) would say it once.
-2. **The index stream is not only indices.** With texture and mip on, the word after each index
-   that completes a triangle is its triangle LOD, which the PC still works out. The
-   stream's layout so depends on the mode. It goes away when attribute setup computes the triangle
-   LOD from the texture-coordinate gradients.
+2. **The index stream was not only indices.** Until 2026-12-22, with texture and mip on, the PC's triangle LOD followed each index
+   that completed a triangle. Triangle setup makes that number now, and the stream is indices in every mode.
 3. **Drawing is a side effect.** There is no draw command with a count: the index that completes
    a triangle draws it. A run of consecutive vertices cannot be drawn without sending an index
    for each (no `draw(first, count)`).
@@ -166,7 +167,7 @@ does something more regular.
    strips with attributes this is most likely what limits the rate (not measured by itself).
 
 Possible directions, none decided: (a) keep the register model and regularise it: a vertex format
-register, LOD in the FPGA, a draw-range register; (b) put a packet layer on the byte stream (a
+register, a draw-range register; (b) put a packet layer on the byte stream (a
 header with an opcode and a count; state, vertex and index packets), decoded once in front of the
 units, as the Voodoo 2's command FIFO does; (c) display lists in the SDRAM that the FPGA runs by
 itself, which takes the serial line out of the frame loop for anything that does not change.
@@ -287,7 +288,7 @@ draws, texture changes) more.
 Other points:
 
 - **The stream's layout depends on state held elsewhere.** A vertex's words follow from
-  `RAST_MODE` at the time; with texture and mip on, a triangle LOD word follows some indices. A
+  `RAST_MODE` at the time. A
   packet that says what it holds (a format mask in its header) can be checked, skipped and
   logged without knowing the registers.
 - **Bytes, not words, are the unit to define packets in.** The UART is a byte stream, and so are
@@ -346,8 +347,7 @@ What it would be:
   | MEMORY | address, count, words for the SDRAM |
 
 - **What it removes from the list of rough edges above:** the implied vertex format (1), drawing
-  as a side effect (3), 7 bytes a state change (5), flow control by replies (6). The LOD word in
-  the index stream (2) needs the triangle LOD worked out in the FPGA whatever the framing; the
+  as a side effect (3), 7 bytes a state change (5), flow control by replies (6). The
   buffer's size (4) is a separate question.
 
 ### What to measure before building any of it
