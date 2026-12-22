@@ -1179,6 +1179,25 @@ def test_mode_bit_11_alone_is_triangle_setup():
         modes = [value for addr, value in r.link.sent if addr == rm.MODE]
         assert len(modes) >= 3 and all(mode & (2048 | 4096) == bits for mode in modes), (way, modes)
 
+    # A new Raster asks the design, unless it is told; and a link that answers nothing gets what every design takes.
+    for fmt, want in ((None, "indexed"), ("pc_setup", "pc_setup"), ("unindexed", "unindexed")):
+        model = rm.RasterModel(CountingMemory())
+        r = raster.Raster(ModelLink(model), 0, 64, 48, fmt)
+        assert r.indexed == (want == "indexed") and bool(model.read(rm.MODE) & rm.MODE_SETUP) == (want != "pc_setup")
+        r.triangle((2, 2, 1), (38, 2, 1), (2, 28, 1), color=9)
+        assert model.read(rm.TRIANGLES) == 1 and any(addr == rm.INDEX for addr, _ in r.link.sent) == (want == "indexed")
+    with pytest.raises(ValueError):
+        raster.Raster(ModelLink(rm.RasterModel(CountingMemory())), fmt="gradients")
+
+    class Silent(ModelLink):
+        def read(self, addr):
+            return 0
+
+    model = rm.RasterModel(CountingMemory())
+    r = raster.Raster(Silent(model), 0, 64, 48)
+    r.triangle((2, 2, 1), (38, 2, 1), (2, 28, 1), color=9)
+    assert not r.indexed and not model.read(rm.MODE) & rm.MODE_SETUP and model.read(rm.TRIANGLES) == 1
+
     # Which format a design that has the capability register is sent: with one half of the setup alone, none of it.
     class Having(ModelLink):
         def __init__(self, caps):

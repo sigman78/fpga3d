@@ -261,8 +261,7 @@ def draw(link, show="both", eye=EYE, trilinear=False, clip=True, fmt="indexed", 
     """Draw the corridor into the first page and return its words. `show`:
     "walls", "lights" or "both"; with `one_pass` "both" is one pass with two
     textures on every pixel."""
-    g, r = Gfx(link, 0, W, H), raster.Raster(link, 0, W, H)
-    r.send_as(fmt)
+    g, r = Gfx(link, 0, W, H), raster.Raster(link, 0, W, H, fmt)
     scene = by_kind(corridor(len(TEXTURES)))
     textures = raster.Textures(r, 2 * W * H)
     walls = [textures.add(make()) for make in TEXTURES]

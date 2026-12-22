@@ -95,10 +95,9 @@ with HostLink() as link:
 ```
 
 ```python
-from raster import Raster, Textures, format_of
+from raster import Raster, Textures
 
     r = Raster(link)
-    r.send_as(format_of(link))                     # the FPGA does the triangle setup, if the design can
     r.clear_depth()
     # vertices are (x, y, depth): x, y in pixels, depth 0 (near) to 65535 (far)
     r.triangle((160, 20, 100), (300, 200, 100), (20, 220, 100), rgb(255, 160, 0))

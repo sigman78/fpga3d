@@ -38,7 +38,9 @@ ways on (rejected, attribute setup, straight to the drawing) and has two. Nothin
 - `Raster.send_as(fmt)` is the one way to choose. `Raster.edge_setup()`, `Raster.attr_setup()` and `has_edge_setup()` are gone, and
   `--gradients` with them (`--format pc_setup`). An unknown name is refused.
 - `triangle_words(..., fpga_setup=True)` in place of two options.
-- A new `Raster` still begins with `pc_setup`, since every design takes that. The examples now have `r.send_as(format_of(link))`.
+- A new `Raster` asks the design for the last format it has (`format_of`), and `Raster(..., fmt=)` or `send_as` chooses another. At
+  first it went on beginning with `pc_setup`, since every design takes that; but then a program that says nothing gets the obsolete
+  one (the user agreed to the change, the same day). It costs three reads when a `Raster` is made.
 
 ## Tests
 

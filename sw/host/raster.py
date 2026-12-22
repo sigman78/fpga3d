@@ -2,11 +2,10 @@
 
     from hostlink import HostLink
     from gfx import Gfx, rgb
-    from raster import Raster, format_of, texture_words
+    from raster import Raster, texture_words
 
     with HostLink() as link:
         g, r = Gfx(link), Raster(link)
-        r.send_as(format_of(link))      # the best way to send triangles that the design has
         g.clear(0)
         r.clear_depth()
         r.triangle((160, 20, 100), (300, 200, 100), (20, 220, 100), rgb(255, 160, 0))
@@ -1119,10 +1118,13 @@ def capabilities_text(caps):
 
 
 class Raster:
-    def __init__(self, link, base=0, width=320, height=240):
+    def __init__(self, link, base=0, width=320, height=240, fmt=None):
         """Draws triangles into the surface of `width` x `height` pixels at
         memory word address `base`. `link` is anything with write(addr,
-        value) and read(addr); write_block(addr, values) is used if there."""
+        value) and read(addr); write_block(addr, values) is used if there.
+        `fmt`: the submission format, how triangles are sent, one of
+        FORMATS; None: the design is asked, and it is the last of them
+        that the design has (format_of). send_as() changes it."""
         self.link = link
         self._sent = {}
         self._mode = MODE_DEPTH_TEST | MODE_DEPTH_WRITE
@@ -1152,7 +1154,7 @@ class Raster:
         # to the control register starts the list afresh.
         link.write(RAST_CTRL, 0)
         self.target(base, width, height)
-        self._set(RAST_MODE, self._mode)
+        self.send_as(fmt or format_of(link))     # (writes the mode)
         self._set_depth()    # (a design without the register takes no notice)
         self._set(RAST_BLEND, self._blend)
         self._set(RAST_ALPHA_TEST, self._alpha)
@@ -1239,10 +1241,7 @@ class Raster:
         on; "pc_setup", which is obsolete, 62. (With "indexed", triangle()
         writes its three vertices into the FPGA's vertex buffer and draws
         them by their indices: nothing is shared, but it is drawn that way.
-        load_vertices() and draw_indexed() are there for sharing.)
-
-        A new Raster sends "pc_setup", which every design takes, until this
-        is called."""
+        load_vertices() and draw_indexed() are there for sharing.)"""
         if fmt not in FORMATS:
             raise ValueError(f"a submission format is one of {', '.join(FORMATS)}")
         self._set_mode((MODE_SETUP,), (fmt != "pc_setup",))
@@ -2435,9 +2434,8 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
 
     W, H = 320, 240
     pages = [0, W * H]
-    g, r = Gfx(link, pages[0], W, H), Raster(link, pages[0], W, H)
     fmt = fmt or format_of(link)                    # None: the last that the design has
-    r.send_as(fmt)
+    g, r = Gfx(link, pages[0], W, H), Raster(link, pages[0], W, H, fmt)
     glass = glass and has_blend(link)
     alpha = alpha and textured and has_alpha_test(link)
     window = window and textured and solids > 0 and has_scissor(link) and has_clamp(link)
@@ -2703,8 +2701,7 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
         link.mem_write(texture_at, [mem[texture_at + i] for i in range(texture_len)])
 
         both = Both(mem, (gfx.BLT, blit_model.BlitModel(mem)), (RAST, raster_model.RasterModel(mem)))
-        g, r = gfx.Gfx(both, base, width, height), Raster(both, base, width, height)
-        r.send_as(fmt)
+        g, r = gfx.Gfx(both, base, width, height), Raster(both, base, width, height, fmt)
         r.target(base, width, height, morton=morton)
         if screen:
             g.clear(gfx.rgb(24, 24, 32))          # on the board and in the model: every word is known
@@ -2816,8 +2813,7 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
     at, width, height = 0x180000, 100, 80
     mem = {}
     both = Both(mem, (RAST, raster_model.RasterModel(mem)))
-    r = Raster(both, at, width, height)
-    r.send_as(fmt)
+    r = Raster(both, at, width, height, fmt)
     textures = Textures(r, at + width * height)
     given, drawn = textures.room(32), [textures.room(64), textures.room(32), textures.room((64, 16)), textures.room((4, 32))]
     both.mem_write(at, [rng.getrandbits(16) for _ in range(textures.next - at)])   # every word is known
