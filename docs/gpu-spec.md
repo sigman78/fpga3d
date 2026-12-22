@@ -188,7 +188,7 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | ATT-07 | Perspective-correct colour | | | **Planned**, for later, with vertex alpha (decided 2026-12-21): colour through the per-pixel division like u and v. Three more multiplier blocks, no clocks a pixel, 30 to 55 clocks of setup more; 1/w then goes with perspective, not with texture, a seventh vertex combination |
 | ATT-08 | Specular colour (added after the texture) | | | **No?** |
 | ATT-09 | Fog amount per vertex | | | **No?** Fog is by depth, per pixel |
-| ATT-10 | Second set of texture coordinates u2, v2 | signed 16.16 texels | as u and v, with the same 1/w | **Planned** (2026-12-21): for light maps and other mixes, `two-textures.md`. Built and compared with the model on 2026-12-21; not checked on the board yet |
+| ATT-10 | Second set of texture coordinates u2, v2 | signed 16.16 texels | as u and v, with the same 1/w | **Done** (2026-12-22): for light maps and other mixes, `two-textures.md` |
 
 **Vertex combinations.** Which attributes a vertex has follows from the render state, not from
 a vertex format of its own:
@@ -206,7 +206,7 @@ a vertex format of its own:
 | VTX-09 | off | two | on | x, y, z, u, v, 1/w, u2, v2 | 13 |
 | VTX-10 | on | two | on | x, y, z, colour, u, v, 1/w, u2, v2 | 15 |
 
-VTX-01 to VTX-06 are **Done**; VTX-07 to VTX-10 are **Planned**, with ATT-10: built, not checked on the board yet. Without shading every pixel has the constant colour `RAST_COLOR`.
+All ten are **Done**, the last four with ATT-10. Without shading every pixel has the constant colour `RAST_COLOR`.
 Perspective has an effect only with texture.
 
 | ID | Item | Status | Notes |
@@ -221,7 +221,7 @@ Perspective has an effect only with texture.
 | ID | Item | Status | Notes |
 | --- | --- | --- | --- |
 | TEX-01 | One texture unit | **Done** | |
-| TEX-02 | Two textures a pixel, through the one texture unit | **Planned** | For light maps, glows, detail: `two-textures.md`, designed 2026-12-21; built and compared with the model the same day, not checked on the board yet. A pixel visits the unit twice; the second texture has no mip levels. Until that date this line read "two or more texture units"; those are TEX-33 now. Meanwhile a light map is a second pass with the multiplying blend mode (BLD-10) |
+| TEX-02 | Two textures a pixel, through the one texture unit | **Done** | For light maps, glows, detail: `two-textures.md`, designed 2026-12-21; on the board 2026-12-22. A pixel visits the unit twice; the second texture has no mip levels. Until that date this line read "two or more texture units"; those are TEX-33 now. Meanwhile a light map is a second pass with the multiplying blend mode (BLD-10) |
 | TEX-33 | A second texture unit, working in the same clock | **No?** | Added 2026-12-21, split off from TEX-02. One clock a pixel in place of two; clocks are not what is short. It could follow TEX-02 with the same registers and vertices |
 | TEX-03 | Sizes 1 to 256 a side, powers of two, not only square | **Done** | `RAST_TEX_SIZE` |
 | TEX-04 | Sizes above 256 | **No?** | The per-pixel division gives 8 bits of texel |
@@ -252,8 +252,8 @@ Perspective has an effect only with texture.
 | TEX-29 | Upload | **Done** | Block write to `MEM_DATA`, 150,000 words a second |
 | TEX-30 | Mip levels made | **Done** | By the library on the PC |
 | TEX-31 | Texture cache, flushed by command after a change | **Done** | `RAST_CTRL` bit 1 |
-| TEX-34 | Texture cache split in two halves, one for each texture, while two are on | **Planned** | Added 2026-12-21, with TEX-02. Built, not checked on the board yet. No block RAM more; one texture still has all of it. Measured on the model against a shared cache: `two-textures.md` |
-| TEX-35 | Two textures combined: modulate, modulate 2x, add, add signed | **Planned** | Added 2026-12-21, with TEX-02; the two sums the same day. Built, not checked on the board yet. A mix by the second texture's alpha is not in it; room is kept for it |
+| TEX-34 | Texture cache split in two halves, one for each texture, while two are on | **Done** | Added 2026-12-21, with TEX-02; on the board 2026-12-22. No block RAM more; one texture still has all of it. Measured on the model against a shared cache: `two-textures.md` |
+| TEX-35 | Two textures combined: modulate, modulate 2x, add, add signed | **Done** | Added 2026-12-21, with TEX-02; the two sums the same day; on the board 2026-12-22. A mix by the second texture's alpha is not in it; room is kept for it |
 | TEX-32 | Cube maps, 3D textures, projected textures, bump maps | **No?** | |
 
 ## 8. Fog
@@ -345,9 +345,7 @@ scissor rectangle; clamp addressing for each of u and v; a capability and versio
 
 **Planned:** vertex alpha (ATT-06, BLD-09) and, with it, perspective-correct colour (ATT-07);
 640x480 with its depth buffer (TGT-04, DEP-07); a faster link (CMD-08); 10,000 triangles a
-frame with overlapping setup (SPD-08, SPD-09, SPD-12); more pixels a clock (SPD-10); a
-second texture on a pixel, with the texture cache split between the two (TEX-02, TEX-34, TEX-35,
-ATT-10, VTX-07 to VTX-10; `two-textures.md`), which is built and waits for its check on the board.
+frame with overlapping setup (SPD-08, SPD-09, SPD-12); more pixels a clock (SPD-10).
 
 **Missing**, in the order proposed for the plan:
 

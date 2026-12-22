@@ -6,8 +6,8 @@ split of the texture cache is the user's idea ("make texture cache shared or spl
 the user asked for this text ("yes, write up the split cache design"). The cache's numbers are
 measured on the model (`sim/models/cache_study.py`). Clock counts and sizes marked "estimate"
 were read off the code as it was, before anything was synthesised. Since the same day it
-is built (steps 1 to 5 of "The order of the work"), and what was built is described at the end. The
-board and the corridor in one pass (step 6) are still to come.*
+is built, and since 2026-12-22 on the board: all six steps of "The order of the work". What was built and
+measured is described at the end.*
 
 *On the same day the user asked not to name the whole after its first use ("let's not call
 multi-texture mode a lightmap because there are use cases or mixes"), and for two more ways to
@@ -315,6 +315,7 @@ block. None of it is measured.
    and off, at the smallest cache too.
    Done on 2026-12-21, "The engine, built" below.
 6. **16 seeds, the board,** and the same corridor in one pass beside the picture of step 1.
+   Done on 2026-12-22, "On the board" below.
 
 Steps 3 and 4 change nothing that is drawn today, so each can be placed and timed by itself.
 
@@ -330,7 +331,7 @@ triangles a pass, 76,800 pixels, nothing drawn over anything else, a cold textur
 | The walls | 148,629 | 1.94 |
 | The light maps, multiplying | 279,732 | 3.64 |
 | Both passes | 428,361, which is 5.1 ms | 5.58 |
-| In one pass with two visits (estimate) | about 247,000, 3.0 ms | 3.2 |
+| In one pass with two visits (estimate; measured since: 248,038) | about 247,000, 3.0 ms | 3.2 |
 
 A pixel costs more here than the 1.11 and 2.59 of large triangles because setup and texture fetches are
 in it. The estimate is the walls' pass, one clock a pixel more, 48 clocks a triangle more, and the light
@@ -366,7 +367,7 @@ or `load_vertices(..., uvs2=...)` and `draw_indexed()`. Triangles without `uvs2`
   The four walls' textures (344 blocks) fit their half. The light maps' texture is 1,024 blocks, twice its
   half, with the parts in use spread over all of it: so some collide. Packed close together, on up to
   512 blocks (256 x 128), they would not. `Textures.crowded` says True for this scene.
-- **Clocks** the model does not know. The estimate above stands until the board has drawn it (step 6).
+- **Clocks** the model does not know. The board has measured them: "On the board" below.
 
 ## The cache, built
 
@@ -442,6 +443,30 @@ colour with the texture's: a sum in front of the multiplier and a choice behind 
 stage, it is no longer among the slowest. The mean is about 2 MHz below step 4's, with about 1 MHz of uncertainty in
 each: probably real. What limits the clock now is spread out: the blender's `out_data`, the filter's sums (`tex_33`, `tex_32`),
 a FIFO of the serial line.
+
+## On the board
+
+2026-12-22, seed 15 (95.15 MHz), in the FPGA's SRAM. The corridor in one pass, `corridor.py --one-pass --compare`: every
+pixel is the model's, 248,038 clocks (3.0 ms) where two passes take 431,592 (5.2 ms). The estimate was 247,000.
+
+Two frames after each other with nothing flushed between them:
+
+| Clocks (blocks fetched) | Two passes | One pass |
+| --- | --- | --- |
+| A first frame, cold cache | 432,707 (355) | 248,644 (355) |
+| The next frame | 402,965 (56) | 221,997 (28) |
+| trilinear filtering on the walls: first | 509,873 (420) | 328,876 (420) |
+| next | 481,241 (102) | 295,628 (28) |
+| the eye at 400: first | 392,343 (286) | 225,188 (287) |
+| next | 366,253 (40) | 202,305 (26) |
+
+Every number of blocks is the one that the model gave for the scene before there was hardware ("In the model"
+above). The second frame shows the split: in two passes the walls and the light maps push each other out.
+
+![The four combine modes on the board](hist/2026-12-22-two-textures-four-ways.png)
+
+The corridor in all four combine modes, modulate, modulate 2x, add, add signed: every pixel the model's. (The scene is made for
+the first. A light map that is added makes nearly everything white.)
 
 ## Not in this design
 
