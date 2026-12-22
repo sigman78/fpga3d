@@ -11,9 +11,16 @@ memory's word at that address.
 
 The cache under test keeps 8 blocks of 64 words, so that blocks push each
 other out all the time.
+
+The top bit of a block's place comes with each lookup. A lookup here says
+what it is: nothing, for the cache as one (the bit is the block's own then),
+or 0 or 1, for the half of one of two textures. Which blocks are fetched,
+and in which order, is held against the model's cache (BlockCache in
+sim/models/raster_model.py).
 """
 
 import random
+import sys
 from collections import deque
 from pathlib import Path
 
@@ -23,6 +30,9 @@ from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
 from cocotb_tools.runner import get_runner
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "sim" / "models"))
+
+import raster_model as rm  # noqa: E402
 
 AW, BLOCK, SETS = 24, 6, 3
 BKW, WW = AW - BLOCK, BLOCK - 2
@@ -83,9 +93,29 @@ def packed(values, width):
     return sum(value << (width * quarter) for quarter, value in enumerate(values))
 
 
+def offer_it(dut, lookup):
+    """Put a lookup on the inputs: (need, blocks, words), or with a half."""
+    need, blocks, words, *half = lookup
+    dut.lk_valid.value = 1
+    dut.lk_need.value = need
+    dut.lk_block.value = packed(blocks, BKW)
+    dut.lk_word.value = packed(words, WW)
+    dut.lk_top.value = packed([block >> (SETS - 1) & 1 for block in blocks] if not half or half[0] is None else half * 4, 1)
+
+
+def expected_fetches(lookups):
+    """The blocks that the model's cache fetches for these, in order."""
+    cache, fetched = rm.BlockCache(SETS), []
+    for need, blocks, _words, *half in lookups:
+        for quarter in range(4):
+            if need >> quarter & 1 and cache.use(blocks[quarter], *half):
+                fetched.append(blocks[quarter])
+    return fetched
+
+
 async def look_up(dut, lookups, rng=None, gaps=0.0, at_once=False):
     """Do the lookups in order, as the rasteriser would. Each is (need,
-    [block] * 4, [word] * 4). Returns for each the four words it got, how
+    [block] * 4, [word] * 4), and may have a half behind that. Returns for each the four words it got, how
     often each missed, and the clocks it all took. `at_once`: the first one
     is offered now, in the clock in which the caller has seen `busy` go low,
     and not a clock later."""
@@ -116,18 +146,10 @@ async def look_up(dut, lookups, rng=None, gaps=0.0, at_once=False):
             assert answered is None, "a lookup got no answer"
         if miss and first + 1 < len(lookups):
             # The lookup behind it, as if nothing had happened: no answer is to come for it.
-            need, blocks, words = lookups[first + 1]
-            dut.lk_valid.value = 1
-            dut.lk_need.value = need
-            dut.lk_block.value = packed(blocks, BKW)
-            dut.lk_word.value = packed(words, WW)
+            offer_it(dut, lookups[first + 1])
             on_the_way.append(None)
         elif offer < len(lookups) and not busy and not miss and not (rng and rng.random() < gaps):
-            need, blocks, words = lookups[offer]
-            dut.lk_valid.value = 1
-            dut.lk_need.value = need
-            dut.lk_block.value = packed(blocks, BKW)
-            dut.lk_word.value = packed(words, WW)
+            offer_it(dut, lookups[offer])
             on_the_way.append(offer)
             offer += 1
         else:
@@ -137,8 +159,17 @@ async def look_up(dut, lookups, rng=None, gaps=0.0, at_once=False):
     return got, misses, clocks
 
 
+async def flush(dut):
+    dut.flush.value = 1
+    await FallingEdge(dut.clk)
+    dut.flush.value = 0
+    await FallingEdge(dut.clk)
+    while int(dut.busy.value):
+        await FallingEdge(dut.clk)
+
+
 def check(lookups, got):
-    for (need, blocks, words), data in zip(lookups, got):
+    for (need, blocks, words, *_half), data in zip(lookups, got):
         for quarter in range(4):
             if need >> quarter & 1:
                 addr = blocks[quarter] << BLOCK | words[quarter] << 2 | quarter
@@ -174,6 +205,7 @@ async def every_word_is_the_memorys(dut):
     assert fetches == sum(misses) and len(memory.reads) == 64 * fetches
     for i in range(0, len(memory.reads), 64):
         assert memory.reads[i] % 64 == 0 and memory.reads[i:i + 64] == list(range(memory.reads[i], memory.reads[i] + 64))
+    assert [addr >> BLOCK for addr in memory.reads[::64]] == expected_fetches(lookups)
 
 
 @cocotb.test()
@@ -240,6 +272,81 @@ async def four_blocks_for_one_lookup(dut):
     await start(dut)
     got, misses, _clocks = await look_up(dut, [(8, [0x2000, 0x2001, 0x2002, 0x2003], [15, 10, 5, 0])])
     assert misses == [1] and int(dut.fetches.value) == 1
+
+
+@cocotb.test()
+async def two_textures_do_not_disturb_each_other(dut):
+    """Split: a block of the one texture and one of the other whose numbers
+    end in the same bits, in turn, a lookup in every clock. Each is fetched
+    once and never again; as one cache they would push each other out at
+    every lookup. It does not matter what the bit above a half's places is
+    in the two blocks' numbers."""
+    memory = await start(dut, stall=0.0)
+    half = 1 << (SETS - 1)
+    for one, other in ((0x0100, 0x0100 + 37 * 2 * half), (0x0101, 0x0101 + 37 * half), (0x0202 + half, 0x0202 + 5 * half),
+                       (0x0303, 0x0303)):                 # (the last: one block, for both; it is fetched for each)
+        await flush(dut)
+        del memory.reads[:]
+        lookups = [(15, [(one, other)[i % 2]] * 4, [i % 16] * 4, i % 2) for i in range(80)]
+        got, misses, _clocks = await look_up(dut, lookups)
+        check(lookups, got)
+        assert misses == [1, 1] + [0] * 78 and [addr >> BLOCK for addr in memory.reads[::64]] == [one, other]
+        del memory.reads[:]
+        # Whole halves: as many blocks of each as it has places.
+        lookups = [(1 << n % 4, [base + n] * 4, [n] * 4, which) for _ in range(3) for n in range(half)
+                   for which, base in enumerate((one & -half, other & -half))]
+        got, misses, _clocks = await look_up(dut, lookups)
+        check(lookups, got)
+        assert sum(misses[2 * half:]) == 0
+    # Within a half the old rule holds: two blocks with one place push each other out.
+    lookups = [(15, [0x0400 + half * (i % 2)] * 4, [3] * 4, 1) for i in range(20)]
+    got, misses, _clocks = await look_up(dut, lookups)
+    check(lookups, got)
+    assert misses == [1] * 20
+
+
+@cocotb.test()
+async def one_and_two_textures_in_any_order(dut):
+    """The cache as one and split, changing from one lookup to the next with
+    no flush, among blocks that share places in every way: always the right
+    word, at most four misses, and the blocks fetched are the model's, one
+    for one."""
+    memory = await start(dut)
+    rng = random.Random(7)
+    base = 0x15A0
+    around = [base + 4 * k for k in range(4)] + [base + (4 * k << 7) for k in range(1, 4)] + [0, (1 << BKW) - 4]
+    lookups = []
+    while len(lookups) < 3000:
+        way = rng.choice(["one", "two", "any"])
+        for need, blocks, words in some_lookups(rng, rng.randint(1, 40), around):
+            if rng.random() < 0.3:
+                # A pixel where large squares of a texture meet: four blocks far apart, with the same or
+                # another top bit; only their lowest two bits are sure to differ.
+                ends = rng.sample(range(4), 4)
+                blocks = [rng.choice(around) & ~3 | end for end in ends]
+            half = None if way == "one" else len(lookups) % 2 if way == "two" else rng.choice([None, 0, 1])
+            lookups.append((need, blocks, words, half))
+    got, misses, _clocks = await look_up(dut, lookups, rng, gaps=0.1)
+    check(lookups, got)
+    fetched = [addr >> BLOCK for addr in memory.reads[::64]]
+    assert max(misses) <= 4 and fetched == expected_fetches(lookups) and len(fetched) == int(dut.fetches.value)
+    # It was worth trying: many fetches, and many lookups that found a block that had been fetched the other way.
+    cache, by, other_way = rm.BlockCache(SETS), {}, 0
+    for need, blocks, _words, half in lookups:
+        for quarter in range(4):
+            if need >> quarter & 1:
+                place = cache.place(blocks[quarter], half)
+                if cache.use(blocks[quarter], half):
+                    by[place] = half
+                other_way += (by[place] is None) != (half is None)
+    assert len(fetched) > 1000 and other_way > 100
+    # A flush empties both halves.
+    await flush(dut)
+    del memory.reads[:]
+    again = [(1, [base + n % 4] * 4, [n] * 4, n // 4) for n in range(8)]
+    got, misses, _clocks = await look_up(dut, again)
+    check(again, got)
+    assert misses == [1] * 8
 
 
 def test_rast_cache():

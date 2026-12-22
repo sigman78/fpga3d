@@ -216,6 +216,12 @@ module rasteriser #(
         .wr_data (depth_wdata)
     );
 
+    // The top bit of a block's place in the cache is the block's own: the
+    // cache is one, for the one texture that a pixel has. (With two it will
+    // be which of them the lookup is for: docs/light-maps.md.)
+    logic [3:0] lk_top;
+    always_comb for (int qt = 0; qt < 4; qt++) lk_top[qt] = lk_block[qt][CACHE_SETS-1];
+
     rast_cache #(.AW(AW), .BLOCK(BLOCK), .SETS(CACHE_SETS)) u_cache (
         .clk      (clk),
         .rst      (rst),
@@ -226,6 +232,7 @@ module rasteriser #(
         .lk_valid (lk_valid),
         .lk_need  (lk_need),
         .lk_block (lk_block),
+        .lk_top   (lk_top),
         .lk_word  (lk_word),
         .lk_hit   (lk_hit),
         .lk_data  (lk_data),

@@ -281,6 +281,8 @@ block. None of it is measured.
 3. **The cache:** the split, with its test. A fetched block must go to the half that the lookup which
    missed looks in. Two textures of the same places in turn must not fetch
    again; a change of mode in the middle must never give a wrong word.
+   Done on 2026-12-21, "The cache, built" below: the top bit of the place comes in from outside
+   (`lk_top`), and `rasteriser.sv` still gives it the block's own bit.
 4. **Setup:** 7-bit places, primitive assembly, attribute setup. The old lists word for word as before.
 5. **The engine,** against the model pixel for pixel and fetch for fetch, with trilinear filtering on
    and off, at the smallest cache too.
@@ -337,6 +339,25 @@ or `load_vertices(..., uvs2=...)` and `draw_indexed()`. Triangles without `uvs2`
   half, with the parts in use spread over all of it: so some collide. Packed close together, on up to
   512 blocks (256 x 128), they would not. `Textures.crowded` says True for this scene.
 - **Clocks** the model does not know. The estimate above stands until the engine is built.
+
+## The cache, built
+
+`rtl/rast/rast_cache.sv` as in "How" above, on the board since 2026-12-21 with the cache still one: nothing
+draws two textures yet. No block RAM or multiplier more, five flip-flops. The cache keeps at least 8 blocks
+now, not 4: each half needs a place for each of a pixel's four blocks.
+
+32 placements of it, and 32 of the design before it:
+
+| | Meet 83.33 MHz | Worst | Middle | Mean |
+| --- | --- | --- | --- | --- |
+| Before | 32 of 32 | 83.75 | 91.27 | 91.40 |
+| With the split | 30 of 32 | 79.45 | 88.64 | 89.09 |
+
+The mean is 2.3 MHz lower, give or take 0.8, so it is not all luck. It is not the cache either: its own slowest
+paths allow 104 to 105 MHz in the middle placement, 1 less than before. What is slow more often is the way from the bus's
+address through the choice of the unit to the rasteriser's registers (the place in the parameter list, the
+fog table's enable), with no register in between. Why it should be slower now was not found. Step 4 makes
+that place a bit wider, so a register on this way belongs in front of it.
 
 ## Not in this design
 

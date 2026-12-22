@@ -15,18 +15,34 @@
 // lookup asks each of the four for one word, and each of those may be in a
 // different block.
 //
-// Which blocks are there. The cache keeps 2**SETS blocks. A block can be in
-// one place only: the one numbered by the lowest SETS bits of its number.
+// Which blocks are there. The cache keeps 2**SETS blocks, each in a place
+// of its own. The lowest SETS - 1 bits of a place's number are the block's;
+// the top bit comes with the lookup (`lk_top`), and the user chooses what
+// it is (docs/light-maps.md):
+//
+//   the next bit of the block's number   the cache is one: a block can be in
+//                                        one place only
+//   which of two textures it is for      the cache is split in two halves,
+//                                        and neither texture can push a
+//                                        block of the other's out
+//
 // What is kept with each place is the rest of the number of the block that
-// is in it (the "tag") and whether there is one at all. A lookup reads that
-// for each of its four words and compares. This is the simplest kind of
-// cache ("direct mapped"): two blocks whose numbers end in the same bits
-// cannot be kept at the same time, and each pushes the other out.
+// is in it (the "tag"), from bit SETS - 1 up, and whether there is one at
+// all. A lookup reads that for each of its four words and compares. This is
+// the simplest kind of cache ("direct mapped"): two blocks with the same
+// place cannot be kept at the same time, and each pushes the other out.
+//
+// The user may change what the top bit is from one lookup to the next, with
+// no flush. A place's lower bits and its tag are the whole number of the
+// block in it, whatever the top bit was when it was fetched: so a hit is
+// always the right block. A block may then be there twice, once in each
+// half, which wastes a place and does no harm.
 //
 // A lookup takes three clocks, and one can start in every clock:
 //
 //   0   lk_valid, with for each quarter: whether a word of it is needed,
-//       its block's number and its place in the block. The tags and the
+//       its block's number, the top bit of the block's place in the cache,
+//       and the word's place in the block. The tags and the
 //       words are read at the same time (rtl/rast/rast_texram.sv)
 //   1   the tags are there
 //   2   compared: are all the blocks that are needed in the cache?
@@ -41,7 +57,7 @@
 // again with the lookup that missed. If that needs another block as well it
 // misses again, at most four times. (Its own blocks never push each other
 // out: neighbouring squares of a texture have numbers that differ in their
-// lowest two bits, which is why SETS must be at least 2.)
+// lowest two bits, which a place always has: SETS must be at least 3.)
 //
 // No lookups while `busy`. So nothing is ever read while it is written, and
 // a block that is half fetched is never seen.
@@ -53,7 +69,7 @@
 module rast_cache #(
     parameter int unsigned AW    = 24,
     parameter int unsigned BLOCK = 6,     // a block is 2**BLOCK words; at least 3
-    parameter int unsigned SETS  = 9,     // 2**SETS blocks are kept; at least 2
+    parameter int unsigned SETS  = 9,     // 2**SETS blocks are kept; at least 3
 
     localparam int unsigned BKW = AW - BLOCK,     // bits of a block's number
     localparam int unsigned WW  = BLOCK - 2       // bits of a word's place in its quarter of a block
@@ -69,6 +85,7 @@ module rast_cache #(
     input  logic                lk_valid,   // not while busy
     input  logic [3:0]          lk_need,    // which quarters' words are needed
     input  logic [3:0][BKW-1:0] lk_block,   // for each quarter: the block's number,
+    input  logic [3:0]          lk_top,     //   the top bit of its place in the cache,
     input  logic [3:0][WW-1:0]  lk_word,    //   and the word's place in the block (without its lowest two bits)
     output logic                lk_hit,     // three clocks later: all that was needed is there,
     output logic [3:0][15:0]    lk_data,    //   and these are the words
@@ -80,11 +97,11 @@ module rast_cache #(
     input  logic                rsp_valid,
     input  logic [15:0]         rsp_rdata
 );
-    localparam int unsigned TAGW = BKW - SETS;
+    localparam int unsigned TAGW = BKW - (SETS - 1);    // (a tag has the bit that `lk_top` may take the place of)
     localparam int unsigned DW   = SETS + WW;           // address bits of one of the four memories
 
-    if (BLOCK < 3 || SETS < 2 || BKW <= SETS) begin : g_check
-        $error("rast_cache: BLOCK must be at least 3, SETS at least 2, and the cache smaller than the memory");
+    if (BLOCK < 3 || SETS < 3 || BKW <= SETS) begin : g_check
+        $error("rast_cache: BLOCK must be at least 3, SETS at least 3, and the cache smaller than the memory");
     end
 
     // ---- what is written -------------------------------------------------------
@@ -102,18 +119,21 @@ module rast_cache #(
     logic                v1, v2;
     logic [3:0]          need1, need2;
     logic [3:0][BKW-1:0] block1, block2;
+    logic [3:0]          top1, top2;
     logic [TAGW:0]       tag_ram [4];       // from the tag memories, late in the clock
     logic [TAGW:0]       tag_q [4];         // and a clock later
     logic [3:0]          there;             // for each quarter: its block is in the cache
 
     for (genvar b = 0; b < 4; b++) begin : g_quarter
+        wire [SETS-1:0] place = {lk_top[b], lk_block[b][SETS-2:0]};
+
         ram_dual_clock #(.WIDTH(TAGW + 1), .DEPTH(2**SETS)) u_tags (
             .wr_clk (clk),
             .wr_en  (tag_we),
             .wr_addr(tag_at),
             .wr_data(tag_new),
             .rd_clk (clk),
-            .rd_addr(lk_block[b][SETS-1:0]),
+            .rd_addr(place),
             .rd_data(tag_ram[b])
         );
 
@@ -122,23 +142,26 @@ module rast_cache #(
             .wr_en  (word_we && word_quarter == 2'(b)),
             .wr_addr(word_at),
             .wr_data(word_new),
-            .rd_addr({lk_block[b][SETS-1:0], lk_word[b]}),
+            .rd_addr({place, lk_word[b]}),
             .rd_data(lk_data[b])
         );
 
         always_ff @(posedge clk) tag_q[b] <= tag_ram[b];
 
-        assign there[b] = (tag_q[b] == {1'b1, block2[b][BKW-1:SETS]});
+        assign there[b] = (tag_q[b] == {1'b1, block2[b][BKW-1:SETS-1]});
     end
 
     wire [3:0] missing  = need2 & ~there;
     wire       miss_now = v2 && (missing != '0);
 
-    // The first quarter whose block is missing.
+    // The first quarter whose block is missing; and the place that this
+    // lookup looks for it in, which is where it must be put: anywhere else,
+    // the lookup would miss for ever.
     logic [BKW-1:0] wanted;
+    logic           wanted_top;
     always_comb begin
-        wanted = block2[3];
-        for (int b = 2; b >= 0; b--) if (missing[b]) wanted = block2[b];
+        {wanted_top, wanted} = {top2[3], block2[3]};
+        for (int b = 2; b >= 0; b--) if (missing[b]) {wanted_top, wanted} = {top2[b], block2[b]};
     end
 
     // The fetch starts from lk_miss, the miss a clock later, and from the
@@ -146,9 +169,11 @@ module rast_cache #(
     // went from the tags through the comparison and the choice of a block
     // to everything a fetch sets, and was the slowest of some placements.
     logic [BKW-1:0] wanted_q;
+    logic           wanted_top_q;
 
     always_ff @(posedge clk) begin
-        wanted_q <= wanted;
+        wanted_q     <= wanted;
+        wanted_top_q <= wanted_top;
         v1      <= lk_valid && !miss_now && !lk_miss && !rst;
         v2      <= v1 && !miss_now && !rst;
         lk_hit  <= v2 && !miss_now && !rst;
@@ -157,6 +182,8 @@ module rast_cache #(
         need2   <= need1;
         block1  <= lk_block;
         block2  <= block1;
+        top1    <= lk_top;
+        top2    <= top1;
     end
 
     // ---- fetching and flushing -----------------------------------------------------
@@ -164,7 +191,8 @@ module rast_cache #(
     state_t state;
 
     logic [SETS-1:0]  flush_at;   // flushing: the place that is next
-    logic [BKW-1:0]   fetching;    // the block being fetched
+    logic [SETS-1:0]  fetch_at;    // the block being fetched: the place it is put in,
+    logic [TAGW-1:0]  fetch_tag;   //   and its tag
     logic [BLOCK:0]   to_ask;      // reads still to ask for
     logic [BLOCK-1:0] word;        // the place in the block of the next answer
 
@@ -204,7 +232,8 @@ module rast_cache #(
                     fetches   <= '0;
                     state     <= C_FLUSH;
                 end else if (lk_miss) begin
-                    fetching  <= wanted_q;
+                    fetch_at  <= {wanted_top_q, wanted_q[SETS-2:0]};
+                    fetch_tag <= wanted_q[BKW-1:SETS-1];
                     req_valid <= 1'b1;
                     req_addr  <= {wanted_q, BLOCK'(0)};
                     to_ask    <= (BLOCK + 1)'(2**BLOCK);
@@ -223,7 +252,7 @@ module rast_cache #(
                 if (got) begin
                     word_we      <= 1'b1;
                     word_quarter <= word[1:0];
-                    word_at      <= {fetching[SETS-1:0], word[BLOCK-1:2]};
+                    word_at      <= {fetch_at, word[BLOCK-1:2]};
                     word_new     <= got_data;
                     word         <= word + BLOCK'(1);
                     if (word == '1) state <= C_TAG;
@@ -231,8 +260,8 @@ module rast_cache #(
             end
             C_TAG: begin
                 tag_we  <= 1'b1;
-                tag_at  <= fetching[SETS-1:0];
-                tag_new <= {1'b1, fetching[BKW-1:SETS]};
+                tag_at  <= fetch_at;
+                tag_new <= {1'b1, fetch_tag};
                 state   <= C_SETTLE;
             end
             // The last tag is written in this clock. A lookup in it would

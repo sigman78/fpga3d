@@ -18,8 +18,8 @@ each other. It is built small here (3000 words, not a whole number of block
 RAMs), so that surfaces of a few thousand pixels reach past its end. The
 texture cache keeps 64 blocks here, a quarter of the largest texture's, so
 blocks push each other out; the texture tests run a second time with a cache
-of 4 blocks, the smallest there is, where a pixel at the corner of four
-blocks takes all of it.
+of 8 blocks, the smallest there is, where a pixel at the corner of four
+blocks takes half of it.
 """
 
 import collections
@@ -686,7 +686,8 @@ async def clamped_textures(dut, stall):
     await bench.start()
     for seed, (base, width, height) in enumerate(SURFACES):
         writes = await compare(bench, draw, base, width, height, seed=seed + 320, textures=some_textures(random.Random(seed)))
-        assert writes > 500 and len(bench.reads) > 1000
+        # (Enough was fetched to be worth it: less with the smallest build's textures of 32 x 32.)
+        assert writes > 500 and len(bench.reads) > (1000 if TEX_BITS > 5 else 500)
 
 
 @cocotb.test()
@@ -2272,7 +2273,7 @@ def test_rasteriser_indexed():
 def test_rasteriser_smallest_cache():
     """Also with the smallest FIFOs in rast_blend: blended pixels are then
     read and written in batches of 8, and the unit is full most of the time."""
-    run(5, 2, blend_fifo=16, only="textured_triangles|clamped_textures|texture_sizes|texture_levels|any_parameters|what_is_cached|flushing|drawn_textures|fog|two_levels|not_square|blended|pixel_alpha|cut_out")
+    run(5, 3, blend_fifo=16, only="textured_triangles|clamped_textures|texture_sizes|texture_levels|any_parameters|what_is_cached|flushing|drawn_textures|fog|two_levels|not_square|blended|pixel_alpha|cut_out")
 
 
 def test_rasteriser_as_on_the_board():

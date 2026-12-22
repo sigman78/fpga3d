@@ -252,7 +252,7 @@ Perspective has an effect only with texture.
 | TEX-29 | Upload | **Done** | Block write to `MEM_DATA`, 150,000 words a second |
 | TEX-30 | Mip levels made | **Done** | By the library on the PC |
 | TEX-31 | Texture cache, flushed by command after a change | **Done** | `RAST_CTRL` bit 1 |
-| TEX-34 | Texture cache split in two halves, one for each texture, while two are on | **Planned** | Added 2026-12-21, with TEX-02. No block RAM more; one texture still has all of it. Measured on the model against a shared cache: `light-maps.md` |
+| TEX-34 | Texture cache split in two halves, one for each texture, while two are on | **Planned** | Added 2026-12-21, with TEX-02. The cache itself can do it; nothing asks it to yet. No block RAM more; one texture still has all of it. Measured on the model against a shared cache: `light-maps.md` |
 | TEX-35 | Two textures combined: their product, or twice their product stopped at white | **Planned** | Added 2026-12-21, with TEX-02. Others would go with TEX-26 |
 | TEX-32 | Cube maps, 3D textures, projected textures, bump maps | **No?** | |
 
