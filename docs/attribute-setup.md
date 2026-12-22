@@ -36,7 +36,7 @@ not get shorter: they are 32 bits each at a vertex as they are 32 bits in a star
 last row is 2,913 triangles a second now and would be 4,110.
 
 **A vertex becomes a thing of its own.** After this stage a triangle is three times "x, y,
-depth, colour, texture" and one word for the LOD base: 11 words a vertex with everything on.
+depth, colour, texture" and one word for the triangle LOD: 11 words a vertex with everything on.
 That is what stage 4 needs: a triangle that shares two vertices with the one before sends
 one vertex, 11 or 12 words, 29 bytes, about 10,000 triangles a second on the line. With
 ready-made gradients nothing can be shared, since every triangle has its own.
@@ -62,7 +62,7 @@ the list is:
     shading   red and green in one word, blue in the next, a vertex  6 words, 8 bits a colour
     texture   u and v at each vertex, 32 bits each, 16.16            12 words
      or, in perspective: S, T and Q at each vertex, 32 bits each     18 words
-    levels    the LOD base                                           1 word, the PC's as now
+    levels    the triangle LOD                                       1 word, the PC's as now
 
 **As built in the model** (step 1): an attribute's per-vertex values go into the list's
 places where its six words will be, and those take their place afterwards. No new places:
@@ -74,14 +74,14 @@ the list stays 62 long.
     43..48   S (or u) at the three vertices, low half first, signed
     49..54   T (or v), the same
     55..60   Q, the same, not signed (it is 2**31 at the nearest vertex)
-    61       the LOD base
+    61       the triangle LOD
 
 After word 21 comes 25, 43 or the end; after 30 comes 43 or the end. Bit 12 without bit 11
 changes nothing. This is attribute by attribute, not vertex by vertex; the order on the line
 is the count's business and can become vertex by vertex in stage 4 without moving a place.
 
 The PC still sorts the vertices by y, still divides u and v by the distance for S, T and Q,
-and still works the LOD base out (one logarithm a triangle, cheap on a PC and awkward
+and still works the triangle LOD out (one logarithm a triangle, cheap on a PC and awkward
 in an FPGA). It no longer works out areas, slopes or start values: its triangle setup
 shrinks to rounding and packing.
 
@@ -290,7 +290,7 @@ All four as recommended (2026-12-20, "go with all four recommendations"). What e
    coordinates need the same hardware at full width and save no bytes by themselves, but
    stage 4 needs them per vertex too. Recommended: all in one go, since the module is the
    same and only the widths differ.
-4. **The LOD base stays the PC's.** Recommended: yes, for this stage; with shared
+4. **The triangle LOD stays the PC's.** Recommended: yes, for this stage; with shared
    vertices in stage 4 it is still one word a triangle.
 
 ## What this does not do

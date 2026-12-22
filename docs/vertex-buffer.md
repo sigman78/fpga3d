@@ -14,7 +14,7 @@ write-ups: `hist/2026-12-20-corners-kept-in-the-model.md`, `hist/2026-12-20-gath
 `hist/2026-12-20-corners-kept-wired-in.md`, `hist/2026-12-20-corners-kept-on-the-board.md`.*
 
 After stage 3 (`attribute-setup.md`) a triangle on the line is three vertices, each with its
-attributes, and one word for the LOD base. But every triangle still brings all three of its
+attributes, and one word for the triangle LOD. But every triangle still brings all three of its
 vertices, and a vertex that six triangles of a mesh meet in is sent six times. In this stage
 the FPGA keeps vertices in a memory of its own, the vertex buffer. The PC writes a vertex
 there once, and then draws triangles by saying which three: an index for a vertex, two bytes.
@@ -25,10 +25,10 @@ Triangle lists, strips and fans are then what they are everywhere else, runs of 
 **Fewer bytes for meshes.** A vertex with everything on is 11 words, 22 bytes; an index is 2.
 
     with everything on (shading, texture, perspective, mip levels)   bytes a triangle
-    stage 3: three vertices and the LOD base                         73
-    indexed, nothing shared (3 vertices, 3 indices, the LOD base)    74 + the blocks' headers
-    a long strip: one vertex, one index, the LOD base                26
-    a grid of squares, each vertex loaded once                       17  (half a vertex, 2 indices, the LOD base)
+    stage 3: three vertices and the triangle LOD                     73
+    indexed, nothing shared (3 vertices, 3 indices, the triangle LOD) 74 + the blocks' headers
+    a long strip: one vertex, one index, the triangle LOD            26
+    a grid of squares, each vertex loaded once                       17  (half a vertex, 2 indices, the triangle LOD)
 
 At 3 Mbaud (300,000 bytes a second) that is 4,110 triangles a second for stage 3 and about
 11,500 for a strip, 17,600 for a grid, if the drawing keeps up: triangle setup is 2,000
@@ -40,7 +40,7 @@ everything on): 1,346 bytes in the `vertices` format, 1,303 indexed. The demo's 
 flat faces, and a vertex of a cube has another colour and other texture coordinates on
 each face it is in: little is shared. With a ball of 80 faces as the third solid it is
 3,536 against 2,179, and with one of 320 faces 10,982 against 6,739. There the indices
-themselves are the larger part (three and an LOD base for each triangle), and strips
+themselves are the larger part (three and a triangle LOD for each triangle), and strips
 would cut them to a third; the library draws strips but does not find them in a mesh.
 
 Measured on the board for a grid of 16 by 16 vertices with everything on: 73.1 bytes a
@@ -97,7 +97,7 @@ For a triangle of the vertices with indices i, j, k, in the order the indices ca
    - S = u * Q / 2**28 and T = v * Q / 2**28, rounded to the nearest (halves up), the low
      32 bits. That is today's S (u/w in the PC's scale) as a whole number of 1/65536.
    - They go to places 43 to 60.
-5. **The LOD base**, which the PC sends with the triangle, goes to place 61.
+5. **The triangle LOD**, which the PC sends with the triangle, goes to place 61.
 6. Then everything is as for a list in the `vertices` format that has just got its last
    word: edge setup, attribute setup, the drawing. Neither of the two modules is touched.
 
@@ -147,8 +147,8 @@ were given in never arrives.
     +0x50 RAST_INDEX      write [7:0] the index of a vertex; [15] primitive restart with
                           this one (a new strip or fan without a write to RAST_PRIM). The
                           index that completes a triangle starts it, or, with texture and
-                          mip levels on, the word written here after it does: the LOD
-                          base for that triangle (signed, sixteenths of a level, as the
+                          mip levels on, the word written here after it does: the triangle
+                          LOD for that triangle (signed, sixteenths of a level, as the
                           list's word 61).
 
 A block of words written to RAST_VTX_DATA is many vertices; a block written to RAST_INDEX is
@@ -172,7 +172,7 @@ it with shading on takes what was there before.
 ## What the PC still does
 
 - Projects vertices to the screen and to the range of 1/w.
-- Works the LOD base out, one logarithm a triangle (decided in stage 3 and kept: it is
+- Works the triangle LOD out, one logarithm a triangle (decided in stage 3 and kept: it is
   one word a triangle here as well). For that the library does the FPGA's sort and its
   scaling of Q again for the triangle, in whole numbers, which is cheap.
 - Keeps u and v within 2,048 texels of 0 at every vertex that is drawn in perspective, and
@@ -194,7 +194,7 @@ copies. In perspective:
 - S and T are rounded once more than today, by half a unit of 1/65536 of today's S: with Q
   at 2**30 or more that is under 2**-17 of a texel.
 - The nearest vertex's Q is between 2**30 and 2**31 and not exactly 2**31: at worst one
-  bit less for what is interpolated. The LOD base takes the real Q into account (the PC
+  bit less for what is interpolated. The triangle LOD takes the real Q into account (the PC
   works it out for the Q that the FPGA will have).
 
 So a triangle far away is drawn as precisely as one close by, which one fixed scale for the
@@ -230,6 +230,6 @@ this format too.
 - No more than 256 vertices in the vertex buffer. A mesh with more is sent in parts that
   share an edge's vertices twice.
 - No clipping: a triangle that reaches in front of the eye is still the PC's to cut.
-- The LOD base is still the PC's.
+- The triangle LOD is still the PC's.
 - No transform or lighting in the FPGA: vertices arrive on the screen, lit. (Classic
   "pre-T&L" hardware, which this now is, stopped here too.)

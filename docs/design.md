@@ -370,12 +370,12 @@ are about a pixel large on the screen, and filtered within that level.
 Which level (the level of detail, LOD) is the log2 of how many texels a step of one pixel covers.
 Across a flat triangle that number goes with 1 / Q^2: twice as far away a surface is half as large,
 and it is also seen at a flatter angle, which halves it once more in that direction. So the LOD is
-a number for the whole triangle, the LOD base, which the PC works out and sends as one more
+a number for the whole triangle, the triangle LOD, which the PC works out and sends as one more
 parameter word, minus twice the log2 of Q. The division has that nearly ready: the count of Q's
 leading zeros is the whole part of the log2, and the bits below Q's first 1 stand in for the
 fraction (right at both ends, 0.086 off in the middle). Three small additions in `rast_persp`, done
 while the reciprocal is being divided out, and a shift of u and v by the level at the end. The PC
-aims the LOD base at the triangle's middle; on a floor that fills the view the level is then within
+aims the triangle LOD at the triangle's middle; on a floor that fills the view the level is then within
 half a level of the exact one for each pixel.
 
 Each level is half as wide and half as high as the one before, but not less than one texel:
@@ -405,7 +405,7 @@ level's and is mixed with what was kept. (What is kept is the first colour's sha
 already multiplied by its sixteenths: the second visit only adds its own share.) Pixels stay in
 order whatever the cache does, so what was kept is always the colour that belongs to the visit that
 comes next. The price is two clocks a pixel, for triangles drawn this way; the rasteriser has the
-time (it is idle most of a frame). The library then gives the FPGA the LOD base as it is, and not
+time (it is idle most of a frame). The library then gives the FPGA the triangle LOD as it is, and not
 half a level more as for the nearest level.
 
 **A second texture.** A pixel can take its colour from two textures, for light maps, glows, reflections or

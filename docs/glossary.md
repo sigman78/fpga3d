@@ -35,7 +35,7 @@ sentences around the terms.
 | degenerate triangle | Zero area: the three vertices on one line. Rejected by edge setup | nothing to draw |
 | rejected | Not drawn and not counted: degenerate, or no pixel row of the surface between its top and bottom vertex | nothing to draw |
 | mip level, mip chain | A texture's half-size copies, down to 1x1 | smaller copies |
-| LOD, LOD base | Level of detail: which mip level a pixel is drawn from. The LOD base is the per-triangle word (signed, sixteenths of a level) that the per-pixel LOD is counted from | level, the level's base, the level's word |
+| LOD, triangle LOD | Level of detail: which mip level a pixel is drawn from, the log2 of how many texels a step of one pixel covers. The triangle LOD is one number a triangle (signed, sixteenths of a level): how dense the texture is on it, as the LOD at a reference distance. The FPGA adjusts it for each pixel's distance | "LOD base", which the code still says (`mip_base`, `lod_base`); level, the level's base, the level's word |
 | second texture | The other of a pixel's two textures, with texture coordinates of its own, u2 and v2 (`RAST_TEX2_*`): `two-textures.md` | "light map", which is one use of it |
 | combine mode | How a pixel's two textures become one colour: modulate (their product), modulate 2x, add, add signed. Not the blend mode, which is about the framebuffer | "once", "twice" |
 | light map | A coarse second texture that says how much light falls on a surface, combined by modulate | (new) |

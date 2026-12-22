@@ -145,9 +145,9 @@ does something more regular.
    agree; the library does. A vertex format register of the buffer's own (Direct3D's FVF, the
    Voodoo 2 packet's layout mask) would say it once.
 2. **The index stream is not only indices.** With texture and mip on, the word after each index
-   that completes a triangle is that triangle's LOD base, which the PC still works out. The
-   stream's layout so depends on the mode. It goes away when attribute setup computes the LOD
-   base from the texture-coordinate gradients.
+   that completes a triangle is its triangle LOD, which the PC still works out. The
+   stream's layout so depends on the mode. It goes away when attribute setup computes the triangle
+   LOD from the texture-coordinate gradients.
 3. **Drawing is a side effect.** There is no draw command with a count: the index that completes
    a triangle draws it. A run of consecutive vertices cannot be drawn without sending an index
    for each (no `draw(first, count)`).
@@ -283,7 +283,7 @@ draws, texture changes) more.
 Other points:
 
 - **The stream's layout depends on state held elsewhere.** A vertex's words follow from
-  `RAST_MODE` at the time; with texture and mip on, a LOD base word follows some indices. A
+  `RAST_MODE` at the time; with texture and mip on, a triangle LOD word follows some indices. A
   packet that says what it holds (a format mask in its header) can be checked, skipped and
   logged without knowing the registers.
 - **Bytes, not words, are the unit to define packets in.** The UART is a byte stream, and so are
@@ -343,7 +343,7 @@ What it would be:
 
 - **What it removes from the list of rough edges above:** the implied vertex format (1), drawing
   as a side effect (3), 7 bytes a state change (5), flow control by replies (6). The LOD word in
-  the index stream (2) needs the LOD base worked out in the FPGA whatever the framing; the
+  the index stream (2) needs the triangle LOD worked out in the FPGA whatever the framing; the
   buffer's size (4) is a separate question.
 
 ### What to measure before building any of it

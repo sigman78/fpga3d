@@ -42,8 +42,8 @@ words in place of words 0 to 18:
 
 each a whole number of sixteenths of a pixel, -32767 to 32767, as the library has them now
 after rounding. Top to bottom means sorted by y; two with the same y may come in either
-order. The PC sorts, as it does now. Everything after (depth, colours, texture, the LOD
-base) is as it was. Without the bit, the list is the one of today, and both stay: the same
+order. The PC sorts, as it does now. Everything after (depth, colours, texture, the triangle
+LOD) is as it was. Without the bit, the list is the one of today, and both stay: the same
 triangle sent in both formats must give the same picture, which is the main test of this
 step.
 
@@ -209,5 +209,5 @@ roughly 1,400 clocks. From the study: with a true division for each word, depth 
 words come out as the exact ones. A reciprocal of the area to 32 bits and multiplications,
 which would be faster, was up to 3 off in a depth word, outside the rule; to 40 bits it was
 exact. So: divisions, time being no concern. Still to settle then: whether S, T and Q are
-made from u, v and w on the PC or in the FPGA, the LOD base (a logarithm), and what to
+made from u, v and w on the PC or in the FPGA, the triangle LOD (a logarithm), and what to
 do with a triangle whose gradients do not fit 32 bits.

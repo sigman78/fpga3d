@@ -136,7 +136,7 @@ no user in the design.
 - Edge setup and primitive assembly: 149 and 103 clocks, the next two steps, both exact.
 - Setup of the next triangle while this one is drawn.
 - The reciprocal faster than 66 clocks (it need not be, until edge setup is under that).
-- The LOD base, still the PC's.
+- The triangle LOD, still the PC's.
 
 ## Another way, looked at
 

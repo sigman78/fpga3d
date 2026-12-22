@@ -54,7 +54,7 @@ filtered bilinearly and has no mip levels: it is nearly always enlarged.
 | Two texture units, split cache | about 1.1 | about 4 | 30 |
 
 (Bytes: perspective, no vertex colour, mip levels on the wall, block headers left out. A vertex
-is 18 bytes with one texture and 26 with two; an index is 2, an LOD base 2.)
+is 18 bytes with one texture and 26 with two; an index is 2, a triangle LOD 2.)
 
 The link is what is short, not clocks. At 60 frames a second there are 5,000 bytes a frame, about
 165 such triangles, or about 120 in two passes. A screen of 320x240 drawn one and a half times over
@@ -226,7 +226,7 @@ it stays as it is, with word 15 free.
 | VTX-09 | off | on | x, y, z, u, v, 1/w, u2, v2 | 13 |
 | VTX-10 | on | on | x, y, z, colour, u, v, 1/w, u2, v2 | 15 |
 
-The index stream does not change. A light map has no mip levels, so there is no second LOD base.
+The index stream does not change. A light map has no mip levels, so there is no second triangle LOD.
 
 ### The parameter list
 
@@ -473,7 +473,7 @@ the first. A light map that is added makes nearly everything white.)
 - **A second texture unit** (TEX-33). With the split, each unit would read a half of its own.
 - **A mix by the second texture's alpha,** for decals: it needs that alpha kept and about three multipliers more.
   Bit 16 of `RAST_TEX2_SIZE` is free for it. Ways to combine a texture with the pixel's colour are TEX-26.
-- **Mip levels for the second texture,** which a detail texture would want. They need an LOD base of
+- **Mip levels for the second texture,** which a detail texture would want. They need a triangle LOD of
   their own, and bit 8 of `RAST_TEX2_SIZE` is kept for them.
 - **A flush of one half.** Light maps that change every frame would want it. What it must not miss: a
   light map drawn as an ordinary texture can be in either half.

@@ -226,7 +226,7 @@ Phase 6:
 4. Done: mip levels. A texture can be loaded with its mip levels (half the size, a
    quarter, ... one texel; `with_levels` in `raster.py` makes them, `TEX_LOAD` bit 4 loads
    them), and with mode bit 7 each pixel is drawn from the level whose texels are about a pixel
-   large: LOD = (the LOD base, a number per triangle from the PC, one more parameter word) + 2 x
+   large: LOD = (the triangle LOD, a number per triangle from the PC, one more parameter word) + 2 x
    (Q's leading zeros) - (the 5 bits below Q's first 1), in sixteenths of a level, worked out in
    `rast_persp` next to the division. The store has a place for each mip level, with addresses that
    are wiring (`rtl/rast/rast_tex.sv`): 88 block RAMs, 24 more. The pipeline is 33 stages, 1.15
@@ -435,7 +435,7 @@ vertices with their attributes and 14,481 as indexed strips. The four steps towa
 triangles as vertices are done. The line is still what is slow for lists; for strips with colours
 or a texture neither the line nor the FPGA is full, and what holds them back is most likely the
 link's wait for a reply every 4,096 bytes (not measured by itself). Left out: strips found in a
-mesh, the LOD base in the FPGA, clipping.
+mesh, the triangle LOD in the FPGA, clipping.
 
 Not built, noted on 2026-12-19 when the user asked whether an alpha test or mask could stand
 in for blending: **a stipple mask** ("screen door"). A pixel is thrown away when the alpha is
