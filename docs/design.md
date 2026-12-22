@@ -408,6 +408,15 @@ comes next. The price is two clocks a pixel, for triangles drawn this way; the r
 time (it is idle most of a frame). The library then gives the FPGA the LOD base as it is, and not
 half a level more as for the nearest level.
 
+**A second texture.** A pixel can take its colour from two textures, for light maps, glows, reflections or
+detail: with mode bit 13 a triangle has a second pair of texture coordinates, and `RAST_TEX2_BASE` and
+`RAST_TEX2_SIZE` say what the second texture is and how the two make one colour (their product, twice
+that, their sum, the sum less a half). It works as trilinear filtering does: one more visit to the one
+texture unit, after the first texture's one or two, so a clock more a pixel. The first texture's colour is kept, and
+the second texture's visit combines the two and goes on. While two textures are on, each has half of the
+texture cache, so that they cannot push each other out. The second one has no mip levels.
+`two-textures.md` has all of it.
+
 **Fog.** What is far away can fade into one colour, the sky's, say: each pixel's colour is
 moved towards the fog's colour by an amount that goes by the pixel's depth
 (`rtl/rast/rast_fog.sv`). The amounts are the PC's to choose: a table of 64, one for every
@@ -480,11 +489,13 @@ pixels have to be in the memory before the next triangle starts. (Batches of 504
 2.13 clocks a blended pixel, for 3.7 MHz of timing margin. Not taken.)
 
 **Inside** (`rtl/rast/rast_engine.sv`). Per row, four clocks of preparation, in which the edges
-step on. Then one pixel per clock goes into a pipeline of 40 stages: divide for u and v and
+step on. Then one pixel per clock goes into a pipeline of 43 stages
+(once more for each further mip level or texture that a pixel takes its colour from): divide for u and v and
 choose the mip level (20 clocks), split them into texel numbers and fractions, work out where the
 four texels are in the memory, ask the cache (three clocks), mix the four texels (bilinear
-filtering), with trilinear filtering mix that with the other level's, multiply by the pixel's
-colour, move it towards the fog's (two clocks);
+filtering), with trilinear filtering mix that with the other level's, with two textures combine
+the two colours (two clocks), multiply by the pixel's colour (two clocks), move it towards
+the fog's (two clocks);
 meanwhile ask the depth buffer (three clocks), compare, and if the pixel passes the depth test
 (nearer, unless `RAST_DEPTH` says otherwise), write the new
 depth and put the pixel's memory address, colour and dithering number into a small FIFO, from which

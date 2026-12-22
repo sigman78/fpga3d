@@ -53,12 +53,11 @@
 //                            out here: see below
 //                        [13] two textures, with bit 4: each vertex has a
 //                            second pair of texture coordinates (u2 and
-//                            v2), and the list 12 words more.
-//                            Only in a build with TWO_TEXTURES; in any other
-//                            the bit is not kept and reads 0. So far the
-//                            triangle is set up with them and drawn without:
-//                            rast_engine.sv does not look at them yet, and
-//                            RAST_CAPS does not say that it does
+//                            v2), and the list 12 words more. A pixel's
+//                            texture colour is then made of two, this one's
+//                            and that of the texture at +0x78, and it
+//                            takes a clock more. The texture cache is split:
+//                            half of it for each of the two
 //   +0x10 RAST_PARAM     write  [15:0] the next parameter word of a triangle;
 //                               the last one starts the drawing
 //                        read   [6:0] the place of the next word
@@ -212,6 +211,8 @@
 //                                [7] clamped texture coordinates
 //                                [8] the multiplying and the premultiplied
 //                                    blend modes (RAST_BLEND bit 10)
+//                                [9] a second texture on a pixel (RAST_MODE
+//                                    bit 13, +0x78, +0x7C)
 //   +0x6C RAST_LIMITS    sizes, each the power of two it is:
 //                        [3:0]   the largest texture's side
 //                        [7:4]   the blocks the texture cache keeps
@@ -219,6 +220,25 @@
 //                        [15:12] the words that a texture's address is a
 //                                multiple of
 //   +0x70 RAST_DEPTH_WORDS       the words of the depth buffer
+//
+// The second texture (RAST_MODE bit 13; docs/two-textures.md):
+//   +0x78 RAST_TEX2_BASE [23:6] its address, as RAST_TEX_BASE
+//   +0x7C RAST_TEX2_SIZE [3:0], [7:4], [10:9], [11], [12] its width, height,
+//                              texel format and clamping, as in
+//                              RAST_TEX_SIZE. Its alpha is not used
+//                        [8]   not kept, reads 0: it has no mip levels
+//                        [13]  bilinear filtering of this one (RAST_MODE bit
+//                              5 is the first one's alone)
+//                        [15:14] the combine mode: how red, green and blue
+//                              of the first texture, a, and of this one, b,
+//                              become one colour:
+//                                0 modulate      a * (b + 1) / 256
+//                                1 modulate 2x   a * (b + 1) / 128
+//                                2 add           a + b
+//                                3 add signed    a + b - 128
+//                              rounded down, stopped at 0 and at 255
+//                        [16]  not kept, reads 0: for more combine modes
+// (+0x74 is not used: it is kept for a depth bias.)
 //
 // The parameter words, in order (sim/models/raster_model.py says what the
 // rasteriser does with them, and has the same list as P_ names):
@@ -310,7 +330,6 @@ module rast_regs #(
     parameter int unsigned TB     = 8,     // the largest texture is 2**TB texels a side
     parameter int unsigned BLOCK  = 6,     // a texture's address is a multiple of 2**BLOCK
     parameter int unsigned PARAMS = 74,
-    parameter bit          TWO_TEXTURES = 1'b0,        // RAST_MODE bit 13 is there: see it at the top
     parameter int unsigned IW     = 8,     // the vertex buffer holds 2**IW vertices
     parameter int unsigned DEPTH_WORDS = 320 * 240,   // for RAST_DEPTH_WORDS
     parameter int unsigned CACHE_SETS  = 10           // for RAST_LIMITS: the texture cache keeps 2**CACHE_SETS blocks
@@ -378,7 +397,15 @@ module rast_regs #(
     output logic [3:0]             tex_nv,     //   and 2**tex_nv high,
     output logic                   tex_levels, //   and its mip levels follow it
     output logic [1:0]             tex_format, // its texels: 0 RGB565, 1 ARGB1555, 2 or 3 ARGB4444
-    output logic [1:0]             tex_clamp   // RAST_TEX_SIZE [12:11]: u, v clamped at the texture's edges
+    output logic [1:0]             tex_clamp,  // RAST_TEX_SIZE [12:11]: u, v clamped at the texture's edges
+    output logic                   two_tex,    // with `texture`: there is a second texture too,
+    output logic [AW-1:0]          tex2_base,  //   and this is said of it:
+    output logic [3:0]             tex2_nu,    //   as of the first,
+    output logic [3:0]             tex2_nv,
+    output logic [1:0]             tex2_format,
+    output logic [1:0]             tex2_clamp,
+    output logic                   tex2_filter,  // it is filtered,
+    output logic [1:0]             tex2_combine  // and how the two are combined (RAST_TEX2_SIZE [15:14])
 );
     logic [10:0] dst_h;     // the surface's height: for edge setup, and for what the scissor leaves (clip_y1)
 
@@ -406,8 +433,10 @@ module rast_regs #(
     localparam logic [7:0] A_CAPS        = 8'h68;
     localparam logic [7:0] A_LIMITS      = 8'h6C;
     localparam logic [7:0] A_DEPTH_WORDS = 8'h70;
+    localparam logic [7:0] A_TEX2_BASE   = 8'h78;
+    localparam logic [7:0] A_TEX2_SIZE   = 8'h7C;
     localparam logic [7:0]  VERSION = 8'd1;            // see RAST_CAPS at the top
-    localparam logic [23:0] CAPS    = 24'h0001FF;      // all nine: none of them can be left out of a build
+    localparam logic [23:0] CAPS    = 24'h0003FF;      // all ten: none of them can be left out of a build
     localparam int unsigned COUNTERS  = 6;
 
     // The last word of the depth, of the colours, of the texture
@@ -480,10 +509,8 @@ module rast_regs #(
     logic       attr_on;     // mode bit 12
     wire        attr_list = edge_on && attr_on;   // the list has the attributes as they are at the vertices
 
-    logic       two_on;      // mode bit 13: counts only with `texture`
-
     logic [6:0] count;   // the place in the list of the next parameter word
-    wire  [6:0] last = texture    ? (two_on ? LAST_UV2 : mip ? LOD : persp ? LAST_Q : LAST_UV)
+    wire  [6:0] last = texture    ? (two_tex ? LAST_UV2 : mip ? LOD : persp ? LAST_Q : LAST_UV)
                      : attr_list ? (shade ? LAST_RGB_AT : LAST_Z_AT)
                      :              (shade ? LAST_RGB : LAST_Z);
 
@@ -585,7 +612,7 @@ module rast_regs #(
         .shade,
         .texture,
         .persp,
-        .two      (two_on),
+        .two      (two_tex),
         .verts  (edge_verts),
         .area     (edge_area),
         .left     (edge_left),
@@ -608,7 +635,7 @@ module rast_regs #(
     // the write that starts it, and writes wait while it works).
     logic [IW-1:0] vtx_index;   // the vertex that the next word written belongs to
     logic [3:0]    vtx_word;    //   and the word within it
-    wire  [3:0]    vtx_last = texture ? (two_on ? 4'd14 : persp ? 4'd10 : 4'd8) : shade ? 4'd4 : 4'd2;
+    wire  [3:0]    vtx_last = texture ? (two_tex ? 4'd14 : persp ? 4'd10 : 4'd8) : shade ? 4'd4 : 4'd2;
     logic          vtx_we;
     logic [IW+3:0] vtx_waddr;
     logic [15:0]   vtx_wdata;
@@ -761,7 +788,7 @@ module rast_regs #(
                 if (lod_wait || !(texture && mip)) begin
                     count      <= '0;
                     indexed <= 1'b1;
-                    {asm_shade, asm_texture, asm_persp, asm_mip, asm_two} <= {shade, texture, persp, mip, two_on};
+                    {asm_shade, asm_texture, asm_persp, asm_mip, asm_two} <= {shade, texture, persp, mip, two_tex};
                     {asm_go, setting_up} <= 2'b11;
                 end
             end
@@ -805,7 +832,7 @@ module rast_regs #(
             count       <= '0;
             edge_on     <= 1'b0;
             attr_on      <= 1'b0;
-            two_on      <= 1'b0;
+            two_tex      <= 1'b0;
             setting_up  <= 1'b0;
             indexed  <= 1'b0;
             index_we     <= 1'b0;
@@ -846,6 +873,13 @@ module rast_regs #(
             tex_levels  <= 1'b0;
             tex_format  <= '0;
             tex_clamp   <= '0;
+            tex2_base    <= '0;
+            tex2_nu      <= '0;
+            tex2_nv      <= '0;
+            tex2_format  <= '0;
+            tex2_clamp   <= '0;
+            tex2_filter  <= 1'b0;
+            tex2_combine <= '0;
             {sc_y0, sc_x0} <= '0;
             {sc_y1, sc_x1} <= {11'd1024, 11'd1024};
         end else if (bus_valid && bus_write && !busy) begin
@@ -864,7 +898,7 @@ module rast_regs #(
                 A_MODE: begin
                     {attr_on, edge_on, trilin, fog, morton, mip, persp, filter, texture, dither, shade, depth_write, depth_test}
                            <= bus_wdata[12:0];
-                    two_on <= bus_wdata[13] && TWO_TEXTURES;
+                    two_tex <= bus_wdata[13];
                 end
                 A_DEPTH: {depth_only, depth_func, depth_clear} <= bus_wdata[19:0];
                 A_BLEND: {blend_mode, blend, alpha} <= bus_wdata[10:0];
@@ -885,6 +919,12 @@ module rast_regs #(
                     tex_levels <= bus_wdata[8];
                     tex_format <= bus_wdata[10:9];
                     tex_clamp  <= bus_wdata[12:11];
+                end
+                A_TEX2_BASE: tex2_base <= {bus_wdata[AW-1:BLOCK], BLOCK'(0)};
+                A_TEX2_SIZE: begin
+                    tex2_nu     <= side(bus_wdata[3:0]);
+                    tex2_nv     <= side(bus_wdata[7:4]);
+                    {tex2_combine, tex2_filter, tex2_clamp, tex2_format} <= bus_wdata[15:9];
                 end
                 A_PARAM: begin
                     param_we   <= 1'b1;
@@ -944,7 +984,7 @@ module rast_regs #(
             A_CTRL:     bus_rdata = {31'd0, busy};
             A_DST_BASE: bus_rdata = 32'(dst_base);
             A_DST_SIZE: bus_rdata = {5'd0, dst_h, 5'd0, dst_w};
-            A_MODE:     bus_rdata = {18'd0, two_on, attr_on, edge_on, trilin, fog, morton, mip, persp, filter, texture, dither, shade,
+            A_MODE:     bus_rdata = {18'd0, two_tex, attr_on, edge_on, trilin, fog, morton, mip, persp, filter, texture, dither, shade,
                                      depth_write, depth_test};
             A_DEPTH:    bus_rdata = {12'd0, depth_only, depth_func, depth_clear};
             A_BLEND:    bus_rdata = {21'd0, blend_mode, blend, alpha};
@@ -961,6 +1001,8 @@ module rast_regs #(
             A_COLOR:    bus_rdata = {16'd0, color};
             A_TEX_BASE: bus_rdata = 32'(tex_base);
             A_TEX_SIZE: bus_rdata = {19'd0, tex_clamp, tex_format, tex_levels, tex_nv, tex_nu};
+            A_TEX2_BASE: bus_rdata = 32'(tex2_base);
+            A_TEX2_SIZE: bus_rdata = {16'd0, tex2_combine, tex2_filter, tex2_clamp, tex2_format, 1'b0, tex2_nv, tex2_nu};
             A_FETCHES:  bus_rdata = fetches;
             default:    bus_rdata = '0;
         endcase

@@ -35,9 +35,6 @@ module rasteriser #(
     parameter int unsigned DEPTH_WORDS = 320 * 240,
     parameter int unsigned TEX_BITS    = 8,     // the largest texture is 2**TEX_BITS texels a side
     parameter int unsigned CACHE_SETS  = 10,    // the texture cache keeps 2**CACHE_SETS blocks of 64 words
-    parameter bit          TWO_TEXTURES = 1'b0, // set triangles up for two textures (RAST_MODE bit 13 in rast_regs.sv).
-                                                //   Off until rast_engine.sv draws them: a test, or a look at the timing,
-                                                //   turns it on
     parameter int unsigned BLEND_FIFO  = 64     // blended pixels are read from the memory, and then written, in
                                                 //   batches of up to this many less 8: a power of two, at least 16.
                                                 //   (512 was measured: 18 % faster for large blended triangles,
@@ -65,7 +62,6 @@ module rasteriser #(
     input  logic [15:0]   rsp_rdata
 );
     localparam int unsigned PARAMS = 74;
-    localparam int unsigned ENGINE_PARAMS = 62;     // of those, what the engine takes: not the second texture's yet
     localparam int unsigned TB     = TEX_BITS;
     localparam int unsigned BLOCK  = 6;
     localparam int unsigned BANKS  = (DEPTH_WORDS + 1023) / 1024;
@@ -73,9 +69,7 @@ module rasteriser #(
 
     logic                 start, clear, clearing, working, tex_flush, cache_busy;
     logic                 pixel_in, pixel_out, fetched;   // for the counters
-    /* verilator lint_off UNUSEDSIGNAL */
     logic [16*PARAMS-1:0] params;
-    /* verilator lint_on UNUSEDSIGNAL */
     logic [AW-1:0]        dst_base;
     logic [10:0]          dst_w;
     logic [10:0]          clip_x0, clip_x1, clip_y0, clip_y1;
@@ -100,11 +94,17 @@ module rasteriser #(
     logic [AW-1:0]        tex_base;
     logic [3:0]           tex_nu, tex_nv;
     logic                 tex_levels;
+    logic                 two_tex;                  // the second texture
+    logic [AW-1:0]        tex2_base;
+    logic [3:0]           tex2_nu, tex2_nv;
+    logic [1:0]           tex2_format, tex2_clamp, tex2_combine;
+    logic                 tex2_filter;
     logic [31:0]          fetches;
 
     logic                      lk_valid, lk_hit, lk_miss;
     logic [3:0]                lk_need;
     logic [3:0][AW-BLOCK-1:0]  lk_block;
+    logic [3:0]                lk_top;
     logic [3:0][BLOCK-3:0]     lk_word;
     logic [3:0][15:0]          lk_data;
 
@@ -131,7 +131,7 @@ module rasteriser #(
     logic [15:0]          out_wdata;
     logic                 blend_reading, blend_busy;
 
-    rast_regs #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .AW(AW), .TB(TB), .BLOCK(BLOCK), .PARAMS(PARAMS), .TWO_TEXTURES(TWO_TEXTURES),
+    rast_regs #(.WIDTH(WIDTH), .HEIGHT(HEIGHT), .AW(AW), .TB(TB), .BLOCK(BLOCK), .PARAMS(PARAMS),
                 .DEPTH_WORDS(DEPTH_WORDS), .CACHE_SETS(CACHE_SETS)) u_regs (
         .working(working || clearing || cache_busy || px_valid || blend_busy || req_valid),
         .*
@@ -155,8 +155,8 @@ module rasteriser #(
 
     always_ff @(posedge clk) fog_e <= fog && !(blend && blend_mode == 2'd3);
 
-    rast_engine #(.AW(AW), .DEPTH_WORDS(DEPTH_WORDS), .DAW(DAW), .TB(TB), .BLOCK(BLOCK), .PARAMS(ENGINE_PARAMS)) u_engine (
-        .params(params[16*ENGINE_PARAMS-1:0]),
+    rast_engine #(.AW(AW), .DEPTH_WORDS(DEPTH_WORDS), .DAW(DAW), .TB(TB), .BLOCK(BLOCK), .SETS(CACHE_SETS),
+                  .PARAMS(PARAMS)) u_engine (
         .persp(persp_e),
         .fog(fog_e),
         .req_valid(eng_valid),
@@ -222,12 +222,6 @@ module rasteriser #(
         .wr_addr (depth_waddr),
         .wr_data (depth_wdata)
     );
-
-    // The top bit of a block's place in the cache is the block's own: the
-    // cache is one, for the one texture that a pixel has. (With two it will
-    // be which of them the lookup is for: docs/two-textures.md.)
-    logic [3:0] lk_top;
-    always_comb for (int qt = 0; qt < 4; qt++) lk_top[qt] = lk_block[qt][CACHE_SETS-1];
 
     rast_cache #(.AW(AW), .BLOCK(BLOCK), .SETS(CACHE_SETS)) u_cache (
         .clk      (clk),

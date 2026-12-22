@@ -29,7 +29,8 @@ are in `hist/2026-12-21-timing-after-reciprocal.md` and
 | --- | --- | --- |
 | A register straight after a block RAM's output, and the RAM's address from a register | `rast_prim_assembly.sv` (the vertex buffer) | 6 of 8 seeds to 13 of 16 (the output), then 15 of 16 (the address) |
 | A register in front of a multiplier's operand when the operand is chosen by a mux | `rast_prim_assembly.sv`, `mq` | that path gone from the slow ones |
-| A copy of far control registers next to the stage that uses them, and the choice after the product, not before it | `rast_engine.sv`, `alpha_34`, `texture_34` | the alpha register's worst placement 81.4 to 88.2 MHz |
+| A copy of far control registers next to the stage that uses them, and the choice after the product, not before it | `rast_engine.sv`, now `alpha_35`, `texture_36` | the alpha register's worst placement 81.4 to 88.2 MHz |
+| A multiplication alone in its clock: the product into a register, then the sum and the choice | `rast_engine.sv`, stages 34 to 37 | the colour's product: worst placement 82.5 MHz and both failures of 16, to no longer among the slow; 14 of 16 seeds to 16 |
 | A small memory written beside the register file, for a reader that otherwise chose among all the registers | `rast_regs.sv`, `attr_copy` | that path gone from the slow ones |
 | The choice among four block RAMs before the first register, with the four RAMs placed side by side | `rast_depth.sv`, `rast_texram.sv`, `scripts/ram_floorplan.py` | middle 88.5 to 91.7 MHz; routing 4 times quicker and even |
 

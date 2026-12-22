@@ -85,7 +85,7 @@ does triangle setup itself and has a small vertex buffer with indexed lists, str
 | LIM-10 | Mip levels | all, down to 1x1: up to 9 |
 | LIM-11 | Texture units | 1 |
 | LIM-12 | Texture address | a multiple of 64 words |
-| LIM-13 | Texture cache | 65,536 texels (1,024 blocks of 64), direct mapped. With two textures on (TEX-34, planned): 512 blocks for each |
+| LIM-13 | Texture cache | 65,536 texels (1,024 blocks of 64), direct mapped. With two textures on (TEX-34): 512 blocks for each |
 | LIM-14 | Fog table | 64 entries |
 | LIM-15 | Alpha | 8 bits |
 
@@ -188,7 +188,7 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | ATT-07 | Perspective-correct colour | | | **Planned**, for later, with vertex alpha (decided 2026-12-21): colour through the per-pixel division like u and v. Three more multiplier blocks, no clocks a pixel, 30 to 55 clocks of setup more; 1/w then goes with perspective, not with texture, a seventh vertex combination |
 | ATT-08 | Specular colour (added after the texture) | | | **No?** |
 | ATT-09 | Fog amount per vertex | | | **No?** Fog is by depth, per pixel |
-| ATT-10 | Second set of texture coordinates u2, v2 | signed 16.16 texels | as u and v, with the same 1/w | **Planned** (2026-12-21): for light maps and other mixes, `two-textures.md`. The triangle setup has them in a build with `TWO_TEXTURES`, which is off until the engine draws them |
+| ATT-10 | Second set of texture coordinates u2, v2 | signed 16.16 texels | as u and v, with the same 1/w | **Planned** (2026-12-21): for light maps and other mixes, `two-textures.md`. Built and compared with the model on 2026-12-21; not checked on the board yet |
 
 **Vertex combinations.** Which attributes a vertex has follows from the render state, not from
 a vertex format of its own:
@@ -206,7 +206,7 @@ a vertex format of its own:
 | VTX-09 | off | two | on | x, y, z, u, v, 1/w, u2, v2 | 13 |
 | VTX-10 | on | two | on | x, y, z, colour, u, v, 1/w, u2, v2 | 15 |
 
-VTX-01 to VTX-06 are **Done**; VTX-07 to VTX-10 are **Planned**, with ATT-10: the vertex buffer and primitive assembly take them in a build with `TWO_TEXTURES`, off so far. Without shading every pixel has the constant colour `RAST_COLOR`.
+VTX-01 to VTX-06 are **Done**; VTX-07 to VTX-10 are **Planned**, with ATT-10: built, not checked on the board yet. Without shading every pixel has the constant colour `RAST_COLOR`.
 Perspective has an effect only with texture.
 
 | ID | Item | Status | Notes |
@@ -221,7 +221,7 @@ Perspective has an effect only with texture.
 | ID | Item | Status | Notes |
 | --- | --- | --- | --- |
 | TEX-01 | One texture unit | **Done** | |
-| TEX-02 | Two textures a pixel, through the one texture unit | **Planned** | For light maps, glows, detail: `two-textures.md`, designed 2026-12-21; in the reference model and the library; of the FPGA the cache (TEX-34) and the triangle setup (ATT-10), not the drawing. A pixel visits the unit twice; the second texture has no mip levels. Until that date this line read "two or more texture units"; those are TEX-33 now. Meanwhile a light map is a second pass with the multiplying blend mode (BLD-10) |
+| TEX-02 | Two textures a pixel, through the one texture unit | **Planned** | For light maps, glows, detail: `two-textures.md`, designed 2026-12-21; built and compared with the model the same day, not checked on the board yet. A pixel visits the unit twice; the second texture has no mip levels. Until that date this line read "two or more texture units"; those are TEX-33 now. Meanwhile a light map is a second pass with the multiplying blend mode (BLD-10) |
 | TEX-33 | A second texture unit, working in the same clock | **No?** | Added 2026-12-21, split off from TEX-02. One clock a pixel in place of two; clocks are not what is short. It could follow TEX-02 with the same registers and vertices |
 | TEX-03 | Sizes 1 to 256 a side, powers of two, not only square | **Done** | `RAST_TEX_SIZE` |
 | TEX-04 | Sizes above 256 | **No?** | The per-pixel division gives 8 bits of texel |
@@ -252,8 +252,8 @@ Perspective has an effect only with texture.
 | TEX-29 | Upload | **Done** | Block write to `MEM_DATA`, 150,000 words a second |
 | TEX-30 | Mip levels made | **Done** | By the library on the PC |
 | TEX-31 | Texture cache, flushed by command after a change | **Done** | `RAST_CTRL` bit 1 |
-| TEX-34 | Texture cache split in two halves, one for each texture, while two are on | **Planned** | Added 2026-12-21, with TEX-02. The cache itself can do it; nothing asks it to yet. No block RAM more; one texture still has all of it. Measured on the model against a shared cache: `two-textures.md` |
-| TEX-35 | Two textures combined: modulate, modulate 2x, add, add signed | **Planned** | Added 2026-12-21, with TEX-02; the two sums the same day. A mix by the second texture's alpha is not in it; room is kept for it |
+| TEX-34 | Texture cache split in two halves, one for each texture, while two are on | **Planned** | Added 2026-12-21, with TEX-02. Built, not checked on the board yet. No block RAM more; one texture still has all of it. Measured on the model against a shared cache: `two-textures.md` |
+| TEX-35 | Two textures combined: modulate, modulate 2x, add, add signed | **Planned** | Added 2026-12-21, with TEX-02; the two sums the same day. Built, not checked on the board yet. A mix by the second texture's alpha is not in it; room is kept for it |
 | TEX-32 | Cube maps, 3D textures, projected textures, bump maps | **No?** | |
 
 ## 8. Fog
@@ -307,7 +307,7 @@ alpha test and depth test; depth write; blend; dither; write.
 | CMD-02 | Commands sent back to back without polling | **Done** | A write waits while the unit is busy |
 | CMD-03 | Busy bit | **Done** | `RAST_CTRL` bit 0 |
 | CMD-04 | Counters: triangles, pixels, pixels written, texture blocks fetched, busy clocks, cache clocks | **Done** | `RAST_TRIANGLES` and on |
-| CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (1) and a bit for each capability a design might lack (nine so far); `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
+| CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (1) and a bit for each capability a design might lack (ten so far); `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
 | CMD-06 | Several state items in one command | **Missing** | 7 bytes an item (`command-stream.md`, rough edge 5) |
 | CMD-07 | Packets, a command FIFO, display lists in the SDRAM | **Missing** | Notes in `command-stream.md`; nothing decided |
 | CMD-08 | A faster link than 3 Mbaud | **Planned** | `plan.md` phase 7. The link is what limits the triangle rate today: the FPGA is busy 9 % of the time at 17,200 triangles a second |
@@ -347,7 +347,7 @@ scissor rectangle; clamp addressing for each of u and v; a capability and versio
 640x480 with its depth buffer (TGT-04, DEP-07); a faster link (CMD-08); 10,000 triangles a
 frame with overlapping setup (SPD-08, SPD-09, SPD-12); more pixels a clock (SPD-10); a
 second texture on a pixel, with the texture cache split between the two (TEX-02, TEX-34, TEX-35,
-ATT-10, VTX-07 to VTX-10; designed in `two-textures.md`).
+ATT-10, VTX-07 to VTX-10; `two-textures.md`), which is built and waits for its check on the board.
 
 **Missing**, in the order proposed for the plan:
 

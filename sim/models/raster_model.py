@@ -69,7 +69,7 @@ They are read only, and a write to one does nothing.
                  [23:0] a bit for each capability that a design might not
                  have (CAP_...): this model has the first ten, or the
                  first nine if it is made without the second texture
-                 (`two_textures`), as the hardware is today. What every
+                 (`two_textures`), as the hardware once was. What every
                  design with this register has is not listed.
     LIMITS       sizes, each the power of two it is: [3:0] the largest
                  texture's side (8: 256 texels), [7:4] the blocks that the
@@ -209,8 +209,8 @@ lowest 12: it is right for u and v below 4,096 texels either way.
 
 A second texture
 ----------------
-(docs/two-textures.md. The hardware does not draw it yet, though it can set a
-triangle up for it: a model made with `two_textures` off is without all of it.)
+(docs/two-textures.md. A model made with `two_textures` off is a design
+without all of it, as there have been.)
 
 With mode bit 13, and texture on, a pixel has a second texture: a light map,
 a detail texture, a glow. It has registers and texture coordinates of its

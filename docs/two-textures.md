@@ -5,9 +5,9 @@ multitexturing "at least at form which will allow lightmaps Quake1 style - will 
 split of the texture cache is the user's idea ("make texture cache shared or split on 2"), and
 the user asked for this text ("yes, write up the split cache design"). The cache's numbers are
 measured on the model (`sim/models/cache_study.py`). Clock counts and sizes marked "estimate"
-are read off the code as it is; nothing of this has been synthesised. Since the same day the
-reference model and the library have it (step 2 of "The order of the work"); the FPGA has the cache
-and the triangle setup for it, not the drawing.*
+were read off the code as it was, before anything was synthesised. Since the same day it
+is built (steps 1 to 5 of "The order of the work"), and what was built is described at the end. The
+board and the corridor in one pass (step 6) are still to come.*
 
 *On the same day the user asked not to name the whole after its first use ("let's not call
 multi-texture mode a lightmap because there are use cases or mixes"), and for two more ways to
@@ -271,8 +271,9 @@ miss of the light map gives only that visit again. The product takes both number
 does beside it, and "is there a second texture", and which way they are combined, is chosen after them
 (`timing-notes.md`). Three multiplier blocks: 35 of 156.
 
-Visits can now end in two stages, at 33 and at the new one, and both can happen in one clock. The
-count of what is on its way has to take off both. Its limit of 64 still covers a pipeline of 41.
+Visits can now end in two stages, before 33 and before the new one. The count of what is on its way has
+to take off both. Its limit of 64 still covers the pipeline. (This said that both can happen in one clock.
+They cannot: "The engine, built" below.)
 
 | Cost, estimates | |
 | --- | --- |
@@ -312,6 +313,7 @@ block. None of it is measured.
    Done on 2026-12-21, "The setup, built" below, behind a build parameter that is off until step 5.
 5. **The engine,** against the model pixel for pixel and fetch for fetch, with trilinear filtering on
    and off, at the smallest cache too.
+   Done on 2026-12-21, "The engine, built" below.
 6. **16 seeds, the board,** and the same corridor in one pass beside the picture of step 1.
 
 Steps 3 and 4 change nothing that is drawn today, so each can be placed and timed by itself.
@@ -364,7 +366,7 @@ or `load_vertices(..., uvs2=...)` and `draw_indexed()`. Triangles without `uvs2`
   The four walls' textures (344 blocks) fit their half. The light maps' texture is 1,024 blocks, twice its
   half, with the parts in use spread over all of it: so some collide. Packed close together, on up to
   512 blocks (256 x 128), they would not. `Textures.crowded` says True for this scene.
-- **Clocks** the model does not know. The estimate above stands until the engine is built.
+- **Clocks** the model does not know. The estimate above stands until the board has drawn it (step 6).
 
 ## The cache, built
 
@@ -388,9 +390,7 @@ that place a bit wider, so a register on this way belongs in front of it.
 ## The setup, built
 
 In `rast_regs.sv`, `rast_prim_assembly.sv` and `rast_attr_setup.sv`, as in "The parameter list" and "A vertex"
-above. A build parameter, `TWO_TEXTURES`, says whether mode bit 13 is there. It is off: the engine cannot draw
-two textures yet, and `RAST_CAPS` does not say so either way. The registers of the second texture itself
-(`RAST_TEX2_BASE`, `RAST_TEX2_SIZE`) come with the engine.
+above. Until the engine was built (step 5) a build parameter, `TWO_TEXTURES`, kept mode bit 13 away; it is gone.
 
 - **Clocks:** 24 more a triangle, 48 in perspective, as estimated.
 - **Size:** two flip-flops and about 90 LUTs between on and off, no block RAM. The list's 192 flip-flops are not
@@ -407,6 +407,41 @@ two textures yet, and `RAST_CAPS` does not say so either way. The registers of t
 
 Each mean is good to about 1 MHz: step 4 has cost no speed that shows. What limits the clock now is in the
 engine, the filter's last sums (stages 33 and 34) before all; step 5 puts its product right behind them.
+
+## The engine, built
+
+`rtl/rast/rast_engine.sv`, as in "What changes in the hardware", with these differences:
+
+- **The two are combined in two stages,** 34 and 35, not in one: the product and the sum in the first, the
+  combine mode's choice and the stop at white in the second. That costs a pixel nothing, and nothing
+  follows a multiplication in its own clock.
+- **The pixel's colour times the texture's takes two stages too,** 36 and 37, where it took one: see the timing
+  below. The pipeline is 43 stages.
+- **Never two visits end in one clock.** Behind the first texture's last visit comes the same pixel's visit for the
+  second texture, never another first one. The count takes off one, and a simulation stops if that is ever wrong.
+- **The settings of the visit's texture** (size, filtering, clamping, address, format) are chosen into
+  registers a clock before they are used. The bit that says which texture goes along the division for that.
+- **`lk_top` is a register in the engine,** beside the block's number. The rasteriser no longer makes it.
+- **"Add signed" subtracts nothing:** the sum's upper two bits say whether 128 less is below 0, in range or above 255.
+
+A pixel costs one clock more with a second texture, with trilinear filtering or without: 5,888 pixels took 7,238
+clocks more in simulation, which is one each, 96 for the setup of four triangles, and 78 for each of the
+second texture's 16 blocks. `RAST_CAPS` bit 9 says that the design has it.
+
+**Size,** against step 4 switched on: 901 flip-flops (192 of them the list's, 128 the interpolants'), 509 LUTs, 3
+multiplier blocks (35 of 156), no block RAM.
+
+| 16 placements, seeds 1 to 16 | Meet 83.33 MHz | Worst | Middle | Mean |
+| --- | --- | --- | --- | --- |
+| Step 4, switched on | 15 | 80.46 | 92.88 | 91.78 |
+| The engine, 42 stages | 14 | 82.48 | 90.72 | 89.54 |
+| and the colour's product in two stages, 43 | **16** | 84.54 | 90.34 | 89.84 |
+
+With the engine alone, both failures and the worst path of 5 placements ended in the stage that multiplies the pixel's
+colour with the texture's: a sum in front of the multiplier and a choice behind it. Split like the new
+stage, it is no longer among the slowest. The mean is about 2 MHz below step 4's, with about 1 MHz of uncertainty in
+each: probably real. What limits the clock now is spread out: the blender's `out_data`, the filter's sums (`tex_33`, `tex_32`),
+a FIFO of the serial line.
 
 ## Not in this design
 

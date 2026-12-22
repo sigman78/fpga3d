@@ -71,24 +71,27 @@
 //           alpha
 //   33      with trilinear filtering: mixed with the colour and alpha from
 //           the other level (see below)
-//   34      the pixel's colour times the texture's; the pixel's alpha: the
+//   34      with two textures (see below): the first one's colour times the
+//           second one's, and their sum
+//   35      of these the one that the combine mode says, stopped at white
+//   36, 37  the pixel's colour times the texture's; the pixel's alpha: the
 //           constant alpha times the texture's
-//   35      how far it is from the fog's colour, and how much fog there is
+//   38      how far it is from the fog's colour, and how much fog there is
 //           at the pixel's depth (rtl/rast/rast_fog.sv, which was given the
-//           depth in stage 31). The depth buffer is asked for its value
+//           depth in stage 34). The depth buffer is asked for its value
 //           (rtl/rast/rast_depth.sv, three clocks). Does the alpha pass the
 //           alpha test?
-//   36      the colour moved that much towards the fog's
-//   37      (waits for the depth)
-//   38      the depth is there: does the pixel pass the depth test?
-//   39      if so, and if it passed the alpha test, the new depth is written
+//   39      the colour moved that much towards the fog's
+//   40      (waits for the depth)
+//   41      the depth is there: does the pixel pass the depth test?
+//   42      if so, and if it passed the alpha test, the new depth is written
 //           to the depth buffer, and the pixel goes into a FIFO: memory
 //           address, colour (still 8 bits a part), alpha, and the dithering
 //           pattern's number for its place.
 //
 // A pixel without texture goes the same way: it asks the cache for nothing,
-// and stage 34 passes its colour on as it is, and the constant alpha. Without fog the amount of fog
-// is 0, and stage 36 passes the colour on as it is. Without bilinear
+// and stage 37 passes its colour on as it is, and the constant alpha. Without fog the amount of fog
+// is 0, and stage 39 passes the colour on as it is. Without bilinear
 // filtering only the upper left texel is asked for, the fractions are zero,
 // and the result is that texel. Without perspective Q is set to 2**28 for
 // every pixel: the division is then by 1, and what comes out is the u and v
@@ -107,6 +110,20 @@
 // does, so the colour kept is always the one that belongs to the pixel that
 // comes next. Such pixels cost two clocks each.
 //
+// Two textures (`two_tex`, with texture). A pixel then has a colour from
+// each of two textures, combined into one. There is still one way to the
+// texels, so the pixel goes through once more, after its visit or its two
+// for the first texture: a visit for the second texture (`second`). It
+// divides S2 and T2, and what is said about a texture (its address, sizes,
+// format, filtering, clamping) is chosen for each visit where it is used,
+// out of registers a stage before. The second texture has no mip levels:
+// its visit is always at level 0. The first texture's last visit ends after
+// stage 33, where its colour and alpha are kept; the second texture's is
+// combined with them in stages 34 and 35 and goes on. (That it belongs to
+// them is as for trilinear filtering.) So a pixel costs two clocks, or three
+// with trilinear filtering. The texture cache is split between the two
+// meanwhile: `lk_top` says for each word in which half its block has its place.
+//
 // When the cache does not have a texel. A pixel leaves the queue for good
 // only when the cache has answered it (stage 29). If the answer is "not
 // here", that pixel and those behind it in stages 24 to 29 are dropped from
@@ -122,11 +139,11 @@
 // colour to the memory's 16 bits and writes them, as fast as the memory
 // takes them. Since the stages cannot wait, the FIFO must always have room
 // for what is on its way: the engine counts the pixels from the walk to
-// leaving the FIFO (or failing the depth test, or ending at stage 33), and the walk goes on only
+// leaving the FIFO (or failing the depth test, or ending at stage 33 or after it), and the walk goes on only
 // while that count is below the FIFO's size. The queue is as large, so it
 // has room too, whatever waits in it. And the FIFO must be larger than the
 // pipeline is long, or the walk would stop with the FIFO empty: 64 places
-// for the 40 stages.
+// for the 43 stages.
 //
 // Two pixels of the same address are never in the pipeline together (a
 // triangle has every pixel once, and the next one starts after this one has
@@ -139,7 +156,8 @@ module rast_engine #(
     parameter int unsigned DAW         = 17,          // its address width
     parameter int unsigned TB          = 8,           // the largest texture is 2**TB texels a side
     parameter int unsigned BLOCK       = 6,           // the texture cache's blocks are 2**BLOCK words
-    parameter int unsigned PARAMS      = 62,
+    parameter int unsigned SETS        = 10,          //   and it keeps 2**SETS of them
+    parameter int unsigned PARAMS      = 74,
     parameter int unsigned FIFO_DEPTH  = 64
 ) (
     input  logic                 clk,
@@ -186,16 +204,29 @@ module rast_engine #(
     input  logic                 tex_levels, //   and its mip levels follow it
     input  logic [1:0]           tex_format, // its texels: 0 RGB565, 1 ARGB1555, 2 or 3 ARGB4444
     input  logic [1:0]           tex_clamp,  // [0] u is clamped at the texture's edges, not wrapped around; [1] v
+    input  logic                 two_tex,    // with `texture`: a pixel has a second texture too,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic [AW-1:0]        tex2_base,  //   of which all this is said as of the first
+    /* verilator lint_on UNUSEDSIGNAL */
+    input  logic [3:0]           tex2_nu,
+    input  logic [3:0]           tex2_nv,
+    input  logic [1:0]           tex2_format,
+    input  logic [1:0]           tex2_clamp,
+    input  logic                 tex2_filter,
+    input  logic [1:0]           tex2_combine, // how the two make one colour: 0 their product, 1 twice that, 2 their
+                                               //   sum, 3 that less 128
     output logic                 working,
     output logic                 pixel_in,   // one clock: a pixel has left the walk, for the counters
     output logic                 pixel_out,  // one clock: a pixel goes on to the memory
 
     // To the texture cache (rtl/rast/rast_cache.sv): for each of the four
     // quarters (an address's lowest two bits), whether a word of it is
-    // needed, the number of its block and its place in the block.
+    // needed, the number of its block, the top bit of that block's place in
+    // the cache, and the word's place in the block.
     output logic                      lk_valid,
     output logic [3:0]                lk_need,
     output logic [3:0][AW-BLOCK-1:0]  lk_block,
+    output logic [3:0]                lk_top,
     output logic [3:0][BLOCK-3:0]     lk_word,
     input  logic                      lk_hit,     // three clocks later: here they are,
     input  logic [3:0][15:0]          lk_data,
@@ -235,6 +266,8 @@ module rast_engine #(
     wire [95:0] p_t     = params[16*49 +: 96];
     wire [95:0] p_q     = params[16*55 +: 96];  // with perspective only: 1/w
     wire [15:0] p_lod   = params[16*61 +: 16];  // with mip levels only: the LOD base
+    wire [95:0] p_s2    = params[16*62 +: 96];  // with two textures only: u2 and v2, or u2/w and v2/w
+    wire [95:0] p_t2    = params[16*68 +: 96];
     /* verilator lint_on UNUSEDSIGNAL */
 
     // ---- rows -----------------------------------------------------------------
@@ -243,14 +276,14 @@ module rast_engine #(
 
     logic [15:0] y;           // this row
     logic [15:0] rows;        // rows still to do along this short edge, this one included
-    logic        second;      // it is the second short edge
+    logic        second_edge;      // it is the second short edge
 
     wire         more_rows = (rows != 16'd0);
     wire         edge_go   = (state == S_ROW) && more_rows;
-    wire         change    = (state == S_ROW) && !more_rows && !second;   // on to the second short edge
+    wire         change    = (state == S_ROW) && !more_rows && !second_edge;   // on to the second short edge
 
     /* verilator lint_off UNUSEDSIGNAL */
-    wire [79:0]  p_minor = second ? p_min2 : p_min1;   // of this, the step
+    wire [79:0]  p_minor = second_edge ? p_min2 : p_min1;   // of this, the step
     /* verilator lint_on UNUSEDSIGNAL */
 
     logic [15:0] x_major, x_minor;
@@ -294,16 +327,20 @@ module rast_engine #(
     wire signed [15:0] x_from = $signed({5'd0, clip_x0});     // the first column that is drawn
     wire signed [15:0] x_to   = $signed({5'd0, clip_x1});     // the first after the last
 
-    // With trilinear filtering every pixel goes into the pipeline twice:
-    // `again` says that it has gone in once, and the walk moves on after the
-    // second.
-    wire  two = trilin && texture && mip && tex_levels;
-    logic again;
+    // How often a pixel goes into the pipeline: once; once more, with `up`,
+    // for the next mip level with trilinear filtering; and once more, with
+    // `second`, for the second texture. The walk moves on after the last.
+    wire  levels2 = trilin && texture && mip && tex_levels;
+    wire  duo     = two_tex && texture;
+    logic up, second;                // which visit is next: neither, for the first
+    wire  to_up     = levels2 && !up && !second;
+    wire  to_second = duo && !second && !to_up;
+    wire  last_visit = !to_up && !to_second;
 
     wire walking  = (state == S_SPAN) && more;
     wire outside  = p_dir ? beyond : early;
     wire emit     = walking && !outside && room;
-    wire advance  = walking && (outside || (room && (!two || again)));
+    wire advance  = walking && (outside || (room && last_visit));
 
     always_ff @(posedge clk) begin
         unique case (state)
@@ -322,8 +359,8 @@ module rast_engine #(
                 if (more_rows) begin
                     rows  <= rows - 16'd1;
                     state <= S_ADDR;
-                end else if (!second) begin
-                    second <= 1'b1;
+                end else if (!second_edge) begin
+                    second_edge <= 1'b1;
                     rows   <= p_rows2;
                 end else begin
                     state <= S_IDLE;
@@ -364,14 +401,14 @@ module rast_engine #(
         if (start) begin
             y      <= p_y;
             rows   <= p_rows1;
-            second <= 1'b0;
+            second_edge <= 1'b0;
             state  <= S_ROW;
         end
 
         if (rst) state <= S_IDLE;
 
-        if (rst || start) again <= 1'b0;
-        else if (emit)    again <= two && !again;
+        if (rst || start) {up, second} <= 2'b00;
+        else if (emit)    {up, second} <= {to_up, to_second};
     end
 
     // ---- the interpolants: the attributes across the triangle -----------------------
@@ -388,6 +425,7 @@ module rast_engine #(
     logic [23:0] r, g, b;     // 8.16
     /* verilator lint_on UNUSEDSIGNAL */
     logic [31:0] s, t, q;     // see rtl/rast/rast_persp.sv
+    logic [31:0] s2, t2;      // the second texture's
 
     rast_attr #(.W(32)) u_z (
         .clk(clk), .load(start), .start(p_z[31:0]), .per_row(p_z[63:32]), .per_px(p_z[95:64]),
@@ -414,6 +452,14 @@ module rast_engine #(
         .clk(clk), .load(start), .start(p_t[31:0]), .per_row(p_t[63:32]), .per_px(p_t[95:64]),
         .dir(p_dir), .row_begin(row_begin), .row_add(row_add), .row_next(row_next), .extra(extra), .advance(advance), .value(t)
     );
+    rast_attr #(.W(32)) u_s2 (
+        .clk(clk), .load(start), .start(p_s2[31:0]), .per_row(p_s2[63:32]), .per_px(p_s2[95:64]),
+        .dir(p_dir), .row_begin(row_begin), .row_add(row_add), .row_next(row_next), .extra(extra), .advance(advance), .value(s2)
+    );
+    rast_attr #(.W(32)) u_t2 (
+        .clk(clk), .load(start), .start(p_t2[31:0]), .per_row(p_t2[63:32]), .per_px(p_t2[95:64]),
+        .dir(p_dir), .row_begin(row_begin), .row_add(row_add), .row_next(row_next), .extra(extra), .advance(advance), .value(t2)
+    );
     rast_attr #(.W(32)) u_q (
         .clk(clk), .load(start), .start(p_q[31:0]), .per_row(p_q[63:32]), .per_px(p_q[95:64]),
         .dir(p_dir), .row_begin(row_begin), .row_add(row_add), .row_next(row_next), .extra(extra), .advance(advance), .value(q)
@@ -431,12 +477,12 @@ module rast_engine #(
 
     rast_persp u_persp (
         .clk  (clk),
-        .s    (s),
-        .t    (t),
+        .s    (second ? s2 : s),
+        .t    (second ? t2 : t),
         .q    (persp ? q : Q_ONE),
         .base (p_lod),
-        .last ((mip && tex_levels) ? ((tex_nu > tex_nv) ? tex_nu : tex_nv) : 4'd0),
-        .up   (again),
+        .last ((mip && tex_levels && !second) ? ((tex_nu > tex_nv) ? tex_nu : tex_nv) : 4'd0),
+        .up   (up),
         .u    (u_div),
         .v    (v_div),
         .level(level_div),
@@ -512,11 +558,13 @@ module rast_engine #(
         return sum[15:8];
     endfunction
 
-    // A texture's part times a colour's, where the colour's 255 stands for 1.
-    function automatic logic [7:0] lit(input logic [7:0] part, input logic [7:0] by);
-        logic [16:0] times_by;
-        times_by = {9'd0, part} * ({9'd0, by} + 17'd1);
-        return times_by[15:8];
+    // A texture's part times a colour's, where the colour's 255 stands for
+    // 1: part * (colour + 1) / 256. The multiplication is done a clock before,
+    // without the + 1, which is the part added once more.
+    function automatic logic [7:0] whole(input logic [15:0] times_by, input logic [7:0] part);
+        logic [15:0] sum;
+        sum = times_by + 16'(part);
+        return sum[15:8];
     endfunction
     /* verilator lint_on UNUSEDSIGNAL */
 
@@ -559,8 +607,10 @@ module rast_engine #(
     localparam int unsigned HIT = QO + 5;     // 29: the cache's answer
     localparam int unsigned MIX = HIT + 3;    // 32: has the texture's colour, from one level
     localparam int unsigned TEX = MIX + 1;    // 33: has it from both
-    localparam int unsigned ASK = TEX + 2;    // 35: asks for the depth
-    localparam int unsigned CMP = ASK + 3;    // 38: the depth comparison
+    localparam int unsigned CMB = TEX + 2;    // 35: has the two textures' as one
+    localparam int unsigned LIT = CMB + 1;    // 36: has the products of that and the pixel's own colour
+    localparam int unsigned ASK = LIT + 2;    // 38: asks for the depth
+    localparam int unsigned CMP = ASK + 3;    // 41: the depth comparison
 
     // Up to the queue. What a pixel has from the walk and needs again after
     // the division waits in a delay line (rtl/common/delay_line.sv): given to
@@ -571,8 +621,9 @@ module rast_engine #(
     logic [20:0]    a_21;              // its number on the surface
     logic [23:0]    c_21;              // its own colour: red, green, blue
     logic [2:0]     t_21;              // half the dithering pattern's number here, or 0
-    logic           h_21;              // with trilinear filtering: it is here for the first time
-    logic           h_0;               //   (and in stage 0, for the count of pixels)
+    logic           h_21;              // with trilinear filtering: it is here for its own level, and once more after that
+    logic           last_0;            // it is here for the last time (in stage 0, for the count of pixels)
+    logic           px2 [0:QIN];       // it is here for the second texture
 
     delay_line #(.WIDTH(16 + 21 + 24 + 3 + 1), .DELAY(QIN + 1)) u_wait (
         .clk,
@@ -580,7 +631,7 @@ module rast_engine #(
               morton ? {1'b0, in_turn(px[9:0], row_now, dst_turns)} : at,
               shade ? {r[23:16], g[23:16], b[23:16]} : wide(color),
               dither ? 3'(bayer(row_now[1:0], px[1:0]) >> 1) : 3'd0,
-              two && !again}),
+              to_up}),
         .out({z_21, a_21, c_21, t_21, h_21})
     );
 
@@ -598,17 +649,23 @@ module rast_engine #(
 
     // A level is half as wide and half as high as the one before, but not
     // less than one texel.
+    // (Both textures' sizes and settings come from the register block; of which
+    // of the two they are taken is decided a stage early, into registers.)
+    logic [3:0]     nu_19, nv_19;      // the texture's size,
+    logic           filter_19, filter_20;   //   whether it is filtered
+    logic [1:0]     clamp_19, clamp_20;     //   and clamped
+
     // Clamped: a whole number below 0 is taken as 0, and the level's last
     // texel or any beyond it as the last; the fraction is then 0. (So the
     // neighbour to the right or below, which is still read with bilinear
     // filtering, weighs nothing.)
-    wire            u_edge_20 = tex_clamp[0] && (uq_20[19] || uq_20[18:4] >= 15'(across_20));
-    wire            v_edge_20 = tex_clamp[1] && (vq_20[19] || vq_20[18:4] >= 15'(down_20));
-    wire [3:0]      ku_div = (tex_nu > level_div) ? tex_nu - level_div : 4'd0;
-    wire [3:0]      kv_div = (tex_nv > level_div) ? tex_nv - level_div : 4'd0;
+    wire            u_edge_20 = clamp_20[0] && (uq_20[19] || uq_20[18:4] >= 15'(across_20));
+    wire            v_edge_20 = clamp_20[1] && (vq_20[19] || vq_20[18:4] >= 15'(down_20));
+    wire [3:0]      ku_div = (nu_19 > level_div) ? nu_19 - level_div : 4'd0;
+    wire [3:0]      kv_div = (nv_19 > level_div) ? nv_19 - level_div : 4'd0;
 
     // The queue, and what comes out of it.
-    localparam int unsigned QW = 16 + 21 + 24 + 3 + 1 + 4 + 12 + 2 * TB + 8;
+    localparam int unsigned QW = 16 + 21 + 24 + 3 + 1 + 1 + 4 + 12 + 2 * TB + 8;
 
     logic           v_24;
     logic [15:0]    z_24;
@@ -616,6 +673,7 @@ module rast_engine #(
     logic [23:0]    c_24;
     logic [2:0]     t_24;
     logic           h_24;
+    logic           x_24;              // it is here for the second texture
     logic [3:0]     fl_24;
     logic [3:0]     ku_24, kv_24, turns_24;
     logic [TB-1:0]  u0_24, v0_24;
@@ -625,8 +683,9 @@ module rast_engine #(
     logic           sv [QO+1:CMP];     // there is a pixel in the stage
     logic [15:0]    sz [QO+1:CMP];     // its depth
     logic [20:0]    sa [QO+1:ASK];     // its number on the surface
-    logic [23:0]    sc [QO+1:TEX];     // its own colour
-    logic           sh [QO+1:MIX];     // with trilinear filtering: it is here for the first time
+    logic [23:0]    sc [QO+1:LIT];     // its own colour
+    logic           sh [QO+1:MIX];     // with trilinear filtering: it is here for its own level, and comes once more
+    logic           sx [QO+1:TEX];     // it is here for the second texture
     logic [3:0]     fl [QO+1:MIX];     // sixteenths of the way to the next level
     logic [2:0]     st [QO+1:CMP];     // the dithering pattern's
     logic [3:0]     fu [QO+1:HIT+1];   // the fraction of u,
@@ -640,7 +699,10 @@ module rast_engine #(
     // four texels' places are four pairs of these.
     logic [2*TB-1:0] su0_25, su1_25;   // u's share for the upper left texel, and for its neighbour to the right
     logic [2*TB-1:0] sv0_25, sv1_25;   // v's share for it, and for its neighbour below
-    logic [2*TB+1:0] start_25;         // where the level begins, counted from the texture's address
+    logic [2*TB+1:0] start_25;         // where the level begins, counted from the texture's address,
+    logic [AW-BLOCK-1:0] base_25;      //   which is this, in blocks
+    logic            filter_25;        // the texture is filtered
+    logic [1:0]      format_29;        // the texel format of the texels that are there next
     logic [7:0]      from [QO+2:HIT];  // which quarter each texel is in: lower right, lower left, upper right, upper left
     logic [31:0]    t00_30, t01_30, t10_30, t11_30;   // the four texels, 8 bits a part, alpha on top
     // (Four parts: blue, green, red and, as part 3, alpha.)
@@ -649,18 +711,29 @@ module rast_engine #(
     logic [7:0]     tex_32 [4];        // the texture's colour and alpha, from one level
     logic [11:0]    own_33 [4];        // with trilinear filtering: those from the pixel's own level
                                        //   (their share of the mix, in sixteenths),
-    logic           merged;            //   kept while that pixel is dropped
+    logic           mixed_32;          //   kept while that visit ends; the one in stage 32 is mixed with them
     logic [7:0]     tex_33 [4];        // the texture's colour and alpha
-    logic [23:0]       c_34, c_35;     // the pixel's colour, lit
-    logic [7:0]        alpha_34;       // the constant alpha and the mode's `texture`, as they were a clock ago
-    logic              texture_34;
-    logic [7:0]        a_34;           // the pixel's alpha,
-    logic [7:0]        al [35:CMP];    //   on its way to the FIFO,
-    logic              ak [35:CMP];    //   and whether it passed the alpha test
-    logic signed [8:0] step_35 [3];    // from it to the fog's colour, for each part
-    logic [8:0]        fog_35;         // how much of that way it goes: 0..256
-    logic [23:0]       c_36;           // in the fog
-    logic [23:0]       c_37, c_38;     //   (while the depth is on its way)
+    logic           duo_33;            // copies near here of `duo` and the combine mode
+    logic [1:0]     combine_34;
+    logic           duo_34;
+    logic [7:0]     first_34 [4];      // with two textures: the first one's, kept while its visit ends
+    logic [15:0]    product_34 [3];    // the first one's times the second one's, for each part,
+    logic [8:0]     sum_34 [3];        //   and their sum
+    logic [7:0]     one_34 [4];        // the colour and alpha of the only texture; with two, the first one's
+    logic [7:0]     tex_35 [4];        // the texture's or the two textures' colour and alpha
+    logic           ended;             // a visit that is not its pixel's last has just ended
+    logic [23:0]       c_37, c_38;     // the pixel's colour, lit
+    logic [15:0]       lit_36 [4];     // the texture's parts times the pixel's own, and the constant alpha times the texture's,
+    logic [7:0]        by_36 [4];      //   and what each still needs added once: see `whole`
+    logic [7:0]        alpha_35;       // the constant alpha and the mode's `texture`, as they were a clock ago
+    logic              texture_36;
+    logic [7:0]        a_37;           // the pixel's alpha,
+    logic [7:0]        al [ASK:CMP];   //   on its way to the FIFO,
+    logic              ak [ASK:CMP];   //   and whether it passed the alpha test
+    logic signed [8:0] step_38 [3];    // from it to the fog's colour, for each part
+    logic [8:0]        fog_38;         // how much of that way it goes: 0..256
+    logic [23:0]       c_39;           // in the fog
+    logic [23:0]       c_40, c_41;     //   (while the depth is on its way)
 
     wire [23:0]        fog_wide = wide(fog_color);
 
@@ -670,19 +743,19 @@ module rast_engine #(
         .at    (fog_at),
         .value (fog_value),
         .on    (fog),
-        .depth (sz[HIT+2]),
-        .weight(fog_35)
+        .depth (sz[ASK-4]),
+        .weight(fog_38)
     );
 
     rast_queue #(.WIDTH(QW), .DEPTH(FIFO_DEPTH)) u_queue (
         .clk      (clk),
         .rst      (rst),
         .in_valid (pv[QIN]),
-        .in_data  ({z_21, a_21, c_21, t_21, h_21, fl_21, ku_21, kv_21, turns_21, u0_21, v0_21, fu_21, fv_21}),
+        .in_data  ({z_21, a_21, c_21, t_21, h_21, px2[QIN], fl_21, ku_21, kv_21, turns_21, u0_21, v0_21, fu_21, fv_21}),
         .hold     (cache_busy),
         .back     (lk_miss),
         .out_valid(v_24),
-        .out_data ({z_24, a_24, c_24, t_24, h_24, fl_24, ku_24, kv_24, turns_24, u0_24, v0_24, fu_24, fv_24}),
+        .out_data ({z_24, a_24, c_24, t_24, h_24, x_24, fl_24, ku_24, kv_24, turns_24, u0_24, v0_24, fu_24, fv_24}),
         .done     (sv[HIT] && lk_hit)
     );
 
@@ -770,7 +843,7 @@ module rast_engine #(
         // four quarters are asked, also where the texels are only two: the
         // other quarters' words are then in the same blocks as those two.)
         if (!texture)     need_25 = 4'b0000;
-        else if (!filter) need_25 = 4'b0001 << q00_25;
+        else if (!filter_25) need_25 = 4'b0001 << q00_25;
         else              need_25 = 4'b1111;
     end
 
@@ -790,11 +863,34 @@ module rast_engine #(
     wire pass    = ak[CMP] && (!depth_test || (pk[CMP] && z_pass));
 
     // The alpha compare function, the same way, a stage after the alpha is there.
-    wire a_less  = a_34 < alpha_ref;
-    wire a_equal = a_34 == alpha_ref;
+    wire a_less  = a_37 < alpha_ref;
+    wire a_equal = a_37 == alpha_ref;
     wire a_pass  = (alpha_func[0] && a_less) || (alpha_func[1] && a_equal) || (alpha_func[2] && !a_less && !a_equal);
 
-    // Stage 39.
+    // Stage 26's block numbers, from which the top bit of a block's place in
+    // the cache is taken too.
+    logic [3:0][AW-BLOCK-1:0] block_25;
+    always_comb for (int qt = 0; qt < 4; qt++) block_25[qt] = base_25 + (AW - BLOCK)'(place_25[qt][2*TB+1:BLOCK]);
+
+    // Stage 35, the two textures' colours as one: the product is `first *
+    // (second + 1)`, of which stage 34 has all but the last `+ first`. A
+    // sum less 128 is below 0, in range or above 255 by its upper two bits,
+    // and where it is in range only bit 7 turns over: nothing is subtracted.
+    /* verilator lint_off UNUSEDSIGNAL */
+    function automatic logic [7:0] combined(input logic [15:0] times_b, input logic [7:0] first, input logic [8:0] sum,
+                                            input logic [1:0] how);
+        logic [15:0] both;
+        both = times_b + 16'(first);
+        unique case (how)
+            2'd0:    return both[15:8];
+            2'd1:    return both[15] ? 8'hFF : both[14:7];
+            2'd2:    return sum[8] ? 8'hFF : sum[7:0];
+            default: return (sum[8:7] == 2'b00) ? 8'h00 : (sum[8:7] == 2'b11) ? 8'hFF : {!sum[7], sum[6:0]};
+        endcase
+    endfunction
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    // Stage 42.
     logic          fifo_in_valid;
     logic [AW-1:0] fifo_in_addr;
     logic [23:0]   fifo_in_color;
@@ -805,14 +901,26 @@ module rast_engine #(
     always_ff @(posedge clk) begin
         // What every stage up to the queue passes on.
         pv[0] <= emit && !rst;
-        h_0   <= two && !again;
-        for (int i = 1; i <= QIN; i++) pv[i] <= pv[i-1] && !rst;
+        last_0 <= last_visit;
+        px2[0] <= second;
+        for (int i = 1; i <= QIN; i++) begin
+            pv[i]  <= pv[i-1] && !rst;
+            px2[i] <= px2[i-1];
+        end
+
+        // 19: the size and settings of the texture that this visit is for
+        nu_19     <= px2[DIV-2] ? tex2_nu : tex_nu;
+        nv_19     <= px2[DIV-2] ? tex2_nv : tex_nv;
+        filter_19 <= px2[DIV-2] ? tex2_filter : filter;
+        clamp_19  <= px2[DIV-2] ? tex2_clamp : tex_clamp;
+        filter_20 <= filter_19;
+        clamp_20  <= clamp_19;
 
         // 20: bilinear filtering takes the texels whose *centres* are around
         // the pixel, and a texel's centre is half a texel in from its corner.
         // Half a texel is 8 in the fraction's 4 bits.
-        uq_20   <= filter ? u_div - 20'sd8 : u_div;
-        vq_20   <= filter ? v_div - 20'sd8 : v_div;
+        uq_20   <= filter_19 ? u_div - 20'sd8 : u_div;
+        vq_20   <= filter_19 ? v_div - 20'sd8 : v_div;
         ku_20     <= ku_div;
         kv_20     <= kv_div;
         fl_20     <= frac_div;
@@ -826,8 +934,8 @@ module rast_engine #(
         fl_21    <= fl_20;
         u0_21    <= !u_edge_20 ? TB'(uq_20[11:4]) & across_20 : uq_20[19] ? '0 : across_20;
         v0_21    <= !v_edge_20 ? TB'(vq_20[11:4]) & down_20   : vq_20[19] ? '0 : down_20;
-        fu_21 <= (filter && !u_edge_20) ? uq_20[3:0] : 4'd0;
-        fv_21 <= (filter && !v_edge_20) ? vq_20[3:0] : 4'd0;
+        fu_21 <= (filter_20 && !u_edge_20) ? uq_20[3:0] : 4'd0;
+        fv_21 <= (filter_20 && !v_edge_20) ? vq_20[3:0] : 4'd0;
 
         // After the queue. A miss empties stages 25 to 29: the queue gives
         // those pixels again.
@@ -837,22 +945,25 @@ module rast_engine #(
         sc[QO+1] <= c_24;
         st[QO+1] <= t_24;
         sh[QO+1] <= h_24;
+        sx[QO+1] <= x_24;
         fl[QO+1] <= fl_24;
         fu[QO+1] <= fu_24;
         fv[QO+1] <= fv_24;
         for (int i = QO + 2; i <= CMP; i++) begin
             if (i <= HIT)          sv[i] <= sv[i-1] && !lk_miss && !rst;
             else if (i == HIT + 1) sv[i] <= sv[i-1] && lk_hit && !rst;
-            else if (i == TEX)     sv[i] <= sv[i-1] && !sh[MIX] && !rst;   // the first time ends here
+            else if (i == TEX)     sv[i] <= sv[i-1] && !sh[MIX] && !rst;             // the own level's visit ends here,
+            else if (i == TEX + 1) sv[i] <= sv[i-1] && (!duo_33 || sx[TEX]) && !rst; //   and the first texture's here
             else                   sv[i] <= sv[i-1] && !rst;
             sz[i] <= sz[i-1];
         end
         for (int i = QO + 2; i <= ASK; i++) sa[i] <= sa[i-1];
-        for (int i = QO + 2; i <= TEX; i++) sc[i] <= sc[i-1];
+        for (int i = QO + 2; i <= LIT; i++) sc[i] <= sc[i-1];
         for (int i = QO + 2; i <= MIX; i++) begin
             sh[i] <= sh[i-1];
             fl[i] <= fl[i-1];
         end
+        for (int i = QO + 2; i <= TEX; i++) sx[i] <= sx[i-1];
         for (int i = QO + 2; i <= CMP; i++) st[i] <= st[i-1];
         for (int i = QO + 2; i <= HIT + 1; i++) fu[i] <= fu[i-1];
         for (int i = QO + 2; i <= HIT + 2; i++) fv[i] <= fv[i-1];
@@ -870,15 +981,19 @@ module rast_engine #(
         su1_25   <= share(u1_24, turns_24, 1'b0);
         sv0_25   <= share(v0_24, turns_24, 1'b1);
         sv1_25   <= share(v1_24, turns_24, 1'b1);
-        start_25 <= starts(tex_nu, tex_nv) & above(5'(ku_24) + 5'(kv_24));
+        start_25 <= x_24 ? '0 : starts(tex_nu, tex_nv) & above(5'(ku_24) + 5'(kv_24));
+        base_25   <= x_24 ? tex2_base[AW-1:BLOCK] : tex_base[AW-1:BLOCK];
+        filter_25 <= x_24 ? tex2_filter : filter;
 
         // 26: the cache is asked. (The texture's address has no bits below
         // a block's size, so a texel's place in its block is that of its
-        // place in the texture.)
+        // place in the texture.) While pixels have two textures each has half
+        // of the cache, and the top bit of a block's place is which of them.
         lk_valid <= sv[QO+1] && !lk_miss && !rst;
         lk_need  <= need_25;
         for (int qt = 0; qt < 4; qt++) begin
-            lk_block[qt] <= tex_base[AW-1:BLOCK] + (AW - BLOCK)'(place_25[qt][2*TB+1:BLOCK]);
+            lk_block[qt] <= block_25[qt];
+            lk_top[qt]   <= duo ? sx[QO+1] : block_25[qt][SETS-1];
             lk_word[qt]  <= place_25[qt][BLOCK-1:2];
         end
         from[QO+2] <= {q11_25, q10_25, q01_25, q00_25};
@@ -889,10 +1004,11 @@ module rast_engine #(
         // where the format's choice came before the filter's subtraction,
         // multiplication and addition: that was the design's slowest path,
         // and four of eight placements failed on it.)
-        t00_30 <= texel(lk_data[from[HIT][1:0]], tex_format);
-        t01_30 <= texel(lk_data[from[HIT][3:2]], tex_format);
-        t10_30 <= texel(lk_data[from[HIT][5:4]], tex_format);
-        t11_30 <= texel(lk_data[from[HIT][7:6]], tex_format);
+        format_29 <= sx[HIT-1] ? tex2_format : tex_format;
+        t00_30 <= texel(lk_data[from[HIT][1:0]], format_29);
+        t01_30 <= texel(lk_data[from[HIT][3:2]], format_29);
+        t10_30 <= texel(lk_data[from[HIT][5:4]], format_29);
+        t11_30 <= texel(lk_data[from[HIT][7:6]], format_29);
 
         // 31, 32
         for (int part = 0; part < 4; part++) begin
@@ -911,48 +1027,79 @@ module rast_engine #(
         // the same number of sixteenths: checked at the end of this file.)
         for (int part = 0; part < 4; part++) begin
             if (sv[MIX] && sh[MIX]) own_33[part] <= rest(tex_32[part], fl[MIX]);
-            tex_33[part] <= two ? with_rest(own_33[part], tex_32[part], fl[MIX]) : tex_32[part];
+            tex_33[part] <= mixed_32 ? with_rest(own_33[part], tex_32[part], fl[MIX]) : tex_32[part];
         end
-        merged <= sv[MIX] && sh[MIX] && !rst;
+        mixed_32 <= levels2 && !sx[MIX-1];
 
-        // 34. The constant alpha and "there is a texture" come from the
+        // 34, 35: two textures. The first one's visit leaves its colour and
+        // alpha; the second one's, which comes next, is combined with them.
+        // The alpha is the first one's. (The second one's visit is kept too,
+        // when the first one's has been used: that does no harm.) In two clocks, with nothing behind
+        // the multiplication in the first: a product with a choice behind it
+        // was among the design's slowest paths (see stage 36).
+        duo_33     <= duo;
+        duo_34     <= duo;
+        combine_34 <= tex2_combine;
+        for (int part = 0; part < 4; part++) begin
+            if (sv[TEX]) first_34[part] <= tex_33[part];
+            one_34[part] <= duo_33 ? first_34[part] : tex_33[part];
+        end
+        for (int part = 0; part < 3; part++) begin
+            product_34[part] <= first_34[part] * tex_33[part];
+            sum_34[part]     <= {1'b0, first_34[part]} + {1'b0, tex_33[part]};
+            tex_35[part]     <= duo_34 ? combined(product_34[part], one_34[part], sum_34[part], combine_34) : one_34[part];
+        end
+        tex_35[3] <= one_34[3];
+
+        // A visit ends before stage 33 or before stage 34, and never two in
+        // one clock: what comes behind the first texture's last visit is the
+        // second texture's. (Checked at the end of this file.)
+        ended <= ((sv[MIX] && sh[MIX]) || (sv[TEX] && duo_33 && !sx[TEX])) && !rst;
+
+        // 36, 37. The constant alpha and "there is a texture" come from the
         // register block, which is not near: copies of them are taken here
         // in every clock (neither changes while a pixel is on its way), and
         // the texture's alpha is chosen after the product, not before it
-        // (a part times 255 is the part). With `texture` chosen before the
-        // product, this was the design's slowest path.
-        alpha_34   <= alpha;
-        texture_34 <= texture;
-        c_34 <= texture_34 ? {lit(tex_33[2], sc[TEX][23:16]), lit(tex_33[1], sc[TEX][15:8]), lit(tex_33[0], sc[TEX][7:0])}
-                           : sc[TEX];
-        a_34 <= texture_34 ? lit(alpha_34, tex_33[3]) : alpha_34;
+        // (a part times 255 is the part). In two clocks: with the sum in
+        // front of the multiplication and the choice behind it in one, this
+        // was the slowest path of 5 placements in 16, and of both that failed.
+        alpha_35   <= alpha;
+        texture_36 <= texture;
+        for (int part = 0; part < 3; part++) begin
+            lit_36[part] <= tex_35[part] * sc[CMB][8*part +: 8];
+            by_36[part]  <= tex_35[part];
+            c_37[8*part +: 8] <= texture_36 ? whole(lit_36[part], by_36[part]) : sc[LIT][8*part +: 8];
+        end
+        lit_36[3] <= alpha_35 * tex_35[3];
+        by_36[3]  <= alpha_35;
+        a_37      <= texture_36 ? whole(lit_36[3], by_36[3]) : by_36[3];
 
-        // 35 .. 38: the alpha test's result and the alpha, alongside.
-        al[35] <= a_34;
-        ak[35] <= a_pass;
-        for (int i = 36; i <= CMP; i++) begin
+        // 38 .. 41: the alpha test's result and the alpha, alongside.
+        al[ASK] <= a_37;
+        ak[ASK] <= a_pass;
+        for (int i = ASK + 1; i <= CMP; i++) begin
             al[i] <= al[i-1];
             ak[i] <= ak[i-1];
         end
 
-        // 35, 36: the fog
-        c_35 <= c_34;
+        // 38, 39: the fog
+        c_38 <= c_37;
         for (int part = 0; part < 3; part++) begin
-            step_35[part]      <= $signed({1'b0, fog_wide[8*part +: 8]}) - $signed({1'b0, c_34[8*part +: 8]});
-            c_36[8*part +: 8]  <= towards(c_35[8*part +: 8], step_35[part], fog_35);
+            step_38[part]      <= $signed({1'b0, fog_wide[8*part +: 8]}) - $signed({1'b0, c_37[8*part +: 8]});
+            c_39[8*part +: 8]  <= towards(c_38[8*part +: 8], step_38[part], fog_38);
         end
 
-        // 37, 38
-        c_37 <= c_36;
-        c_38 <= c_37;
+        // 40, 41
+        c_40 <= c_39;
+        c_41 <= c_40;
 
-        // 39
+        // 42
         depth_wr      <= sv[CMP] && pass && depth_write && pk[CMP] && !rst;
         depth_waddr   <= pd[CMP];
         depth_wdata   <= sz[CMP];
         fifo_in_valid <= sv[CMP] && pass && !depth_only && !rst;
         fifo_in_addr  <= sm[CMP];
-        fifo_in_color  <= c_38;
+        fifo_in_color  <= c_41;
         fifo_in_alpha  <= al[CMP];
         fifo_in_dither <= st[CMP];
         rejected      <= sv[CMP] && (!pass || depth_only) && !rst;
@@ -980,13 +1127,13 @@ module rast_engine #(
 
     always_ff @(posedge clk) begin
         if (rst) on_the_way <= '0;
-        else     on_the_way <= on_the_way + CW'(emit) - CW'(rejected) - CW'(merged) - CW'(taken);
+        else     on_the_way <= on_the_way + CW'(emit) - CW'(rejected) - CW'(ended) - CW'(taken);
     end
 
     assign working = (state != S_IDLE) || (on_the_way != '0) || depth_wr;
 
     // For the counters (rtl/rast/rast_regs.sv): both are flip-flops.
-    assign pixel_in  = pv[0] && !h_0;
+    assign pixel_in  = pv[0] && last_0;
     assign pixel_out = fifo_in_valid;
 
     // ---- the engine's own claims, checked in simulation ---------------------------
@@ -1001,7 +1148,7 @@ module rast_engine #(
     wire f_asks = sv[ASK] && depth_test && (sa[ASK] < 21'(DEPTH_WORDS));
 
     // Where a write to that place could be: in the pixels of the three
-    // stages after this one, in stage 39 (the write itself), and in the two
+    // stages after this one, in stage 42 (the write itself), and in the two
     // clocks after the write, in which the depth buffer does not yet promise
     // the new word (rtl/rast/rast_depth.sv).
     logic           f_wrote [2];
@@ -1029,8 +1176,12 @@ module rast_engine #(
         if (!rst) begin
             // "Both times the pixel is as far between its two levels": the
             // mix takes 16 - f from the first visit and f from the second.
-            assert (!(two && sv[MIX] && !sh[MIX] && fl[MIX] != f_first))
+            assert (!(levels2 && sv[MIX] && !sh[MIX] && !sx[MIX] && fl[MIX] != f_first))
                 else $error("with trilinear filtering, a pixel's second visit has another fraction than its first");
+
+            // "Never two visits that end in one clock": they are counted as one.
+            assert (!(sv[MIX] && sh[MIX] && sv[TEX] && duo_33 && !sx[TEX]))
+                else $error("two visits end in one clock, and on_the_way takes off one");
 
             // "The FIFO must always have room for what is on its way": it
             // has no way to say no (fifo_sync drops what it is given when

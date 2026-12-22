@@ -39,10 +39,10 @@ the PlayStation's or the N64's (a stream of self-describing command packets).
 
 | To do | What is sent | Bytes |
 | --- | --- | --- |
-| Set render state | `W` to `RAST_MODE` (depth test and write, shading, dithering, texture, filtering, perspective, mip, Morton, fog, trilinear, setup stages), `RAST_DEPTH` (depth compare function, depth clear value, depth only), `RAST_BLEND` (alpha blending on, additive, alpha), `RAST_COLOR`, `RAST_DST_BASE`, `RAST_DST_SIZE`, `RAST_TEX_BASE`, `RAST_TEX_SIZE` (size, mip levels, texel format, clamping), `RAST_SCISSOR_MIN`, `RAST_SCISSOR_MAX`, `RAST_FOG_COLOR`, `RAST_FOG_TABLE` | 7 each |
+| Set render state | `W` to `RAST_MODE` (depth test and write, shading, dithering, texture, filtering, perspective, mip, Morton, fog, trilinear, setup stages, two textures), `RAST_DEPTH` (depth compare function, depth clear value, depth only), `RAST_BLEND` (alpha blending on, additive, alpha), `RAST_COLOR`, `RAST_DST_BASE`, `RAST_DST_SIZE`, `RAST_TEX_BASE`, `RAST_TEX_SIZE` (size, mip levels, texel format, clamping), `RAST_TEX2_BASE`, `RAST_TEX2_SIZE` (the second texture: the same, its filtering, the combine mode), `RAST_SCISSOR_MIN`, `RAST_SCISSOR_MAX`, `RAST_FOG_COLOR`, `RAST_FOG_TABLE` | 7 each |
 | Clear depth, flush the texture cache, zero the counters | `W` to `RAST_CTRL` | 7 |
 | Draw one triangle, not indexed | `w` to `RAST_PARAM`: the triangle's parameter words, in one of three formats chosen by `RAST_MODE` bits 11 and 12. The last word starts the drawing | see below |
-| Load vertices | `W` to `RAST_VTX_ADDR` (first index; not needed when continuing), then `w` to `RAST_VTX_DATA`: 3 to 11 words a vertex | 5 + 6..22 a vertex |
+| Load vertices | `W` to `RAST_VTX_ADDR` (first index; not needed when continuing), then `w` to `RAST_VTX_DATA`: 3 to 15 words a vertex | 5 + 6..30 a vertex |
 | Draw indexed triangles | `W` to `RAST_PRIM` when topology or culling changes, then `w` to `RAST_INDEX`: one word an index. The index that completes a triangle draws it | 5 + 2 an index |
 | Read statistics | `R` of the counters at +0x24..+0x38 | 3 each |
 
@@ -50,13 +50,13 @@ the PlayStation's or the N64's (a stream of self-describing command packets).
 
 | Format | Mode bits 12, 11 | Words | Bytes a triangle |
 | --- | --- | --- | --- |
-| `gradients` | 0, 0 | 25 to 62: edge parameters, then start value and two gradients of each attribute | 55 to 129 |
-| `positions` | 0, 1 | 12 to 49: three vertex positions, then the same attribute words | 29 to 103 |
-| `vertices` | 1, 1 | 9 to 34: three vertices, attribute by attribute | 23 to 73 |
+| `gradients` | 0, 0 | 25 to 74: edge parameters, then start value and two gradients of each attribute | 55 to 153 |
+| `positions` | 0, 1 | 12 to 61: three vertex positions, then the same attribute words | 29 to 127 |
+| `vertices` | 1, 1 | 9 to 46: three vertices, attribute by attribute | 23 to 97 |
 
 **A vertex in the vertex buffer** (256 vertices, 8-bit indices), 16 words of which the mode's are
 written: x, y (12.4, signed); z; with shading R/G and B; with texture u and v (32 bits each); with
-perspective 1/w (32 bits).
+perspective 1/w (32 bits); with two textures u2 and v2 (32 bits each).
 
 **An index word:** bits 7:0 the index, bit 15 primitive restart. `RAST_PRIM`: bits 1:0 topology
 (list, strip, fan), bit 2 back-face culling on, bit 3 which winding is culled.
@@ -82,6 +82,11 @@ binding a texture, like its size. (`alpha.md` has all three in full.)
 is. Without, the coordinate wraps around and the texture repeats. Also part of binding a
 texture.
 
+**Second texture:** `RAST_MODE` bit 13, with bit 4 (texture). `RAST_TEX2_BASE` (+0x78) is its address,
+`RAST_TEX2_SIZE` (+0x7C) its size, texel format and clamping in the same bits as `RAST_TEX_SIZE`; bit
+13 bilinear filtering of this one; bits 15:14 the combine mode: 0 modulate, 1 modulate 2x, 2 add, 3 add
+signed. It has no mip levels, and its alpha is not used. (`two-textures.md`.)
+
 **What the design has (CMD-05):** three read-only registers, so that a program reads what a
 bitstream can do and need not try. `RAST_CAPS` (+0x68): bits 31:24 the version of what the
 registers, parameter words and commands mean (1 now; it goes up when one of them changes its
@@ -89,7 +94,7 @@ meaning, not when a capability is added), bits 23:0 a bit for each capability th
 might lack: 0 edge setup, 1 attribute setup, 2 the vertex buffer with indexed triangles and
 culling, 3 `RAST_DEPTH`, 4 `RAST_BLEND`, 5 `RAST_ALPHA_TEST` and texel formats with alpha, 6
 the scissor rectangle, 7 clamped texture coordinates, 8 the multiplying and premultiplied
-blend modes. `RAST_LIMITS` (+0x6C): sizes as powers
+blend modes, 9 a second texture. `RAST_LIMITS` (+0x6C): sizes as powers
 of two: bits 3:0 the largest texture's side, 7:4 the texture cache's blocks, 11:8 the vertex
 buffer's vertices, 15:12 the multiple a texture's address is. `RAST_DEPTH_WORDS` (+0x70): the
 words of the depth buffer. A design from before them reads 0 in all three.
