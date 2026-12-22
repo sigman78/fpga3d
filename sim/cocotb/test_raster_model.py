@@ -1894,6 +1894,41 @@ def test_scissor():
         r.scissor(0, 0, 1025, 10)
 
 
+def test_the_demo_window():
+    """The demo's window (raster.draw_window): whatever it draws is inside
+    its outline, all of that is drawn, it leaves no scissor rectangle
+    behind, and it goes through the four ways of clamping."""
+    class Outline:
+        """Stands in for the 2D unit: keeps what it is asked for."""
+        def __init__(self):
+            self.boxes, self.fills = [], []
+
+        def box(self, *rect):
+            self.boxes.append(rect)
+
+        def fill(self, *rect):
+            self.fills.append(rect)
+
+    mem, model, link, r = setup(320, 240)
+    texture = raster.Textures(r, TEX_AT).add(raster.texture_crate(64))
+    seen = set()
+    for tick in range(0, 600, 50):
+        mem.log.clear()
+        g = Outline()
+        assert raster.draw_window(r, g, texture, tick) == 4
+        (x, y, w, h, _colour), = g.boxes
+        inside = {(y + 1 + row) * 320 + x + 1 + column for row in range(h - 2) for column in range(w - 2)}
+        assert (w - 2, h - 2) == raster.WINDOW and {at for at, _word in mem.log} == inside
+        assert link.read(raster.RAST_SCISSOR_MIN) == 0 and link.read(raster.RAST_SCISSOR_MAX) == raster.SCISSOR_ALL
+        clamp = link.read(raster.RAST_TEX_SIZE) >> 11
+        # The two marks: the left one lit while u is clamped, the right one while v is.
+        import gfx
+        (left, right), lit = [fill[-1] for fill in g.fills], gfx.rgb(255, 210, 60)
+        assert (left == lit, right == lit) == (bool(clamp & 1), bool(clamp & 2))
+        seen.add(clamp)
+    assert seen == {0, 1, 2, 3}
+
+
 def put_levels(mem, levels, base=TEX_AT):
     """Put a texture's mip levels into the memory, one after the other.
     `levels` is a list of pictures, each a list of rows."""

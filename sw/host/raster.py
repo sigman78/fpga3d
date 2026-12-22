@@ -1745,6 +1745,62 @@ def draw_quad(r, verts, uvs, perspective=True):
     return 2
 
 
+WINDOW = (104, 80)        # the demo's window: its width and height on the screen
+WINDOW_SECONDS = 2.5      # how long it shows each way of clamping
+
+
+def draw_window(r, g, texture, tick):
+    """The demo's window, for the scissor rectangle and for clamped
+    textures: a rectangle in the upper left of the screen that slides a
+    little to and fro, with a square sign in it that turns. Everything in
+    it is drawn larger than it is, and the scissor rectangle cuts it: a
+    dark ground that reaches 12 pixels past each side, and the sign, whose
+    top and bottom are always outside and whose corners come out at the
+    sides as it turns.
+
+    The sign's texture coordinates reach 0.3 of the texture past each of
+    its edges, and it is shown four ways in turn, WINDOW_SECONDS each:
+    u and v clamped (the picture once, its edge texels drawn out to the
+    sign's rim), only u, only v, and neither (it repeats). Two marks in the
+    window's lower left corner say which: the left one is lit while u is
+    clamped, the right one while v is.
+
+    The ground is drawn with the depth compare function "always" and the
+    farthest depth: it is the window's own depth clear, of the window's
+    pixels and no others. `g` (the 2D unit) draws the outline and the
+    marks, which the scissor rectangle does not hold. Four triangles."""
+    from gfx import rgb
+
+    (w, h), size = WINDOW, sides(texture.size)[0]
+    x0, y0 = 10 + round(24 * (1 + math.sin(tick * 0.011))), 10
+    r.scissor(x0, y0, x0 + w, y0 + h)
+
+    def quad(points, depth, **more):
+        uvs = more.pop("uvs", None)
+        for i, j, k in ((0, 1, 2), (0, 2, 3)):
+            r.triangle(*((*points[m], depth) for m in (i, j, k)), uvs=[uvs[m] for m in (i, j, k)] if uvs else None, **more)
+
+    r.depth(func="always")
+    quad([(x0 - 12, y0 - 12), (x0 + w + 12, y0 - 12), (x0 + w + 12, y0 + h + 12), (x0 - 12, y0 + h + 12)], 65535,
+         color=rgb(26, 22, 30))
+    r.depth(func="less")
+
+    clamp_u, clamp_v = [(True, True), (True, False), (False, True), (False, False)][int(tick / 60 / WINDOW_SECONDS) % 4]
+    r.texture(texture, clamp=(clamp_u, clamp_v))
+    cx, cy, half, turn = x0 + w / 2, y0 + h / 2, 46, tick * 0.009
+    c, s = half * math.cos(turn), half * math.sin(turn)
+    low, high = -0.3 * size, 1.3 * size
+    quad([(cx - c + s, cy - s - c), (cx + c + s, cy + s - c), (cx + c - s, cy + s + c), (cx - c - s, cy - s + c)], 1000,
+         uvs=[(low, low), (high, low), (high, high), (low, high)])
+    r.scissor()
+
+    g.box(x0 - 1, y0 - 1, w + 2, h + 2, rgb(230, 230, 230))
+    lit, unlit = rgb(255, 210, 60), rgb(70, 66, 76)
+    g.fill(x0 + 3, y0 + h - 8, 5, 5, lit if clamp_u else unlit)
+    g.fill(x0 + 10, y0 + h - 8, 5, 5, lit if clamp_v else unlit)
+    return 4
+
+
 def texture_frieze(width=128, height=16):
     """A band of arrowheads that point to the right, eight to the texture's
     width and each of another colour, between two dark lines: a texture
@@ -1966,7 +2022,7 @@ def draw_live(r, texture, tick):
 
 def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, perspective=True, floor=True, mip=True,
          floor_bias=-1.0, slow=None, live=False, fog=True, trilinear=True, frieze=True, fmt=None, ball_cuts=0,
-         glass=True, alpha=True):
+         glass=True, alpha=True, window=True):
     """Solids turning through each other over a tiled floor that slides
     past below. The PC turns the vertices, works out the light at each and
     sends triangles; the FPGA fills them, and which pixel of which triangle
@@ -2036,7 +2092,11 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     it. And a glow goes round: one rectangle that faces the eye, with a
     texture whose alpha fades from the middle to the rim, added to what is
     there by that alpha (and not at all where the alpha is 0: the alpha
-    test keeps those pixels from being read and written)."""
+    test keeps those pixels from being read and written).
+
+    With `window`, on a design that has the scissor rectangle and clamped
+    textures, a window in the upper left shows both: see draw_window. It
+    is drawn last, over whatever of the scene is there."""
     from gfx import FRAMES, Gfx, rgb
 
     W, H = 320, 240
@@ -2046,6 +2106,7 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     r.send_as(fmt)
     glass = glass and has_blend(link)
     alpha = alpha and textured and has_alpha_test(link)
+    window = window and textured and solids > 0 and has_scissor(link) and has_clamp(link)
     glass_ball = ball(1)                            # 80 faces: round enough at its size
     r.dither(smooth or textured)
     r.filter(filtered)
@@ -2161,6 +2222,10 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
                 r.alpha_test(False)
                 r.blend(False)
                 r.depth()
+            if window:
+                r.fog(False)
+                triangles += draw_window(r, g, placed[0]._replace(levels=mip), tick)
+                r.fog(fog)
             drawn += 1
             if drawn % 1024 == 0:
                 count()
@@ -2452,6 +2517,8 @@ def main():
     p.add_argument("--no-glass", action="store_true", help="without the ball of glass (alpha blending)")
     p.add_argument("--no-alpha", action="store_true",
                    help="without the lattice (a texture with holes: the alpha test) and the glow (blended by its texture's alpha)")
+    p.add_argument("--no-window", action="store_true",
+                   help="without the window in the upper left (the scissor rectangle; a texture clamped at its edges)")
     p.add_argument("--no-trilinear", action="store_true",
                    help="each pixel from one mip level of its texture: lines across the floor where the level changes")
     p.add_argument("--live", action="store_true",
@@ -2482,7 +2549,7 @@ def main():
             return demo(link, args.frames, args.solids, not args.flat, not args.plain, not args.blocky,
                         not args.affine, not args.no_floor, not args.no_mip, args.floor_bias, args.slow, args.live,
                         not args.no_fog, not args.no_trilinear, not args.no_frieze, args.format, args.ball,
-                        not args.no_glass, not args.no_alpha)
+                        not args.no_glass, not args.no_alpha, not args.no_window)
         return check(link, args.rounds, args.seed, args.screen, args.slow, args.format)
 
 

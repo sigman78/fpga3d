@@ -70,6 +70,8 @@ python sw/host/raster.py demo   # lit, textured solids turning through each othe
                                 #  --no-trilinear: one mip level of the texture a pixel, lines across the floor,
                                 #  --live: one solid shows a picture that the FPGA draws anew every frame,
                                 #  --no-frieze: without the band at the back, a texture of 128 x 16,
+                                #  --no-window: without the window at the upper left, which shows the scissor
+                                #    rectangle and a texture clamped at its edges, four ways in turn,
                                 #  --slow: watch a frame being made, triangle by triangle,
                                 #  --plain: no textures, --blocky: no filtering, --flat: one colour a triangle)
 python sw/host/raster.py check  # random triangles, compared with the reference model

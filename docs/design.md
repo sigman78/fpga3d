@@ -225,7 +225,8 @@ choice.
 beyond it (`Raster.scissor(x0, y0, x1, y1)`; after reset, and with `scissor()`, it is the whole
 surface). It costs nothing in the pipeline: the walk over a triangle's rows already steps over
 rows and pixels that are off the surface, and now does so for those outside the rectangle. The
-depth clear and the 2D unit take no notice of it.
+depth clear and the 2D unit take no notice of it. `raster.py demo` has a window in its upper
+left that shows it, with a sign in it whose texture is clamped four ways in turn.
 
 **Colour.** With shading, red, green and blue are interpolated like the depth
 (`rtl/rast/rast_attr.sv`, one for each attribute), with 8 whole bits each. The memory has 5, 6 and

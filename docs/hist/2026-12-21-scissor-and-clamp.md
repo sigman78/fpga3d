@@ -126,9 +126,35 @@ only the coordinate that repeats (`Raster._wrap`).
 - On the board (seed 7, 94.21 MHz, loaded into SRAM): `raster.py check`, 20 rounds, seed 913,
   in each of the four submission formats: all ok. The probes say the board has both.
 
+## In the demo
+
+The user, the same evening: "wire clamp in scissor tests in animated demo we already have
+and build it". `raster.py demo` now has a window in the upper left (`draw_window`;
+`--no-window` leaves it out), 104 by 80 pixels, sliding a little to and fro:
+
+- **The scissor rectangle** is the window. A dark ground is drawn 12 pixels larger than it on
+  every side, and a square sign of 92 pixels turns in it, so its top and bottom are always
+  outside and its corners come out at the sides. What is seen ends at the outline. The
+  ground is drawn with the depth compare function "always" at the farthest depth: the
+  window's own depth clear, of its pixels and no others. The outline and two marks are the
+  2D unit's, which the rectangle does not hold.
+- **Clamping** is the sign. It shows the crate's texture with coordinates that reach 0.3 of
+  the texture past each edge, four ways in turn, 2.5 seconds each: u and v clamped (one
+  crate, its edge texels drawn out to the rim), only u, only v, neither (crates tiled). The
+  left mark is lit while u is clamped, the right one while v is.
+
+It is four triangles and about 380 bytes a frame more: 3,385 bytes a frame with it, still a
+frame every sixtieth (59.5 a second over 600 frames), the FPGA busy 2.96 ms a frame where it
+was 2.65. Frames read back from the board's memory show what is described here. A test
+(`test_the_demo_window`) holds it on the model: every pixel inside the outline is written,
+none outside, no scissor rectangle is left behind, and the marks say what `RAST_TEX_SIZE`
+has.
+
 ## Left open
 
 - Whether the depth clear should be held to the scissor rectangle. It is not.
 - Whether the filtered neighbour at a clamped edge should be stopped at the edge, to save
   the fetch. Not measured.
-- The demo does not use either yet.
+- The crate's frame is one plain wood all round, so clamped it reads as a crate with a wide
+  frame. A texture with a different colour at each edge would show the drawn-out texels
+  more plainly.
