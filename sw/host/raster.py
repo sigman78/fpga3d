@@ -200,18 +200,20 @@ is gone. The FPGA then takes two clocks for a pixel and not one, and looks
 up twice as many texels. It is for textures that have their mip levels and
 are drawn with them; for the rest it changes nothing.
 
-A light map
------------
-A second texture on every pixel, coarse and smooth, that says how much light
-falls there. Each vertex gets a second pair of texture coordinates for it:
+A second texture
+----------------
+Every pixel can have two textures: a wall and a light map (how much light
+falls there), a picture and a glow. Each vertex gets a second pair of texture
+coordinates for it:
 
-    r.light_map(lights)                    # a Texture, or an address and a size; None: no more
+    r.texture2(lights)                     # a Texture, or an address and a size; None: no more
     r.triangle(a, b, c, uvs=..., uvs2=..., ws=...)
 
-The pixel's texture colour is then the product of the two. It takes a clock a
-pixel more, 8 bytes a vertex more, and leaves each of the two textures half
-of the texture cache. For a design that has it: has_two_textures(link).
-docs/light-maps.md; sw/host/corridor.py draws a scene with it.
+`combine` says how the two are put together: "modulate" (their product),
+"modulate2x", "add", "add_signed". It takes a clock a pixel more, 8 bytes a
+vertex more, and leaves each of the two textures half of the texture cache.
+For a design that has it: has_two_textures(link). docs/two-textures.md;
+sw/host/corridor.py draws a scene with light maps.
 
 Fog
 ---
@@ -291,8 +293,8 @@ RAST_DEPTH_WORDS = RAST + 0x70  # read only: the words of the depth buffer
 VERSION = 1                   # the version of the registers' meaning that this library is written for
 RAST_SCISSOR_MIN = RAST + 0x60  # the scissor rectangle: [10:0] its left column, [26:16] its top row
 RAST_SCISSOR_MAX = RAST + 0x64  #   [10:0] the first column right of it, [26:16] the first row below it
-RAST_TEX2_BASE = RAST + 0x78  # the second texture, a light map: its address
-RAST_TEX2_SIZE = RAST + 0x7C  #   its size, format and clamping as in RAST_TEX_SIZE; and the two bits below
+RAST_TEX2_BASE = RAST + 0x78  # the second texture: its address
+RAST_TEX2_SIZE = RAST + 0x7C  #   its size, format and clamping as in RAST_TEX_SIZE; and the bits below
 SCISSOR_ALL = 1024 << 16 | 1024   # RAST_SCISSOR_MAX for no scissor rectangle (with RAST_SCISSOR_MIN 0)
 ALPHA_FUNC_SHIFT = 8          #   (the DEPTH_FUNCS, numbered the same)
 
@@ -321,7 +323,8 @@ TEX_FORMAT_SHIFT = 9
 TEX_CLAMP_U = 1 << 11  # RAST_TEX_SIZE: u is clamped at the texture's edges, not wrapped around
 TEX_CLAMP_V = 1 << 12  #   and v
 TEX2_FILTER = 1 << 13  # RAST_TEX2_SIZE: bilinear filtering of the second texture
-TEX2_TWICE = 1 << 14   #   and twice the product of the two
+TEX2_COMBINE_SHIFT = 14  #   and how the two are combined: the place in this list
+COMBINES = ("modulate", "modulate2x", "add", "add_signed")
 FLAG_DIR = 1         # first parameter word: the long edge is the right one
 
 SUB = 16             # vertex positions are in 1/SUB of a pixel
@@ -858,8 +861,8 @@ class Textures:
     them than the FPGA's texture cache keeps (CACHE_BLOCKS; see `crowded`),
     no two want the same place there.
 
-    Where pixels have two textures (Raster.light_map), each of the two has
-    half of the cache. `light=True` says of a texture that it is for that:
+    Where pixels have two textures (Raster.texture2), each of the two has
+    half of the cache. `second=True` says of a texture that it is for that:
     only `crowded` asks. Textures of the same kind are best put in one after
     the other, not the two kinds in turn."""
 
@@ -867,9 +870,9 @@ class Textures:
         self.raster = raster
         self.start = self.next = -(-start // TEX_BLOCK) * TEX_BLOCK
         self.all = []
-        self.lights = []        # those of them that are light maps
+        self.seconds = []       # those of them that are for Raster.texture2
 
-    def room(self, size, levels=True, format="rgb565", light=False):
+    def room(self, size, levels=True, format="rgb565", second=False):
         """Room for a texture of `size` texels a side, or of (width,
         height), and with `levels` its mip levels. Nothing is written:
         for a texture that is drawn (Raster.target, Raster.make_levels)."""
@@ -877,11 +880,11 @@ class Textures:
         texture = Texture(self.next, width if width == height else (width, height), bool(levels), format)
         self.next += texture_room(size, levels)
         self.all.append(texture)
-        if light:
-            self.lights.append(texture)
+        if second:
+            self.seconds.append(texture)
         return texture
 
-    def add(self, rows, size=None, levels=True, format="rgb565", premultiplied=False, light=False):
+    def add(self, rows, size=None, levels=True, format="rgb565", premultiplied=False, second=False):
         """Put a picture into the memory as a texture (rows of 16-bit
         words, or all the words in one list with `size`), with `levels`
         its mip levels after it, and tell the FPGA that texture words
@@ -895,7 +898,7 @@ class Textures:
         if format not in TEX_FORMATS:
             raise ValueError(f"a texel format is one of {', '.join(TEX_FORMATS)}")
         words = texture_words(rows, size, levels, format, premultiplied)
-        texture = self.room((len(rows[0]), len(rows)) if size is None else size, levels, format, light)
+        texture = self.room((len(rows[0]), len(rows)) if size is None else size, levels, format, second)
         self.raster.link.mem_write(texture.base, words)
         self.raster.textures_changed()
         return texture
@@ -909,18 +912,18 @@ class Textures:
     def crowded(self):
         """True if the textures are more than the FPGA's texture cache keeps
         at a time: some then share a place, and drawing with both in turn
-        fetches them again and again. It is slower, never wrong. With light
-        maps among them: if either kind is that for its half of the cache,
+        fetches them again and again. It is slower, never wrong. With some
+        for texture2() among them: if either kind is that for its half of the cache,
         as it is where both are drawn on the same pixels."""
         def share(textures, places):
             blocks = [n for texture in textures for n in range(
                 texture.base // TEX_BLOCK, (texture.base + texture_room(texture.size, texture.levels)) // TEX_BLOCK)]
             return len({n % places for n in blocks}) < len(blocks)
 
-        if not self.lights:
+        if not self.seconds:
             return self.blocks > CACHE_BLOCKS
-        walls = [texture for texture in self.all if texture not in self.lights]
-        return share(walls, CACHE_BLOCKS // 2) or share(self.lights, CACHE_BLOCKS // 2)
+        firsts = [texture for texture in self.all if texture not in self.seconds]
+        return share(firsts, CACHE_BLOCKS // 2) or share(self.seconds, CACHE_BLOCKS // 2)
 
 
 # The submission formats, how a triangle is sent: as edge parameters and each
@@ -1094,7 +1097,7 @@ def has_blend_modes(link):
 
 def has_two_textures(link):
     """Whether the design on the board can draw a second texture on every
-    pixel (Raster.light_map)."""
+    pixel (Raster.texture2)."""
     return "two_textures" in capabilities(link).has
 
 
@@ -1132,8 +1135,8 @@ class Raster:
         self._tex_levels = False
         self._tex_format = "rgb565"
         self._tex_clamp = (False, False)   # u, v: clamped at the texture's edges
-        self._light_size = None            # the second texture's (width, height); None: there is none
-        self._light_clamp = (False, False)
+        self._tex2_size = None            # the second texture's (width, height); None: there is none
+        self._tex2_clamp = (False, False)
         self._mip = 0        # what is added to the LOD, or None for no mip levels
         self._level = None   # the mip level to draw from whatever the size, see mip()
         self._drawn = False  # triangles have gone to a surface in Morton order: a texture has changed
@@ -1318,7 +1321,7 @@ class Raster:
         coordinates, (u, v) in texels; the distance from the eye, not nearer
         than near_plane() says. A vertex stays as it is until it is written
         again, and draw_indexed() draws triangles of them. `uvs2`, with
-        `uvs`: the texture coordinates in the light map (see light_map()),
+        `uvs`: the texture coordinates in the second texture (see texture2()),
         for a design that has two textures a pixel.
 
         With `ws` (perspective), u and v are within 2,048 texels of 0: they
@@ -1349,8 +1352,9 @@ class Raster:
         "fan", each with the first and the one before it. Returns how many.
 
         What is drawn goes by the attributes that the vertices were loaded
-        with: colours, the texture, perspective, the light map (if there is
-        one: see light_map()), each if all of them have it. Without colours every triangle has `color`, 16 bits.
+        with: colours, the texture, perspective, the second texture (if there
+        is one: see texture2()), each if all of them have it. Without colours
+        every triangle has `color`, 16 bits.
 
         `cull`: "cw" or "ccw", for back-face culling: triangles with that
         winding on the screen (clockwise or counter-clockwise, in the order
@@ -1369,14 +1373,14 @@ class Raster:
         shade = all(vert.colour is not None for vert in used)
         texture = all(vert.u is not None for vert in used)
         persp = texture and all(vert.w is not None for vert in used)
-        two = texture and self._light_size is not None and all(vert.u2 is not None for vert in used)
+        two = texture and self._tex2_size is not None and all(vert.u2 is not None for vert in used)
         mip = self._mip if texture and self._tex_levels else None
         if mip is not None and self._mode & MODE_TRILINEAR:
             mip -= 0.5                   # (see triangle())
         if texture:
             self._check_clamped([(vert.u / 65536, vert.v / 65536) for vert in used])
         if two:
-            self._check_clamped([(vert.u2 / 65536, vert.v2 / 65536) for vert in used], self._light_clamp)
+            self._check_clamped([(vert.u2 / 65536, vert.v2 / 65536) for vert in used], self._tex2_clamp)
         if not shade:
             self._set(RAST_COLOR, color & M16)
         self._set_mode((MODE_SHADE, MODE_TEXTURE, MODE_PERSP, MODE_MIP, MODE_TWO_TEXTURES),
@@ -1437,43 +1441,52 @@ class Raster:
     def _both_ways(clamp):
         return (bool(clamp), bool(clamp)) if isinstance(clamp, (bool, int)) else tuple(bool(c) for c in clamp)
 
-    def light_map(self, base, size=None, filter=True, twice=False, format="rgb565", clamp=False):
-        """A second texture on every pixel, for a light map: a coarse picture
-        of how much light falls on a surface. Triangles that are given a
-        second set of texture coordinates (`uvs2`) show the texture times
-        this one there: where it is white the texture is as it is, and
-        where it is black it is black. With `twice`, twice the product,
-        stopped at white: a grey in the middle is then about "as it is",
-        and white is twice as bright. Then as ever: times the triangle's
-        colour, fog, blending.
+    def texture2(self, base, size=None, filter=True, combine="modulate", format="rgb565", clamp=False):
+        """A second texture on every pixel. Triangles that are given a second
+        set of texture coordinates (`uvs2`) show the two combined, each of
+        red, green and blue by itself. `combine`:
+
+          "modulate"    their product: where this one is white the texture is
+                        as it is, where it is black it is black. Light maps
+          "modulate2x"  twice that, stopped at white: a grey in the middle is
+                        about "as it is", white twice as bright. Light maps
+                        that brighten too, detail textures
+          "add"         their sum, stopped at white: black changes nothing.
+                        Glows, reflections
+          "add_signed"  their sum less a half: a grey in the middle is about
+                        "as it is", darker takes away, brighter adds. Detail
+
+        Then as ever: times the triangle's colour, fog, blending.
 
         `base` is a Texture, or an address with `size`, as for texture(). It
         needs no mip levels: they are not used. `filter`: bilinear filtering
         of this one, whatever filter() says of the other; `format`
         and `clamp` as for texture(). Its alpha is not used.
 
-        None in the place of `base`: no light map (as it is at first); `uvs2`
+        None in the place of `base`: no second texture (as it is at first); `uvs2`
         are then not looked at. Triangles without `uvs2` are drawn as ever,
         and cost what they did.
 
         For a design that has it: has_two_textures(link) says whether. When
         several light maps are parts of one texture, give each its first
-        texel again before the first, in both directions (docs/light-maps.md):
+        texel again before the first, in both directions (docs/two-textures.md):
         a coordinate can come out a sixteenth of a texel too small."""
+        if combine not in COMBINES:
+            raise ValueError(f"textures are combined by one of {', '.join(COMBINES)}")
         if base is None:
-            self._light_size = None
+            self._tex2_size = None
             return
         if isinstance(base, Texture):
             base, size, _levels, format = base
         width, height = sides(size)
         if base % TEX_BLOCK:
             raise ValueError(f"a texture's address is a multiple of {TEX_BLOCK}")
-        self._light_size, self._light_clamp = (width, height), self._both_ways(clamp)
+        self._tex2_size, self._tex2_clamp = (width, height), self._both_ways(clamp)
         self._set(RAST_TEX2_BASE, base)
         self._set(RAST_TEX2_SIZE, width.bit_length() - 1 | (height.bit_length() - 1) << 4
                   | TEX_FORMATS.index(format) << TEX_FORMAT_SHIFT
-                  | (TEX_CLAMP_U if self._light_clamp[0] else 0) | (TEX_CLAMP_V if self._light_clamp[1] else 0)
-                  | (TEX2_FILTER if filter else 0) | (TEX2_TWICE if twice else 0))
+                  | (TEX_CLAMP_U if self._tex2_clamp[0] else 0) | (TEX_CLAMP_V if self._tex2_clamp[1] else 0)
+                  | (TEX2_FILTER if filter else 0) | COMBINES.index(combine) << TEX2_COMBINE_SHIFT)
 
     def _set_tex_size(self):
         width, height = self._tex_size
@@ -1489,9 +1502,9 @@ class Raster:
             return None
         return tuple(None if clamped else side for side, clamped in zip(self._tex_size, self._tex_clamp))
 
-    def _light_wrap(self):
-        """The same for the light map."""
-        return tuple(None if clamped else side for side, clamped in zip(self._light_size, self._light_clamp))
+    def _tex2_wrap(self):
+        """The same for the second texture."""
+        return tuple(None if clamped else side for side, clamped in zip(self._tex2_size, self._tex2_clamp))
 
     def _check_clamped(self, uvs, clamp=None):
         for at, clamped in enumerate(self._tex_clamp if clamp is None else clamp):
@@ -1745,8 +1758,8 @@ class Raster:
         the eye, and the texture is drawn in perspective; without it, as on
         a triangle that faces the viewer. A texture that has its mip levels
         is drawn with them (see mip()). `uvs2` with `uvs` gives each vertex's
-        coordinates in the light map, (u, v) in texels of that: see
-        light_map().
+        coordinates in the second texture, (u, v) in texels of that: see
+        texture2().
 
         `cull`: "cw" or "ccw", for back-face culling, as in draw_indexed():
         a triangle whose vertices a, b, c go that way round on the screen
@@ -1771,7 +1784,7 @@ class Raster:
             colors = [tuple(round(part) for part in colour) for colour in colors]
         if uvs is not None:
             uvs = [tuple(round(part * 256) / 256 for part in uv) for uv in uvs]
-        if uvs is None or self._light_size is None:
+        if uvs is None or self._tex2_size is None:
             uvs2 = None
         if uvs2 is not None:
             uvs2 = [tuple(round(part * 256) / 256 for part in uv) for uv in uvs2]
@@ -1787,10 +1800,10 @@ class Raster:
         if uvs is not None:
             self._check_clamped(uvs)
         if uvs2 is not None:
-            self._check_clamped(uvs2, self._light_clamp)
+            self._check_clamped(uvs2, self._tex2_clamp)
         words = triangle_words(*verts, colors, uvs, self.height, ws, self._wrap(), mip,
                                bool(self._mode & MODE_EDGE_SETUP), bool(self._mode & MODE_ATTR_SETUP),
-                               uvs2, self._light_wrap() if uvs2 is not None else None)
+                               uvs2, self._tex2_wrap() if uvs2 is not None else None)
         if words is None:
             return False
         if self._indexed:
@@ -1801,7 +1814,7 @@ class Raster:
                 us, vs, near = persp_vertices(uvs, ws, self._wrap())
                 uvs = list(zip(us, vs))
                 if uvs2 is not None:
-                    uvs2 = list(zip(*persp_vertices(uvs2, ws, self._light_wrap())[:2]))
+                    uvs2 = list(zip(*persp_vertices(uvs2, ws, self._tex2_wrap())[:2]))
             self._load_vertices(self._next, [make_vertex(verts[i], colors[i] if colors is not None else None,
                                                 uvs[i] if uvs is not None else None, near[i],
                                                 uvs2[i] if uvs2 is not None else None) for i in range(3)])
@@ -1811,7 +1824,7 @@ class Raster:
         if mip is not None and self._level is not None and ws is None:
             # Without perspective the FPGA's LOD is (this word + 96) / 16:
             # the whole part, and the sixteenths for trilinear filtering.
-            # (It is the list's last word, or the last before the light map's twelve.)
+            # (It is the list's last word, or the last before the second texture's twelve.)
             words[-1 if uvs2 is None else -13] = (round(16 * self._level) - 96) & M16
         if colors is None:
             self._set(RAST_COLOR, color & M16)
@@ -2758,10 +2771,10 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
             elif two_textures and pick < 0.50:
                 # A second texture, or none: words of the same random ones.
                 if rng.random() < 0.2:
-                    r.light_map(None)
+                    r.texture2(None)
                 else:
-                    r.light_map(texture_at + TEX_BLOCK * rng.randrange(1024), (1 << rng.randrange(8), 1 << rng.randrange(8)),
-                                filter=rng.random() < 0.7, twice=rng.random() < 0.4, format=rng.choice(TEX_FORMATS),
+                    r.texture2(texture_at + TEX_BLOCK * rng.randrange(1024), (1 << rng.randrange(8), 1 << rng.randrange(8)),
+                                filter=rng.random() < 0.7, combine=rng.choice(COMBINES), format=rng.choice(TEX_FORMATS),
                                 clamp=(rng.random() < 0.4, rng.random() < 0.4))
             elif fmt == "indexed" and rng.random() < 0.25:
                 # Vertices that triangles share: loaded once, with any of

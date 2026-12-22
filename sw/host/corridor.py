@@ -1,4 +1,4 @@
-"""A corridor lit by light maps: a scene for docs/light-maps.md.
+"""A corridor lit by light maps: a scene for docs/two-textures.md.
 
     python sw/host/corridor.py --out corridor.png           # on the board, and its picture read back
     python sw/host/corridor.py --model --out corridor.png   # on the reference model: no board
@@ -95,7 +95,7 @@ SIDES = [lambda p, s=s: (W / 2 + 4) / FOCAL * p[2] + s * p[0] for s in (1, -1)] 
 def draw_corridor(r, scene, eye, bind, coordinates, clip=False, second=None):
     """The corridor seen from `eye` along it. `bind(texture)` chooses the
     texture, `coordinates(a, b, part)` gives u and v at a place of a surface,
-    and `second`, the same way, those in a second texture (Raster.light_map).
+    and `second`, the same way, those in a second texture (Raster.texture2).
     With `clip` the surfaces are clipped to the view and not only at the near
     plane: the rasteriser steps over what is beside the screen, a clock a
     pixel."""
@@ -266,7 +266,7 @@ def draw(link, show="both", eye=EYE, trilinear=False, clip=True, fmt="indexed", 
     scene = by_kind(corridor(len(TEXTURES)))
     textures = raster.Textures(r, 2 * W * H)
     walls = [textures.add(make()) for make in TEXTURES]
-    lights = textures.add(light_maps(scene), levels=False, light=True)
+    lights = textures.add(light_maps(scene), levels=False, second=True)
     g.clear(0)
     g.show()
     r.fog(False)
@@ -286,9 +286,9 @@ def draw(link, show="both", eye=EYE, trilinear=False, clip=True, fmt="indexed", 
 
     if show == "both" and one_pass:
         r.trilinear(trilinear)
-        r.light_map(lights)
+        r.texture2(lights)
         draw_all("walls with their light maps", lambda n: r.texture(walls[n]), lambda a, b, _part: (a, b), on_light_map)
-        r.light_map(None)
+        r.texture2(None)
         r.trilinear(False)
         return link.mem_read(0, W * H)
     if show in ("walls", "both"):

@@ -188,7 +188,7 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | ATT-07 | Perspective-correct colour | | | **Planned**, for later, with vertex alpha (decided 2026-12-21): colour through the per-pixel division like u and v. Three more multiplier blocks, no clocks a pixel, 30 to 55 clocks of setup more; 1/w then goes with perspective, not with texture, a seventh vertex combination |
 | ATT-08 | Specular colour (added after the texture) | | | **No?** |
 | ATT-09 | Fog amount per vertex | | | **No?** Fog is by depth, per pixel |
-| ATT-10 | Second set of texture coordinates u2, v2 | signed 16.16 texels | as u and v, with the same 1/w | **Planned** (2026-12-21): for light maps, `light-maps.md`. The triangle setup has them in a build with `TWO_TEXTURES`, which is off until the engine draws them |
+| ATT-10 | Second set of texture coordinates u2, v2 | signed 16.16 texels | as u and v, with the same 1/w | **Planned** (2026-12-21): for light maps and other mixes, `two-textures.md`. The triangle setup has them in a build with `TWO_TEXTURES`, which is off until the engine draws them |
 
 **Vertex combinations.** Which attributes a vertex has follows from the render state, not from
 a vertex format of its own:
@@ -221,7 +221,7 @@ Perspective has an effect only with texture.
 | ID | Item | Status | Notes |
 | --- | --- | --- | --- |
 | TEX-01 | One texture unit | **Done** | |
-| TEX-02 | Two textures a pixel, through the one texture unit | **Planned** | For light maps: `light-maps.md`, designed 2026-12-21; in the reference model and the library; of the FPGA the cache (TEX-34) and the triangle setup (ATT-10), not the drawing. A pixel visits the unit twice; the second texture has no mip levels. Until that date this line read "two or more texture units"; those are TEX-33 now. Meanwhile a light map is a second pass with the multiplying blend mode (BLD-10) |
+| TEX-02 | Two textures a pixel, through the one texture unit | **Planned** | For light maps, glows, detail: `two-textures.md`, designed 2026-12-21; in the reference model and the library; of the FPGA the cache (TEX-34) and the triangle setup (ATT-10), not the drawing. A pixel visits the unit twice; the second texture has no mip levels. Until that date this line read "two or more texture units"; those are TEX-33 now. Meanwhile a light map is a second pass with the multiplying blend mode (BLD-10) |
 | TEX-33 | A second texture unit, working in the same clock | **No?** | Added 2026-12-21, split off from TEX-02. One clock a pixel in place of two; clocks are not what is short. It could follow TEX-02 with the same registers and vertices |
 | TEX-03 | Sizes 1 to 256 a side, powers of two, not only square | **Done** | `RAST_TEX_SIZE` |
 | TEX-04 | Sizes above 256 | **No?** | The per-pixel division gives 8 bits of texel |
@@ -252,8 +252,8 @@ Perspective has an effect only with texture.
 | TEX-29 | Upload | **Done** | Block write to `MEM_DATA`, 150,000 words a second |
 | TEX-30 | Mip levels made | **Done** | By the library on the PC |
 | TEX-31 | Texture cache, flushed by command after a change | **Done** | `RAST_CTRL` bit 1 |
-| TEX-34 | Texture cache split in two halves, one for each texture, while two are on | **Planned** | Added 2026-12-21, with TEX-02. The cache itself can do it; nothing asks it to yet. No block RAM more; one texture still has all of it. Measured on the model against a shared cache: `light-maps.md` |
-| TEX-35 | Two textures combined: their product, or twice their product stopped at white | **Planned** | Added 2026-12-21, with TEX-02. Others would go with TEX-26 |
+| TEX-34 | Texture cache split in two halves, one for each texture, while two are on | **Planned** | Added 2026-12-21, with TEX-02. The cache itself can do it; nothing asks it to yet. No block RAM more; one texture still has all of it. Measured on the model against a shared cache: `two-textures.md` |
+| TEX-35 | Two textures combined: modulate, modulate 2x, add, add signed | **Planned** | Added 2026-12-21, with TEX-02; the two sums the same day. A mix by the second texture's alpha is not in it; room is kept for it |
 | TEX-32 | Cube maps, 3D textures, projected textures, bump maps | **No?** | |
 
 ## 8. Fog
@@ -345,9 +345,9 @@ scissor rectangle; clamp addressing for each of u and v; a capability and versio
 
 **Planned:** vertex alpha (ATT-06, BLD-09) and, with it, perspective-correct colour (ATT-07);
 640x480 with its depth buffer (TGT-04, DEP-07); a faster link (CMD-08); 10,000 triangles a
-frame with overlapping setup (SPD-08, SPD-09, SPD-12); more pixels a clock (SPD-10); light maps, a
+frame with overlapping setup (SPD-08, SPD-09, SPD-12); more pixels a clock (SPD-10); a
 second texture on a pixel, with the texture cache split between the two (TEX-02, TEX-34, TEX-35,
-ATT-10, VTX-07 to VTX-10; designed in `light-maps.md`).
+ATT-10, VTX-07 to VTX-10; designed in `two-textures.md`).
 
 **Missing**, in the order proposed for the plan:
 
@@ -401,7 +401,7 @@ None of them is reached by the library, the demos or the checks as they are.
 | DEF-08 | A filtered pixel at a clamped edge (TEX-12) still reads the texel of the opposite edge, with a weight of 0: on textures above 8x8 a cache block can be fetched for nothing | **Open** | `hist/2026-12-21-scissor-and-clamp.md`. Not measured. Two more bits through the pixel queue would stop the neighbour at the edge |
 | DEF-09 | A target of more than 76,800 pixels has no depth beyond that many (LIM-02): pixels there are drawn as if the depth test were off, and nothing says so | **Open** | The model does the same, so it is defined. Since CMD-05 a program can read the buffer's size (`RAST_DEPTH_WORDS`); the library does not yet hold a target against it. Goes with DEP-07 |
 | DEF-10 | The index stream is not only indices: with texture and mip levels on, a word of LOD base follows each index that completes a triangle, so its layout depends on the mode | **Open** | `command-stream.md`, rough edge 2. GEO-18 removes it |
-| DEF-11 | What a triangle covers left or right of the target costs a clock a pixel (TGT-12), which a scene with walls beside the eye has much of: a corridor clipped at the near plane only took 527,000 clocks for 76,800 pixels, and 149,000 clipped to the view | **Open** | `light-maps.md`, "The reference, measured". The program clips to the view's sides meanwhile (`sw/host/corridor.py`). In the FPGA the interpolants would have to jump to the target's edge: a product for each |
+| DEF-11 | What a triangle covers left or right of the target costs a clock a pixel (TGT-12), which a scene with walls beside the eye has much of: a corridor clipped at the near plane only took 527,000 clocks for 76,800 pixels, and 149,000 clipped to the view | **Open** | `two-textures.md`, "The reference, measured". The program clips to the view's sides meanwhile (`sw/host/corridor.py`). In the FPGA the interpolants would have to jump to the target's edge: a product for each |
 
 The review's list of where a fault could hide with every test passing (verification gaps,
 not defects) is in `review-2026-12-19.md` and has no references here yet.

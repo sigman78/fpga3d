@@ -18,7 +18,7 @@
 // Which blocks are there. The cache keeps 2**SETS blocks, each in a place
 // of its own. The lowest SETS - 1 bits of a place's number are the block's;
 // the top bit comes with the lookup (`lk_top`), and the user chooses what
-// it is (docs/light-maps.md):
+// it is (docs/two-textures.md):
 //
 //   the next bit of the block's number   the cache is one: a block can be in
 //                                        one place only

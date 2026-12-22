@@ -36,8 +36,10 @@ sentences around the terms.
 | rejected | Not drawn and not counted: degenerate, or no pixel row of the surface between its top and bottom vertex | nothing to draw |
 | mip level, mip chain | A texture's half-size copies, down to 1x1 | smaller copies |
 | LOD, LOD base | Level of detail: which mip level a pixel is drawn from. The LOD base is the per-triangle word (signed, sixteenths of a level) that the per-pixel LOD is counted from | level, the level's base, the level's word |
-| light map | A coarse second texture that says how much light falls on a surface; the pixel is the product of the two textures. Planned: `light-maps.md` | (new) |
-| visit (of the texture unit) | One pass of a pixel through the texture unit, a clock each: one normally, two with trilinear filtering (one a mip level), one more for a light map | "goes through twice" |
+| second texture | The other of a pixel's two textures, with texture coordinates of its own, u2 and v2 (`RAST_TEX2_*`). Planned: `two-textures.md` | "light map", which is one use of it |
+| combine mode | How a pixel's two textures become one colour: modulate (their product), modulate 2x, add, add signed. Not the blend mode, which is about the framebuffer | "once", "twice" |
+| light map | A coarse second texture that says how much light falls on a surface, combined by modulate | (new) |
+| visit (of the texture unit) | One pass of a pixel through the texture unit, a clock each: one normally, two with trilinear filtering (one a mip level), one more for a second texture | "goes through twice" |
 | bilinear filtering | A texel is the weighted mean of the four around the sample point | a mix of four texels |
 | trilinear filtering | Bilinear in two adjacent mip levels, and the weighted mean of those | a mix of two levels |
 | Morton order | A surface's pixels addressed by interleaved x and y bits, as textures are stored | a texture's order |

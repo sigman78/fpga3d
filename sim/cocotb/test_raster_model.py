@@ -2500,7 +2500,7 @@ def test_texture_calls():
             r.texture(wrong, 16)
     assert link.sent == before
     r.texture(0x40040, 16)
-    assert model.wall.base == 0x40040 and link.read(raster.RAST_TEX_BASE) == 0x40040
+    assert model.tex1.base == 0x40040 and link.read(raster.RAST_TEX_BASE) == 0x40040
     del link.sent[:]
     r.textures_changed()
     assert link.sent == [(raster.RAST_CTRL - raster.RAST, raster.CTRL_FLUSH_TEX)] and raster.CTRL_FLUSH_TEX == rm.CTRL_FLUSH_TEX == 2
@@ -2547,10 +2547,10 @@ def test_textures_one_after_the_other():
 
     # A Texture is taken where an address and a size were.
     r.texture(tiles, filter=True)
-    assert (model.wall.base, model.wall.nu, model.wall.nv, model.wall.levels) == (tiles.base, 6, 6, False)
+    assert (model.tex1.base, model.tex1.nu, model.tex1.nv, model.tex1.levels) == (tiles.base, 6, 6, False)
     assert model.mode & rm.MODE_FILTER
     r.texture(crate)
-    assert (model.wall.base, model.wall.nu, model.wall.nv, model.wall.levels) == (crate.base, 4, 4, True)
+    assert (model.tex1.base, model.tex1.nu, model.tex1.nv, model.tex1.levels) == (crate.base, 4, 4, True)
 
     # As many 64 x 64 textures with their mip levels as the texture cache has
     # blocks for: 11 of 86 blocks fit with those above, the twelfth does not.
@@ -2744,7 +2744,7 @@ def test_a_drawn_texture_and_its_mip_levels():
     assert not model.mode & rm.MODE_FILTER and model.mode & rm.MODE_DEPTH_TEST and model.mode & rm.MODE_DEPTH_WRITE
     assert model.depth == [0] * len(model.depth)
     r.depth(test=False, write=False)
-    assert (model.wall.base, model.wall.nu, model.wall.nv, model.wall.levels) == (first.base, 4, 4, False)
+    assert (model.tex1.base, model.tex1.nu, model.tex1.nv, model.tex1.levels) == (first.base, 4, 4, False)
     assert (r._mip, r._level, r._tex_size, r._tex_levels) == (1.5, None, (16, 16), False)
 
     # Back to the screen: flushed once more only if something was drawn into a texture since.
@@ -3224,9 +3224,9 @@ def test_not_square_drawn_and_placed():
     with pytest.raises(ValueError):
         r.texture(0x8000, (8, 3))
     r.texture(strip, filter=True)
-    assert (model.wall.base, model.wall.nu, model.wall.nv, model.wall.levels) == (strip.base, 6, 1, False)
+    assert (model.tex1.base, model.tex1.nu, model.tex1.nv, model.tex1.levels) == (strip.base, 6, 1, False)
     r.texture(banner)
-    assert (model.wall.base, model.wall.nu, model.wall.nv, model.wall.levels) == (banner.base, 5, 3, True)
+    assert (model.tex1.base, model.tex1.nu, model.tex1.nv, model.tex1.levels) == (banner.base, 5, 3, True)
 
     flush = (raster.RAST_CTRL - raster.RAST, raster.CTRL_FLUSH_TEX)
     for size in ((16, 4), (2, 8), (32, 1), (1, 4), (8, 16)):
@@ -3258,7 +3258,7 @@ def test_not_square_drawn_and_placed():
             w, h = cw, ch
         assert at + 1 == drawn.base + rm.pyramid_words(width.bit_length() - 1, height.bit_length() - 1)
         assert (model.dst_base, model.dst_w, model.dst_h) == (drawn.base, width, height) and r.morton
-        assert (model.wall.base, model.wall.nu, model.wall.nv, model.wall.levels) \
+        assert (model.tex1.base, model.tex1.nu, model.tex1.nv, model.tex1.levels) \
             == (first.base, width.bit_length() - 1, height.bit_length() - 1, False)
         assert r._tex_size == size
 
@@ -4018,7 +4018,7 @@ def test_texel_formats():
         rows[0][:4] = [0xFFFF, 0x0000, 0x8000, 0x7FFF]
         texture = textures.add(rows, levels=False, format=name)
         r.texture(texture, filter=False)
-        assert texture.format == name and model.wall.format == number
+        assert texture.format == name and model.tex1.format == number
         assert link.read(raster.RAST_TEX_SIZE) == 0x33 | number << 9
         for y in range(8):
             for x in range(8):
@@ -4218,8 +4218,8 @@ def test_mip_levels_of_a_texture_with_alpha():
     r.alpha_test("less", 10)
     r.make_levels(plain)
     assert mem[plain.base + 64 + 16 + 4] == 0xFFFF                      # the last level was drawn
-    assert link.read(raster.RAST_ALPHA_TEST) == 1 << 8 | 10 and model.wall.format == rm.TEX_ARGB4444
-    assert model.wall.base == other.base
+    assert link.read(raster.RAST_ALPHA_TEST) == 1 << 8 | 10 and model.tex1.format == rm.TEX_ARGB4444
+    assert model.tex1.base == other.base
 
 
 
@@ -4242,8 +4242,8 @@ def test_the_corridor_with_light_maps_in_two_passes(clip):
     assert sum(both) < 0.8 * sum(walls)
 
 
-# ---- a second texture on a pixel: light maps ------------------------------------
-# (docs/light-maps.md. What the first texture does is tested above; so the
+# ---- a second texture on a pixel ------------------------------------------------
+# (docs/two-textures.md. What the first texture does is tested above; so the
 # second is mostly held against that: a white one must change nothing, and
 # over a white first one it must look as it does drawn by itself.)
 TWO = rm.MODE_TEXTURE | rm.MODE_TWO_TEXTURES
@@ -4288,11 +4288,11 @@ def test_a_white_second_texture_changes_nothing(persp):
             light = dict(size=(1 << again.randrange(4), 1 << again.randrange(3)), filter=again.random() < 0.5,
                          format=again.choice(raster.TEX_FORMATS), clamp=(again.random() < 0.5, again.random() < 0.5))
             if second:
-                r.light_map(0x10000, **light)
+                r.texture2(0x10000, **light)
             for _ in range(3):
                 points = [(again.uniform(-10, 50), again.uniform(-10, 40), again.randrange(65536)) for _ in range(3)]
                 more = {"uvs": [(again.uniform(-90, 90), again.uniform(-90, 90)) for _ in range(3)]}
-                more["uvs2"] = [(again.uniform(-60, 60), again.uniform(-60, 60)) for _ in range(3)]     # not looked at without a light map
+                more["uvs2"] = [(again.uniform(-60, 60), again.uniform(-60, 60)) for _ in range(3)]     # not looked at without a second texture
                 if again.random() < 0.5:
                     more["colors"] = [[again.randrange(256) for _ in range(3)] for _ in range(3)]
                 if persp:
@@ -4329,7 +4329,7 @@ def test_the_second_texture_is_drawn_as_the_first_would_be(persp):
             r.trilinear(again.random() < 0.5)
             if second:
                 r.texture(0x20000, **walls)
-                r.light_map(0x4000, **given)
+                r.texture2(0x4000, **given)
             else:
                 r.texture(0x4000, **given)
             for _ in range(3):
@@ -4347,8 +4347,8 @@ def test_the_second_texture_is_drawn_as_the_first_would_be(persp):
 
 @once
 def test_the_product_of_two_textures():
-    """Every 16-bit part of the one with every part of the other, once and
-    twice; then the pixel's colour; and the alpha is the first one's."""
+    """Every 16-bit part of the one with every part of the other, combined in
+    each of the four ways; then the pixel's colour; and the alpha is the first one's."""
     mem, model, link, r = setup(64, 64)
     r.dither(False)
     r.depth(False, False)
@@ -4358,24 +4358,27 @@ def test_the_product_of_two_textures():
     link.mem_write(0x4000, raster.texture_words([[(x >> 1) << 11 | x << 5 | (x >> 1) for x in range(64)]] * 64, levels=False))
     link.mem_write(0x8000, raster.texture_words([[(y >> 1) << 11 | y << 5 | (y >> 1)] * 64 for y in range(64)], levels=False))
     r.texture(0x4000, 64, filter=False)
-    for twice in (False, True):
+    ways = {"modulate": lambda a, b: a * (b + 1) // 256, "modulate2x": lambda a, b: a * (b + 1) // 128,
+            "add": lambda a, b: a + b, "add_signed": lambda a, b: a + b - 128}
+    assert tuple(ways) == raster.COMBINES
+    for combine, way in ways.items():
         for color in (0xFFFF, 0x7BEF):
-            r.light_map(0x8000, 64, filter=False, twice=twice)
+            r.texture2(0x8000, 64, filter=False, combine=combine)
             r.triangle(*square, uvs=[(0, 0), (128, 0), (0, 128)], uvs2=[(0, 0), (128, 0), (0, 128)], color=color)
             whole = [up5(color >> 11), up6(color >> 5 & 63), up5(color & 31)]
             for y in range(64):
                 for x in range(64):
                     first, second = (up5(x >> 1), up6(x), up5(x >> 1)), (up5(y >> 1), up6(y), up5(y >> 1))
-                    both = [min(255, a * (b + 1) // (128 if twice else 256)) for a, b in zip(first, second)]
+                    both = [min(255, max(0, way(a, b))) for a, b in zip(first, second)]
                     red, green, blue = (part * (c + 1) // 256 for part, c in zip(both, whole))
-                    assert mem[y * 64 + x] == (red >> 3) << 11 | (green >> 2) << 5 | blue >> 3, (x, y, twice, color)
+                    assert mem[y * 64 + x] == (red >> 3) << 11 | (green >> 2) << 5 | blue >> 3, (x, y, combine, color)
     # Alpha: opaque under a transparent second texture, transparent under an opaque one.
     r.alpha_test()
     for first, second, passes in ((0xFFFF, 0x0FFF, True), (0x0FFF, 0xFFFF, False)):
         link.mem_write(0x4000, [first])
         link.mem_write(0x8000, [second])
         r.texture(0x4000, 1, format="argb4444")
-        r.light_map(0x8000, 1, format="argb4444")
+        r.texture2(0x8000, 1, format="argb4444")
         before = model.counters[rm.WRITTEN]
         r.triangle(*square, uvs=[(0, 0)] * 3, uvs2=[(0, 0)] * 3)
         assert (model.counters[rm.WRITTEN] - before == 64 * 64) == passes
@@ -4437,12 +4440,12 @@ def test_the_second_textures_registers():
         assert model.read(addr) == 0 or addr == rm.MODE
         model.write(addr, value)
         today.write(addr, value)
-    assert model.read(rm.TEX2_BASE) == 0xFFFFC0 and model.read(rm.TEX2_SIZE) == 0x7E88 and model.read(rm.MODE) == 0x3FFF
+    assert model.read(rm.TEX2_BASE) == 0xFFFFC0 and model.read(rm.TEX2_SIZE) == 0xFE88 and model.read(rm.MODE) == 0x3FFF
     assert today.read(rm.TEX2_BASE) == today.read(rm.TEX2_SIZE) == 0 and today.read(rm.MODE) == 0x1FFF
     assert today.read(rm.CAPS) == 1 << 24 | 0x1FF and "two_textures" not in raster.capabilities(ModelLink(today)).has
     assert model.read(rm.TEX_SIZE) == model.read(rm.TEX_BASE) == 0 and model.read(0x74) == 0
     model.write(rm.TEX_SIZE, 0x166)
-    assert model.read(rm.TEX2_SIZE) == 0x7E88
+    assert model.read(rm.TEX2_SIZE) == 0xFE88
 
 
 @once
@@ -4478,10 +4481,10 @@ def test_the_split_texture_cache():
     r.texture(0x40000, 8, levels=True, filter=True)
     r.trilinear()
     r.mip(level=0.5)
-    r.light_map(0x40000 + 1024 * rm.TEX_BLOCK, 8)
+    r.texture2(0x40000 + 1024 * rm.TEX_BLOCK, 8)
     r.triangle(*square, uvs=uvs, uvs2=uvs)
     pixels = model.counters[rm.PIXELS]
-    # Each pixel: its own mip level, the next, then the light map, in that order; three blocks are all there is.
+    # Each pixel: its own mip level, the next, then the second texture, in that order; three blocks are all there is.
     assert [half for half, _blocks in asked] == [0, 0, 1] * pixels and pixels > 20
     assert model.fetched == [4096, 4097, 5120] and r.fetches() == 3
     r.triangle(*square, uvs=uvs)                                        # one texture again: its blocks are where they were
@@ -4489,15 +4492,15 @@ def test_the_split_texture_cache():
 
 
 def test_two_textures_and_the_library():
-    """The library's side: levels of a texture are drawn without the light
-    map; no light map, no second texture; what is refused; and Textures
+    """The library's side: levels of a texture are drawn without the
+    second one; none given, none drawn; what is refused; and Textures
     counts the two kinds apart."""
     mem, model, link, r = setup(64, 48)
     textures = raster.Textures(r, 64 * 48)
     wall = textures.add([[(x * y) & 0xFFFF for x in range(16)] for y in range(16)])
-    light = textures.add([[0x1234] * 8] * 8, levels=False, light=True)
+    light = textures.add([[0x1234] * 8] * 8, levels=False, second=True)
     want = [mem[wall.base + n] for n in range(rm.pyramid_words(4))]
-    r.light_map(light)
+    r.texture2(light)
     r.texture(wall)
     corner = ((0, 0, 0), (40, 0, 0), (0, 40, 0))
     r.triangle(*corner, uvs=[(0, 0), (16, 0), (0, 16)], uvs2=[(0, 0), (8, 0), (0, 8)])
@@ -4507,14 +4510,16 @@ def test_two_textures_and_the_library():
     r.make_levels(drawn)
     assert model.mode & rm.MODE_TWO_TEXTURES
     levels = [mem[drawn.base + n] for n in range(256, rm.pyramid_words(4))]
-    r.light_map(None)
+    r.texture2(None)
     r.make_levels(drawn)
     assert levels == [mem[drawn.base + n] for n in range(256, rm.pyramid_words(4))]
     r.triangle(*corner, uvs=[(0, 0), (16, 0), (0, 16)], uvs2=[(0, 0), (8, 0), (0, 8)])
     assert not model.mode & rm.MODE_TWO_TEXTURES
     with pytest.raises(ValueError):
-        r.light_map(0x4001, 8)
-    r.light_map(light, clamp=True)
+        r.texture2(0x4001, 8)
+    with pytest.raises(ValueError):
+        r.texture2(light, combine="subtract")
+    r.texture2(light, clamp=True)
     with pytest.raises(ValueError):
         r.triangle(*corner, uvs=[(0, 0), (16, 0), (0, 16)], uvs2=[(0, 0), (3000, 0), (0, 8)])
 
@@ -4522,8 +4527,8 @@ def test_two_textures_and_the_library():
     for _ in range(5):
         textures.room(64)                                             # 86 blocks each
     assert not textures.crowded
-    light = textures.room(128, levels=False, light=True)              # 256
-    assert not textures.crowded and textures.blocks == 5 * 86 + 256 and textures.lights == [light]
+    light = textures.room(128, levels=False, second=True)              # 256
+    assert not textures.crowded and textures.blocks == 5 * 86 + 256 and textures.seconds == [light]
     textures.room(64)                                                 # 516 for the walls
     assert textures.crowded and textures.blocks <= 1024
 

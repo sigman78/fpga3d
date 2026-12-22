@@ -106,7 +106,7 @@ a product with its reading and writing takes seven clocks, there are six). Again
 clocks of edge setup and attribute setup that is little.
 
 As built: 25 clocks from the write with depth only, 31 with colours, 44 with u and v as
-well, and in perspective 90 to 120. (With two textures, `light-maps.md`, 12 more, or 36 in
+well, and in perspective 90 to 120. (With two textures, `two-textures.md`, 12 more, or 36 in
 perspective.) Two of them are registers that timing asked for: one
 after the bus, one after the vertex buffer.
 

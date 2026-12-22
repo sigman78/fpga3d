@@ -209,13 +209,13 @@ lowest 12: it is right for u and v below 4,096 texels either way.
 
 A second texture
 ----------------
-(docs/light-maps.md. The hardware does not draw it yet, though it can set a
+(docs/two-textures.md. The hardware does not draw it yet, though it can set a
 triangle up for it: a model made with `two_textures` off is without all of it.)
 
-With mode bit 13, and texture on, a pixel has a second texture, meant for a
-light map: a coarse picture of how much light falls on a surface. It has
-registers and texture coordinates of its own, u2 and v2, which are
-interpolated and divided as u and v are, by the same Q (S2 and T2).
+With mode bit 13, and texture on, a pixel has a second texture: a light map,
+a detail texture, a glow. It has registers and texture coordinates of its
+own, u2 and v2, which are interpolated and divided as u and v are, by the
+same Q (S2 and T2).
 
     TEX2_BASE   its address, a multiple of 64
     TEX2_SIZE   [3:0], [7:4] its width's and height's logarithms, [10:9] its
@@ -224,13 +224,16 @@ interpolated and divided as u and v are, by the same Q (S2 and T2).
                 it from level 0 whatever its LOD
                 [13] it has bilinear filtering (mode bit 5 is the first
                 texture's alone)
-                [14] twice the product
+                [15:14] the combine mode, below ([16] is 0: kept free for more)
 
 Each of red, green and blue of the first texture there, after filtering of
-either kind, is multiplied by the second one's:
+either kind, is combined with the second one's:
 
-    once     (first * (second + 1)) >> 8                 255 leaves the first as it is
-    twice    min(255, (first * (second + 1)) >> 7)
+    0  modulate      (first * (second + 1)) >> 8             255 leaves the first as it is
+    1  modulate 2x   min(255, (first * (second + 1)) >> 7)
+    2  add           min(255, first + second)                0 leaves the first as it is
+    3  add signed    first + second - 128, but not below 0 or above 255: 128 leaves
+                     the first as it is, less is darker and more is brighter
 
 and what comes out takes the place of the texture's colour in all that
 follows. The texture's alpha is the first one's; the second's is not used.
@@ -608,7 +611,8 @@ TEX_RGB565, TEX_ARGB1555, TEX_ARGB4444 = range(3)
 TEX_CLAMP_U = 1 << 11    # TEX_SIZE: u is clamped at the texture's edges, not wrapped around
 TEX_CLAMP_V = 1 << 12    #   and v
 TEX2_FILTER = 1 << 13    # TEX2_SIZE: bilinear filtering of the second texture
-TEX2_TWICE = 1 << 14     #   and twice the product
+TEX2_COMBINE_SHIFT = 14  #   and how the two are combined, two bits:
+COMBINE_MODULATE, COMBINE_MODULATE_2X, COMBINE_ADD, COMBINE_ADD_SIGNED = range(4)
 TEX_BLOCK = 64           # words the hardware fetches at a time; TEX_BASE is a multiple of it
 MODE_DEPTH_TEST = 1
 MODE_DEPTH_WRITE = 2
@@ -623,7 +627,7 @@ MODE_FOG = 512
 MODE_TRILINEAR = 1024    # with mip levels: trilinear filtering
 MODE_EDGE_SETUP = 2048      # edge setup: the list begins with the vertex positions
 MODE_ATTR_SETUP = 4096       # with that, attribute setup: the attributes are sent as they are at the vertices
-MODE_TWO_TEXTURES = 8192      # with texture: a second one, for a light map
+MODE_TWO_TEXTURES = 8192      # with texture: a second one
 MODE_MASK = 0x3FFF       # the bits that are kept (without a second texture: all but the last)
 TEX_BITS = 8             # the largest texture is 256 x 256
 
@@ -692,6 +696,16 @@ def to565(r, g, b, x, y, dither):
         t = BAYER[y & 3][x & 3]
         r, g, b = r - (r >> 5) + (t >> 1), g - (g >> 6) + (t >> 2), b - (b >> 5) + (t >> 1)
     return (r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)
+
+
+def combined(first, second, mode):
+    """A part of the first texture's colour and the same of the second's, 8
+    bits each, as one: by the combine mode of TEX2_SIZE."""
+    if mode == COMBINE_ADD:
+        return min(255, first + second)
+    if mode == COMBINE_ADD_SIGNED:
+        return max(0, min(255, first + second - 128))
+    return min(255, (first * (second + 1)) >> (7 if mode == COMBINE_MODULATE_2X else 8))
 
 
 def fog_weight(table, depth):
@@ -1091,8 +1105,8 @@ class RasterModel:
         `two_textures`: whether the design has a second texture on a pixel;
         the hardware of today has not."""
         self.has_two = two_textures
-        self.wall, self.light = TextureState(), TextureState()      # the texture, and the second one
-        self.light_bits = 0              # TEX2_FILTER, TEX2_TWICE
+        self.tex1, self.tex2 = TextureState(), TextureState()      # the texture, and the second one
+        self.tex2_bits = 0               # TEX2_FILTER, and the combine mode
         self.mem = mem
         self.rejected = 0                 # triangles rejected by edge setup (no register: for the tests)
         self.culled = 0                  # indexed triangles culled by their winding (the same)
@@ -1184,15 +1198,15 @@ class RasterModel:
         elif addr == FOG_TABLE:
             self.fog_table[(value >> 8) % FOG_ENTRIES] = value & 0xFF
         elif addr == TEX_BASE:
-            self.wall.base = value & MASK & -TEX_BLOCK
+            self.tex1.base = value & MASK & -TEX_BLOCK
         elif addr == TEX_SIZE:
-            self.wall.set_size(value, self.tex_bits)
-            self.wall.levels = bool(value & TEX_LEVELS)
+            self.tex1.set_size(value, self.tex_bits)
+            self.tex1.levels = bool(value & TEX_LEVELS)
         elif addr == TEX2_BASE and self.has_two:
-            self.light.base = value & MASK & -TEX_BLOCK
+            self.tex2.base = value & MASK & -TEX_BLOCK
         elif addr == TEX2_SIZE and self.has_two:
-            self.light.set_size(value, self.tex_bits)      # (bit 8 is not kept: it has no mip levels)
-            self.light_bits = value & (TEX2_FILTER | TEX2_TWICE)
+            self.tex2.set_size(value, self.tex_bits)      # (bit 8 is not kept: it has no mip levels)
+            self.tex2_bits = value & (TEX2_FILTER | 3 << TEX2_COMBINE_SHIFT)
         elif addr == SCISSOR_MIN:
             self.scissor_min = value & SCISSOR_MASK
         elif addr == SCISSOR_MAX:
@@ -1263,10 +1277,10 @@ class RasterModel:
             ALPHA_TEST: self.alpha_state,
             COLOR: self.color,
             FOG_COLOR: self.fog_color,
-            TEX_BASE: self.wall.base,
-            TEX_SIZE: self.wall.size_word() | (TEX_LEVELS if self.wall.levels else 0),
-            TEX2_BASE: self.light.base,
-            TEX2_SIZE: self.light.size_word() | self.light_bits,
+            TEX_BASE: self.tex1.base,
+            TEX_SIZE: self.tex1.size_word() | (TEX_LEVELS if self.tex1.levels else 0),
+            TEX2_BASE: self.tex2.base,
+            TEX2_SIZE: self.tex2.size_word() | self.tex2_bits,
             SCISSOR_MIN: self.scissor_min,
             SCISSOR_MAX: self.scissor_max,
             CAPS: VERSION << 24 | (CAPS_ALL if self.has_two else CAPS_ALL & ~CAP_TWO_TEXTURES),
@@ -1347,9 +1361,8 @@ class RasterModel:
                 other = self.texel(*points[1])
                 texel = [own + (((smaller - own) * frac) >> 4) for own, smaller in zip(texel, other)]
             if two_textures_on(self.mode):
-                light = self.texel(*self.light_point(here), light=True)
-                shift = 7 if self.light_bits & TEX2_TWICE else 8
-                texel = [min(255, (first * (second + 1)) >> shift) for first, second in zip(texel[:3], light)] + texel[3:]
+                other = self.texel(*self.second_point(here), second=True)
+                texel = [combined(a, b, self.tex2_bits >> TEX2_COMBINE_SHIFT) for a, b in zip(texel[:3], other)] + texel[3:]
         # The pixel's alpha, and the alpha test: the same three bits, for
         # the alpha against the reference value.
         alpha, ref = self.blend_state & 0xFF, self.alpha_state & 0xFF
@@ -1388,22 +1401,22 @@ class RasterModel:
         """A pixel's texture coordinates, from its interpolants: u, v and
         the mip level, as texel() takes them."""
         q = here[-1] if self.mode & MODE_PERSP else Q_ONE
-        last = self.last_level if self.mode & MODE_MIP and self.wall.levels else 0
+        last = self.last_level if self.mode & MODE_MIP and self.tex1.levels else 0
         return (*perspective(here[-3], here[-2], q), mip_level(q, self.params[P_LOD], last))
 
-    def light_point(self, here):
+    def second_point(self, here):
         """A pixel's second texture coordinates, u2 and v2."""
         return perspective(here[-5], here[-4], here[-1] if self.mode & MODE_PERSP else Q_ONE)
 
     @property
     def last_level(self):
         """The texture's last mip level, of one texel."""
-        return max(self.wall.nu, self.wall.nv)
+        return max(self.tex1.nu, self.tex1.nv)
 
     def two_levels(self):
         """Whether trilinear filtering is on: pixels take their texture
         colour from two mip levels."""
-        return bool(self.mode & MODE_TRILINEAR and self.mode & MODE_MIP and self.wall.levels)
+        return bool(self.mode & MODE_TRILINEAR and self.mode & MODE_MIP and self.tex1.levels)
 
     def texture_points(self, here):
         """The texture coordinates that a pixel's colour is taken from, each
@@ -1418,19 +1431,19 @@ class RasterModel:
         u, v = perspective(here[-3], here[-2], q)
         return [(u, v, own), (u, v, smaller)], frac
 
-    def filtered(self, light=False):
-        """Whether the texture (or with `light` the second one) has bilinear
+    def filtered(self, second=False):
+        """Whether the texture (or with `second` the second one) has bilinear
         filtering."""
-        return bool(self.light_bits & TEX2_FILTER if light else self.mode & MODE_FILTER)
+        return bool(self.tex2_bits & TEX2_FILTER if second else self.mode & MODE_FILTER)
 
-    def texels_around(self, u, v, level=0, light=False):
+    def texels_around(self, u, v, level=0, second=False):
         """The memory addresses of the texels that make the texture's colour
         at u, v (which count in sixteenths of a texel of level 0, as
         perspective() gives them) in the given level: upper left, upper right, lower left,
         lower right; and the fractions to weight them by. Without filtering
         only the upper left one counts, and the others are not given.
-        `light`: of the second texture."""
-        tex, filtered = self.light if light else self.wall, self.filtered(light)
+        `second`: of the second texture."""
+        tex, filtered = self.tex2 if second else self.tex1, self.filtered(second)
         ku, kv = level_sides(tex.nu, tex.nv, level)     # the level is 1 << ku by 1 << kv texels
         across, down = (1 << ku) - 1, (1 << kv) - 1
         u, v = u >> level, v >> level              # in sixteenths of this level's texels (as long as
@@ -1450,13 +1463,13 @@ class RasterModel:
         around = ((v0, u0), (v0, u1), (v1, u0), (v1, u1)) if filtered else ((v0, u0),)
         return [(tex.base + texel_place(tex.nu, tex.nv, level, x, y)) & MASK for y, x in around], fu, fv
 
-    def texel(self, u, v, level=0, light=False):
+    def texel(self, u, v, level=0, second=False):
         """The texture's red, green, blue and alpha (8 bits each; 255 for a
         texture without alpha) at u, v, which count in sixteenths of a texel
-        of level 0, taken from the given level; with `light` the second
+        of level 0, taken from the given level; with `second` the second
         texture's."""
-        where, fu, fv = self.texels_around(u, v, level, light)
-        tex_format = (self.light if light else self.wall).format
+        where, fu, fv = self.texels_around(u, v, level, second)
+        tex_format = (self.tex2 if second else self.tex1).format
         if len(where) == 1:
             return list(texel_parts(self._mem_read(where[0]), tex_format))
         t00, t01, t10, t11 = (texel_parts(self._mem_read(addr), tex_format) for addr in where)
@@ -1544,7 +1557,7 @@ class CachedRasterModel(RasterModel):
             for point in self.texture_points(here)[0]:
                 self.looked_up(self._blocks(self.texels_around(*point)[0]), 0 if two else None)
             if two:
-                self.looked_up(self._blocks(self.texels_around(*self.light_point(here), light=True)[0]), 1)
+                self.looked_up(self._blocks(self.texels_around(*self.second_point(here), second=True)[0]), 1)
         super()._pixel(x, row, here, shade, texture)
 
     @staticmethod

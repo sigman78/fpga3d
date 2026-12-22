@@ -1,4 +1,4 @@
-# Light maps, a second texture on a pixel: design
+# Two textures on a pixel: design
 
 *2026-12-21. A design, written before any model or hardware. The user's question was
 multitexturing "at least at form which will allow lightmaps Quake1 style - will it fit?"; the
@@ -9,18 +9,34 @@ are read off the code as it is; nothing of this has been synthesised. Since the 
 reference model and the library have it (step 2 of "The order of the work"); the FPGA has the cache
 and the triangle setup for it, not the drawing.*
 
+*On the same day the user asked not to name the whole after its first use ("let's not call
+multi-texture mode a lightmap because there are use cases or mixes"), and for two more ways to
+combine the two textures. Until then this file was `light-maps.md`, and entries in `hist/` and the
+worklog still call it that. Where the text below says wall and light map, that is the case it was
+designed and measured with: the first texture and the second.*
+
 *Items of `gpu-spec.md`: TEX-02 (two textures a pixel), ATT-10 (the second texture coordinates),
 TEX-34 (the split cache), TEX-35 (how the two are combined), VTX-07 to VTX-10.*
 
 ## In short
 
-- A pixel takes a texel of the wall's texture and one of a light map, and is their product.
+- A pixel takes a texel of a first texture and one of a second, and combines them: their product,
+  twice that, their sum, or their sum less a half.
 - There is still **one texture unit**. A pixel visits it twice, one clock after the other, as a
   pixel with trilinear filtering does today.
-- While two textures are on, **the texture cache is split**: 512 blocks for the wall, 512 for the
-  light map. While one is on it is what it is now, 1,024 blocks. No block RAM is added.
+- While two textures are on, **the texture cache is split**: 512 blocks for the first, 512 for the
+  second. While one is on it is what it is now, 1,024 blocks. No block RAM is added.
 - About 2.2 clocks a pixel (estimate, from trilinear filtering's 2.20 measured), against 3.7 for
   two passes with the multiplying blend mode (BLD-10), and the vertices are sent once, not twice.
+
+## What it is for
+
+| Use | Combine mode | |
+| --- | --- | --- |
+| Light map: how much light falls on a wall | modulate, modulate 2x | The case below |
+| Glow, reflection, a lamp's cone on a wall | add | |
+| Detail texture: a fine grain over a coarse picture | modulate 2x, add signed | Seen from near only: the second texture has no mip levels, so far away it would shimmer |
+| Decal, one ground turning into another | a mix by the second texture's alpha | Not in this design: that alpha is not used |
 
 ## What a light map is
 
@@ -165,31 +181,38 @@ textures on, that holds for 512 blocks of each kind; `crowded` has to count them
 | Register | Bits | |
 | --- | --- | --- |
 | `RAST_MODE` +0x0C | 13 | Two textures. Counts only with bit 4, texture |
-| `RAST_TEX2_BASE` +0x78 | 23:6 | The light map's address, a multiple of 64 |
+| `RAST_TEX2_BASE` +0x78 | 23:6 | The second texture's address, a multiple of 64 |
 | `RAST_TEX2_SIZE` +0x7C | 3:0, 7:4 | Its width and height, as powers of two |
 | | 8 | Not kept, reads 0: it has no mip levels |
 | | 10:9 | Its texel format, as in `RAST_TEX_SIZE`. Its alpha is not used |
 | | 12:11 | Clamp u2, clamp v2 |
-| | 13 | Bilinear filtering of the light map |
-| | 14 | Twice the product (below) |
+| | 13 | Bilinear filtering of the second texture |
+| | 15:14 | The combine mode (below) |
+| | 16 | Not kept, reads 0: free for more combine modes |
 | `RAST_CAPS` +0x68 | 9 | The design has all this |
 
 +0x74 is left for the depth bias (DEP-08). With bit 13 of the mode off, every word means what it
 means now, so the version in `RAST_CAPS` stays 1.
 
-The light map has a filter bit of its own because `RAST_MODE` bit 5 is the wall's: walls in blocks
+The second texture has a filter bit of its own because `RAST_MODE` bit 5 is the wall's: walls in blocks
 under smooth light is how Quake itself looked.
 
 ### The two combined
 
-For each of red, green and blue, 8 bits each:
+For each of red, green and blue, 8 bits each, `a` of the first texture and `b` of the second:
 
-    once     (wall * (light + 1)) >> 8                     white leaves the wall as it is
-    twice    min(255, (wall * (light + 1)) >> 7)           half is about "as it is", white is twice as bright
+    0  modulate      (a * (b + 1)) >> 8                    white leaves the first as it is
+    1  modulate 2x   min(255, (a * (b + 1)) >> 7)          half is about "as it is", white is twice as bright
+    2  add           min(255, a + b)                       black leaves the first as it is
+    3  add signed    a + b - 128, stopped at 0 and 255     half is about "as it is", darker takes away, brighter adds
 
 Then as now: times the pixel's colour, fog, tests, blending. The pixel's alpha is the constant alpha
-times the wall's texture's. "Twice" is for surfaces brighter than their texture; it is a shift and a
-stop at 255. In "twice" no RGB565 grey is exactly 1: the nearest two are 0.97 and 1.04.
+times the first texture's. "Modulate 2x" is for surfaces brighter than their texture; it is a shift and
+a stop at 255. No RGB565 grey is exactly 1 in it: the nearest two are 0.97 and 1.04. Nor is one exactly 0 in
+"add signed": the nearest are 5 below and 4 above in red and blue, 3 below and 2 above in green.
+
+The first two were in the design from the start, the other two came at the user's wish, "if thats a small
+enough change". It is (estimate): one 9-bit sum a part and a choice, no multiplier more.
 
 ### A vertex
 
@@ -244,8 +267,9 @@ a register), the texel format in stage 30, and the place's top bit.
 
 This is trilinear's way of doing it, and it is right for the same reason: visits stay in order
 whatever the cache does, so what is kept always belongs to the light map's visit that comes next. A
-miss of the light map gives only that visit again. The product takes both numbers from registers, and
-"is there a second texture" is chosen after it (`timing-notes.md`). Three multiplier blocks: 35 of 156.
+miss of the light map gives only that visit again. The product takes both numbers from registers, as the sum
+does beside it, and "is there a second texture", and which way they are combined, is chosen after them
+(`timing-notes.md`). Three multiplier blocks: 35 of 156.
 
 Visits can now end in two stages, at 33 and at the new one, and both can happen in one clock. The
 count of what is on its way has to take off both. Its limit of 64 still covers a pipeline of 41.
@@ -276,7 +300,7 @@ block. None of it is measured.
 1. **A reference picture, no hardware.** The corridor drawn on the board in two passes with BLD-10.
    Done on 2026-12-21: `sw/host/corridor.py`, below.
 2. **The model:** the second texture, the combination, the 74-word list, the split cache in
-   `BlockCache` and `CachedRasterModel`; and the library: light maps, a second `uvs`, `Textures`.
+   `BlockCache` and `CachedRasterModel`; and the library: the second texture, a second `uvs`, `Textures`.
    Done on 2026-12-21, "In the model" below. The benches of today's RTL make the model without it
    (`two_textures=False`); steps 3 to 5 take that away again.
 3. **The cache:** the split, with its test. A fetched block must go to the half that the lookup which
@@ -320,7 +344,7 @@ the target a clock a pixel (DEF-11).
 
 `sw/host/corridor.py --model --one-pass`. From the library it is two calls more:
 
-    r.light_map(lights)                       # a Texture; twice=True for twice the product; None for none
+    r.texture2(lights)                        # a Texture; combine="modulate2x", "add", "add_signed"; None for none
     r.triangle(a, b, c, uvs=..., uvs2=..., ws=...)
 
 or `load_vertices(..., uvs2=...)` and `draw_indexed()`. Triangles without `uvs2` are drawn as ever.
@@ -365,7 +389,7 @@ that place a bit wider, so a register on this way belongs in front of it.
 
 In `rast_regs.sv`, `rast_prim_assembly.sv` and `rast_attr_setup.sv`, as in "The parameter list" and "A vertex"
 above. A build parameter, `TWO_TEXTURES`, says whether mode bit 13 is there. It is off: the engine cannot draw
-two textures yet, and `RAST_CAPS` does not say so either way. The registers of the light map itself
+two textures yet, and `RAST_CAPS` does not say so either way. The registers of the second texture itself
 (`RAST_TEX2_BASE`, `RAST_TEX2_SIZE`) come with the engine.
 
 - **Clocks:** 24 more a triangle, 48 in perspective, as estimated.
@@ -387,7 +411,8 @@ engine, the filter's last sums (stages 33 and 34) before all; step 5 puts its pr
 ## Not in this design
 
 - **A second texture unit** (TEX-33). With the split, each unit would read a half of its own.
-- **Other ways to combine two textures** (adding, a blend by alpha): TEX-26 is the place for them.
+- **A mix by the second texture's alpha,** for decals: it needs that alpha kept and about three multipliers more.
+  Bit 16 of `RAST_TEX2_SIZE` is free for it. Ways to combine a texture with the pixel's colour are TEX-26.
 - **Mip levels for the second texture,** which a detail texture would want. They need an LOD base of
   their own, and bit 8 of `RAST_TEX2_SIZE` is kept for them.
 - **A flush of one half.** Light maps that change every frame would want it. What it must not miss: a

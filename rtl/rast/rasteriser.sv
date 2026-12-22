@@ -225,7 +225,7 @@ module rasteriser #(
 
     // The top bit of a block's place in the cache is the block's own: the
     // cache is one, for the one texture that a pixel has. (With two it will
-    // be which of them the lookup is for: docs/light-maps.md.)
+    // be which of them the lookup is for: docs/two-textures.md.)
     logic [3:0] lk_top;
     always_comb for (int qt = 0; qt < 4; qt++) lk_top[qt] = lk_block[qt][CACHE_SETS-1];
 

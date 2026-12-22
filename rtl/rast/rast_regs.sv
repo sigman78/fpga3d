@@ -52,8 +52,8 @@
 //                            and its start value and gradients are worked
 //                            out here: see below
 //                        [13] two textures, with bit 4: each vertex has a
-//                            second pair of texture coordinates (u2 and v2,
-//                            a light map's), and the list 12 words more.
+//                            second pair of texture coordinates (u2 and
+//                            v2), and the list 12 words more.
 //                            Only in a build with TWO_TEXTURES; in any other
 //                            the bit is not kept and reads 0. So far the
 //                            triangle is set up with them and drawn without:

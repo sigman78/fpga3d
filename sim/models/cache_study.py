@@ -13,7 +13,7 @@ every later frame costs.
 
 A fetch is about 78 clocks of 83.33 MHz, 0.94 microseconds.
 
-The second half is for a design that is not built (docs/light-maps.md): a
+The second half is for a design that is not built (docs/two-textures.md): a
 pixel takes a texel of a wall's texture and then one of a light map, and the
 two share the cache, or have half of it each, or the light map has a small
 cache of its own. `collisions` plays the same scenes to caches that try to
@@ -154,7 +154,7 @@ def many(count, apart):
     return draw
 
 
-# ---- a wall's texture and a light map (docs/light-maps.md) ----------------------------
+# ---- a wall's texture and a light map (docs/two-textures.md) ----------------------------
 # The scene is the corridor of sw/host/corridor.py, which draws it on the board too.
 OFFSETS = [131 * k for k in range(8)]      # the light maps moved on by so many blocks in the memory
 
