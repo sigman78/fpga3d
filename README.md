@@ -72,6 +72,7 @@ python sw/host/raster.py demo   # lit, textured solids turning through each othe
                                 #  --no-frieze: without the band at the back, a texture of 128 x 16,
                                 #  --no-window: without the window at the upper left, which shows the scissor
                                 #    rectangle and a texture clamped at its edges, four ways in turn,
+                                #  --no-shadows: without the solids' shadows on the floor (multiplying blend),
                                 #  --slow: watch a frame being made, triangle by triangle,
                                 #  --plain: no textures, --blocky: no filtering, --flat: one colour a triangle)
 python sw/host/raster.py caps   # what the design on the board is and has: version, capabilities, sizes

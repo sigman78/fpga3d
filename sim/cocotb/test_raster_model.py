@@ -1993,6 +1993,48 @@ def test_blend_modes():
     assert raster.texture_words([[0x1234, 0x5678]] * 2, levels=False, premultiplied=True) == [0x1234, 0x5678] * 2  # no alpha: as it is
 
 
+def test_the_demo_s_shadow_and_lamp():
+    """The demo's use of the two blend modes: a shadow (raster.draw_shadow,
+    multiplying) darkens the floor most in its middle, not at all at its
+    rim, and nowhere brightens it; the lamp's texture covers in its
+    middle and is light with no alpha round it, and is kept as it is."""
+    mem, model, link, r = setup(320, 240)
+    r.depth(test=False, write=False)
+    r.dither(False)
+    floor = raster_color(200, 180, 160)
+    for x, y in ((0, 0), (320, 240)):
+        r.triangle((x, y, 0), (320, 0, 0), (0, 240, 0), color=floor)     # the whole target, in two halves
+    assert all(mem[at] == floor for at in range(320 * 240))
+    shadow = raster.Textures(r, TEX_AT).add(raster.texture_shadow(32))
+    r.texture(shadow, clamp=True)
+    r.blend(True, mode="multiply")
+    mem.log.clear()
+    assert raster.draw_shadow(r, shadow, 0.0, 6.5, 2.4) == 2
+    drawn = dict(mem.log)
+    assert len(drawn) > 2000
+    was = rm.expand565(floor)
+    assert all(part <= there for word in drawn.values() for part, there in zip(rm.expand565(word), was))
+    assert floor in drawn.values()                                          # the rim: as it was
+    x, y, _depth = raster.project((0.0, -2.57, 6.5), 320, 240)
+    middle = rm.expand565(mem[round(x) + 320 * round(y)])
+    assert all(0.33 * there < part < 0.5 * there for part, there in zip(middle, was))    # 0.4 of it, less two cuts to 565
+    assert min(rm.expand565(word)[1] for word in drawn.values()) >= 0.33 * was[1]     # and nowhere darker than that
+
+    lamp = raster.texture_lamp(32)
+    nibbles = lambda word: tuple(word >> shift & 15 for shift in (12, 8, 4, 0))  # noqa: E731
+    assert nibbles(lamp[16][16]) == (15, 15, 15, 13)                        # the ball: all there, nearly white
+    alpha, red, green, blue = nibbles(lamp[16][24])                         # beside it: light, and no alpha
+    assert alpha == 0 and red > green > blue >= 0 and red >= 3
+    assert nibbles(lamp[0][0]) == (0, 0, 0, 0)                              # the corner: nothing
+    words = raster.texture_words(lamp, format="argb4444", premultiplied="given")
+    assert sorted(words[:32 * 32]) == sorted(word for row in lamp for word in row)   # kept as it is
+    assert raster.texture_words(lamp, format="argb4444", premultiplied=True)[:32 * 32] != words[:32 * 32]
+    # A mip level of colours that are multiplied already: their plain mean.
+    pair = [[0xFF00, 0x00F0], [0x00F0, 0xFF00]]                             # red that covers, green that is added
+    assert nibbles(raster.texture_words(pair, format="argb4444", premultiplied="given")[4])[1:3] == (8, 8)
+    assert nibbles(raster.texture_words(pair, format="argb4444")[4])[1:3] == (15, 0)
+
+
 def test_capabilities():
     """What the library learns of a design: from the three registers, with
     nothing written; and of a design from before those registers, by

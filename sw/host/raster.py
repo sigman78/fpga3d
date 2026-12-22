@@ -655,7 +655,10 @@ def texture_words(rows, size=None, levels=True, format="rgb565", premultiplied=F
     `premultiplied`, for a texture with alpha: every texel's colour, of
     the picture and of each mip level, is multiplied by its alpha (as the
     word keeps it), for Raster.blend(mode="premultiplied"). `rows` are
-    given as ever, not multiplied."""
+    given as ever, not multiplied. Or "given": the rows' colours are
+    multiplied already, by whoever made them (a texel may then have a
+    colour and no alpha: light that is added), and a mip level's texel is
+    the plain mean of those it covers."""
     words = [word for row in rows for word in row] if size is None else list(rows)
     width, height = sides((len(rows[0]), len(rows)) if size is None else size)
     if len(words) != width * height:
@@ -670,7 +673,7 @@ def texture_words(rows, size=None, levels=True, format="rgb565", premultiplied=F
 
     def mean(texels):
         cover = sum(texel[3] for texel in texels)
-        weights = [texel[3] if cover else 1 for texel in texels]
+        weights = [texel[3] if cover and premultiplied != "given" else 1 for texel in texels]
         return (*(sum(texel[part] * weight for texel, weight in zip(texels, weights)) / sum(weights) for part in range(3)),
                 cover / len(texels))
 
@@ -686,14 +689,14 @@ def texture_words(rows, size=None, levels=True, format="rgb565", premultiplied=F
         return sum(round(part * ((1 << n) - 1)) << shift for part, shift, n in zip((a, r, g, b), shifts, bits))
 
     def pack_out(r, g, b, a):
-        if not premultiplied:
+        if premultiplied in (False, "given"):
             return pack(r, g, b, a)
         kept = (a >= 0.5) if bits[0] == 1 else round(a * ((1 << bits[0]) - 1)) / ((1 << bits[0]) - 1) if bits[0] else 1
         return pack(r * kept, g * kept, b * kept, a)
 
     # Red, green, blue and alpha as fractions.
     level = [unpack(word) for word in words]
-    out = in_order([pack_out(*texel) for texel in level] if premultiplied else words, width, height)
+    out = in_order([pack_out(*texel) for texel in level] if premultiplied is True else words, width, height)
     for half_w, half_h in level_sizes((width, height), levels)[1:]:
         across, down = width // half_w, height // half_h      # texels of the level before under each: 2 or 1
         level = [mean([level[(down * y + dy) * width + across * x + dx] for dy in range(down) for dx in range(across)])
@@ -838,7 +841,8 @@ class Textures:
         texture with alpha, "argb1555" or "argb4444" (see argb1555,
         argb4444, and Raster.alpha_test, Raster.blend). `premultiplied`:
         its colours are multiplied by their alpha on the way, for
-        Raster.blend(mode="premultiplied"). Returns the Texture, for
+        Raster.blend(mode="premultiplied") ("given": they are already).
+        Returns the Texture, for
         Raster.texture."""
         if format not in TEX_FORMATS:
             raise ValueError(f"a texel format is one of {', '.join(TEX_FORMATS)}")
@@ -1873,6 +1877,53 @@ def texture_glow(size=32):
     return rows
 
 
+def texture_lamp(size=32):
+    """A lamp: a bright ball that covers what is behind it, with light
+    round it that is added and fades to nothing at the rim. An "argb4444"
+    texture with its colours premultiplied as they are here (Textures.add
+    with premultiplied="given"), for the premultiplied blend mode: in the
+    ball the alpha is all there is, round it the alpha is 0 and the colour
+    is light."""
+    ball, light = (255, 244, 214), (255, 150, 40)
+    rows = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            far = math.hypot(x + 0.5 - size / 2, y + 0.5 - size / 2) / (size / 2)
+            alpha = min(1.0, max(0.0, (0.42 - far) / 0.12))          # the ball, with a soft edge
+            glow = 0.85 * max(0.0, 1.0 - far) ** 1.6 * (1.0 - alpha)    # the light round it
+            row.append(argb4444(*(min(255, int(b * alpha + g * glow + 0.5)) for b, g in zip(ball, light)),
+                                int(255 * alpha + 0.5)))
+        rows.append(row)
+    return rows
+
+
+def texture_shadow(size=32, depth=0.6):
+    """A soft round shadow for the multiplying blend mode: white at the rim
+    (which leaves what is there) and darker towards the middle, where it
+    leaves 1 - `depth` of it. Rows of 16-bit colours."""
+    from gfx import rgb
+    rows = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            far = min(1.0, math.hypot(x + 0.5 - size / 2, y + 0.5 - size / 2) / (size / 2 - 1))
+            level = round(255 * (1.0 - depth * (1.0 - far * far) ** 1.5))
+            row.append(rgb(level, level, min(255, level + 10)))     # a little blue stays: the sky's light
+        rows.append(row)
+    return rows
+
+
+def draw_shadow(r, texture, x, z, radius, perspective=True, level=-2.57):
+    """A shadow on the demo's floor, under something at `x`, `z`: a square
+    of `radius` each way, a little above the floor (which is at -2.6), with
+    the shadow's texture, to be drawn in the multiplying blend mode. Two
+    triangles."""
+    size = sides(texture.size)[0]
+    return draw_quad(r, [(x - radius, level, z + radius), (x + radius, level, z + radius), (x + radius, level, z - radius),
+                         (x - radius, level, z - radius)], [(0, 0), (size, 0), (size, size), (0, size)], perspective)
+
+
 def draw_quad(r, verts, uvs, perspective=True):
     """A flat four-sided thing in space: its four vertices in order round
     it, and their texture coordinates. Two triangles."""
@@ -2165,7 +2216,7 @@ def draw_live(r, texture, tick):
 
 def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, perspective=True, floor=True, mip=True,
          floor_bias=-1.0, slow=None, live=False, fog=True, trilinear=True, frieze=True, fmt=None, ball_cuts=0,
-         glass=True, alpha=True, window=True):
+         glass=True, alpha=True, window=True, shadows=True):
     """Solids turning through each other over a tiled floor that slides
     past below. The PC turns the vertices, works out the light at each and
     sends triangles; the FPGA fills them, and which pixel of which triangle
@@ -2237,6 +2288,16 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     there by that alpha (and not at all where the alpha is 0: the alpha
     test keeps those pixels from being read and written).
 
+    With `shadows`, on a design that has the multiplying blend mode, the
+    solids have soft shadows on the floor: a square under each with a
+    texture that is white at its rim and darker in the middle, drawn over
+    the floor with what is there multiplied by it (in a white fog, so that
+    a far shadow fades to nothing and not to the sky's colour). And on a
+    design that has the premultiplied blend mode the glow is a lamp: one
+    rectangle whose texture has a bright ball that covers what is behind
+    it and, round that, light that is added: both from one texture, in
+    one blend mode.
+
     With `window`, on a design that has the scissor rectangle and clamped
     textures, a window in the upper left shows both: see draw_window. It
     is drawn last, over whatever of the scene is there."""
@@ -2250,6 +2311,8 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     glass = glass and has_blend(link)
     alpha = alpha and textured and has_alpha_test(link)
     window = window and textured and solids > 0 and has_scissor(link) and has_clamp(link)
+    blend_modes = has_blend_modes(link)             # multiplying, premultiplied alpha
+    shadows = shadows and textured and floor and blend_modes
     glass_ball = ball(1)                            # 80 faces: round enough at its size
     r.dither(smooth or textured)
     r.filter(filtered)
@@ -2277,7 +2340,10 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
         live_texture = textures.room(TEX) if live else None
     if alpha:
         lattice_texture = textures.add(texture_lattice(TEX), format="argb1555")
-        glow_texture = textures.add(texture_glow(32), format="argb4444")
+        glow_texture = (textures.add(texture_lamp(32), format="argb4444", premultiplied="given") if blend_modes
+                        else textures.add(texture_glow(32), format="argb4444"))
+    if shadows:
+        shadow_texture = textures.add(texture_shadow(32))
 
     if slow:
         g.show(pages[0])
@@ -2330,6 +2396,24 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
             if textured and frieze:
                 r.texture(frieze_texture._replace(levels=mip))
                 triangles += draw_frieze(r, frieze_texture.size, perspective, slide=tick * 0.4)
+            if shadows:
+                # Under the solids, on the floor that is there by now: what is there times the
+                # shadow's texture. Tested against the depth buffer, so the solids hide it, and
+                # not written to it.
+                r.texture(shadow_texture._replace(levels=mip), clamp=True)
+                r.depth(write=False)
+                r.blend(True, mode="multiply")
+                r.fog(fog, 0xFFFF)
+                under = [(0.0, 6.5, 2.4)] if solids else []
+                if solids > 2:
+                    under.append((2.6 * math.cos(tick * 0.02), 6.5 + 2.6 * math.sin(tick * 0.02), 0.9))
+                if glass:           # the ball of glass, which goes round the others
+                    under.append((2.3 * math.cos(2.0 - tick * 0.017), 6.5 + 2.3 * math.sin(2.0 - tick * 0.017), 1.0))
+                for x, z, radius in under:
+                    triangles += draw_shadow(r, shadow_texture, x, z, radius, perspective)
+                r.fog(fog, sky)
+                r.blend(False)
+                r.depth()
             if alpha:
                 # The lattice: a rectangle that stands at the right and turns about its upright middle.
                 turn = tick * 0.012
@@ -2356,8 +2440,11 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
                            6.5 + 2.0 * math.sin(1.0 + tick * 0.025))
                 r.texture(glow_texture._replace(levels=mip))
                 r.depth(write=False)
-                r.blend(True, 255, add=True)
-                r.alpha_test("greater", 0)
+                if blend_modes:     # the lamp: its ball covers, its light is added (and it is not put in fog)
+                    r.blend(True, 255, mode="premultiplied")
+                else:
+                    r.blend(True, 255, add=True)
+                    r.alpha_test("greater", 0)
                 r.fog(False)
                 triangles += draw_quad(r, [(x - 0.8, y + 0.8, z), (x + 0.8, y + 0.8, z), (x + 0.8, y - 0.8, z),
                                            (x - 0.8, y - 0.8, z)], [(0, 0), (32, 0), (32, 32), (0, 32)], perspective)
@@ -2662,6 +2749,8 @@ def main():
     p.add_argument("--no-glass", action="store_true", help="without the ball of glass (alpha blending)")
     p.add_argument("--no-alpha", action="store_true",
                    help="without the lattice (a texture with holes: the alpha test) and the glow (blended by its texture's alpha)")
+    p.add_argument("--no-shadows", action="store_true",
+                   help="without the solids' shadows on the floor (the multiplying blend mode)")
     p.add_argument("--no-window", action="store_true",
                    help="without the window in the upper left (the scissor rectangle; a texture clamped at its edges)")
     p.add_argument("--no-trilinear", action="store_true",
@@ -2702,7 +2791,7 @@ def main():
             return demo(link, args.frames, args.solids, not args.flat, not args.plain, not args.blocky,
                         not args.affine, not args.no_floor, not args.no_mip, args.floor_bias, args.slow, args.live,
                         not args.no_fog, not args.no_trilinear, not args.no_frieze, args.format, args.ball,
-                        not args.no_glass, not args.no_alpha, not args.no_window)
+                        not args.no_glass, not args.no_alpha, not args.no_window, not args.no_shadows)
         return check(link, args.rounds, args.seed, args.screen, args.slow, args.format)
 
 

@@ -192,9 +192,12 @@ out the same either way.
 | `Textures.add(..., premultiplied=True)` | The texture's colours multiplied by their alpha, for the premultiplied blend mode |
 | `has_blend(link)`, `has_alpha_test(link)`, `has_blend_modes(link)` | Whether the design on the board has `RAST_BLEND`; `RAST_ALPHA_TEST` and the texel formats; the multiplying and premultiplied blend modes |
 
-`python sw/host/raster.py demo` shows all three: a ball of glass (constant alpha), a wooden
-lattice (ARGB1555 and the alpha test) and a glow (ARGB4444, additive). `--no-glass` and
-`--no-alpha` leave them out.
+`python sw/host/raster.py demo` shows all of it: a ball of glass (constant alpha), a wooden
+lattice (ARGB1555 and the alpha test), a lamp (ARGB4444, premultiplied alpha: its ball covers
+what is behind it and the light round it is added, both from one texture in one blend mode)
+and soft shadows under the solids (the multiplying blend mode, over the floor, in a white fog).
+`--no-glass`, `--no-alpha` and `--no-shadows` leave them out. On a design without the two newer
+blend modes the lamp is an additive glow and there are no shadows.
 
 ## How it is built
 

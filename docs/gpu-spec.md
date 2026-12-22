@@ -297,7 +297,7 @@ alpha test and depth test; depth write; blend; dither; write.
 | SPD-04 | Setup of an indexed triangle, depth only / everything on | about 200 / 310 clocks |
 | SPD-05 | Triangles a second over the link, indexed strips, depth only | 50,013 (the FPGA busy 18 % of the time) |
 | SPD-06 | The same with shading, texture, perspective, mip levels | 17,202 (busy 9 %) |
-| SPD-07 | Demo, 100 triangles and 100,700 pixels a frame | 2.97 ms busy a frame at 60 frames a second |
+| SPD-07 | Demo, 104 triangles and 110,100 pixels a frame | 3.30 ms busy a frame at 60 frames a second (with the shadows, BLD-10) |
 
 | ID | Item | Status | Notes |
 | --- | --- | --- | --- |

@@ -93,11 +93,34 @@ notes' text, not enforced.
   check`, 20 rounds, seed 915, in each of the four submission formats, drawing with all four
   blend modes: all ok.
 
+## In the demo
+
+Asked for the same day ("run demo with new blending modes"), so the demo got both:
+
+- **Shadows, multiplying.** Under each solid (and under the ball of glass) a square lies a
+  little above the floor, with a 32 by 32 texture that is white at its rim and 0.4 of white
+  in the middle (`texture_shadow`, `draw_shadow`). It is drawn after the floor and the
+  solids, with the depth test on and the depth write off, so the solids hide it; clamped;
+  and in a white fog, so a far shadow fades to "leave it". Two triangles each.
+- **The lamp, premultiplied alpha.** The additive glow became one rectangle whose texture
+  (`texture_lamp`) has a bright ball with alpha 15 and, round it, an orange light with
+  alpha 0. In the premultiplied blend mode the ball covers what is behind it and the light
+  is added: two effects that needed two blend modes, or two rectangles, before. For that
+  the texture's colours are premultiplied as they are made, which
+  `Textures.add(premultiplied="given")` says: nothing is multiplied again, and a mip level
+  is the plain mean of what it covers.
+
+On a design without capability bit 8 the demo draws the additive glow and no shadows, as
+before. `--no-shadows` leaves the shadows out.
+
+On the board: 18,000 frames in 302.7 s (59.5 a second), 104 triangles and 110,100 pixels a
+frame, 3.30 ms busy (2.97 ms before the shadows: about 9,400 more pixels, all blended).
+`test_the_demo_s_shadow_and_lamp` checks the shadow on the model (darkest in the middle,
+untouched at the rim, nowhere brighter) and the lamp's texture.
+
 ## Left open
 
 - BLD-11, configurable blend factors: still "missing" in the specification, with the note
   that it needs a second multiplier a part. Nothing asks for it.
-- Nothing in the demo uses the two modes. A light-mapped floor and a premultiplied glow
-  would show them.
 - Fading a premultiplied thing as a whole needs the colour made darker as well as the
   constant alpha lowered; the library says so and does not do it for the program.
