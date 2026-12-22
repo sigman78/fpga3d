@@ -97,3 +97,27 @@ each format; with the comparison turned round it fails at once.
 - The "No?" list is the next thing the user decides; until then nothing on it is a decision.
 - The specification is only as true as its last update: every change to what the unit can
   do has to change its line in the same commit.
+
+## Later the same day: references
+
+The user, after two of the list's items had been built and talked about by their place in a
+numbered list that then had to be renumbered: "lets mark features/defects/etcs with references
+like best engineering practices (to refer to them later)".
+
+Every row of every table got a reference, an area of three letters and a number: `TGT-12` is
+the scissor rectangle, `TEX-12` clamp addressing, `BLD-10` the multiplying blend. 164 items
+in 13 areas, limits and measured speeds included. The rules are the ones requirement lists
+keep: a reference is for good, never renumbered and never given to another item; a new item
+takes its area's next free number wherever it sits in its table; a dropped item stays,
+struck through. The file's own cross-references ("section 4") and its summary lists now
+cite references, and the "No?" list became a table by area.
+
+Defects were not in the file at all: it listed what is not built, not what is wrong with
+what is. A section 14 has them now as `DEF-01` to `DEF-10`: the six open findings of the
+review of 2026-12-19 (copied, not looked at again), two rough edges of the command stream,
+the fetch for nothing at a clamped edge, and the depth buffer that silently ends after
+76,800 pixels of a larger target. The review's verification gaps are not defects and were
+left where they are.
+
+One figure was found stale on the way: the demo's load (`SPD-07`), which the window added
+that afternoon had changed.

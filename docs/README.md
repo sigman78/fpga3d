@@ -5,7 +5,7 @@
 | `plan.md` | Scope, roadmap and current next steps |
 | `design.md` | Block diagrams: blocks, clock domains and crossings, the path from the PC to the SDRAM, a pixel's way through the rasteriser, a pixel's alpha |
 | `glossary.md` | The rasteriser's terms (vertex, vertex buffer, index, setup, gradient, LOD...) and the names they replaced on 2026-12-20 |
-| `gpu-spec.md` | The graphics unit's specification as a checklist: limits, and every capability (target, depth, geometry, vertex attributes, texturing, fog, tests, blending, 2D, commands) marked done, planned, missing or not to be added |
+| `gpu-spec.md` | The graphics unit's specification as a checklist: limits, and every capability (target, depth, geometry, vertex attributes, texturing, fog, tests, blending, 2D, commands) marked done, planned, missing or not to be added, and known defects. Every item has a reference (`TEX-12`, `DEF-03`) to name it by elsewhere |
 | `command-stream.md` | How the PC tells the FPGA what to draw, in one place: wire format, address map, the rasteriser's commands and formats, how it compares with other designs, known rough edges |
 | `goal-10k-tris.md` | Proposal, nothing built: what it takes to draw 10,000 triangles a frame once the link is no limit; the budget, what changes stage by stage, what it costs, two open decisions |
 | `diagrams/` | Mermaid sources of those diagrams and their rendered SVG (`make diagrams`) |
