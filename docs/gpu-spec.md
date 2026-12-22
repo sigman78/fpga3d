@@ -111,8 +111,9 @@ does triangle setup itself and has a small vertex buffer with indexed lists, str
 | Sub-pixel positions, 4 bits | **Done** | |
 | Fill rule | **Done** | A pixel is drawn if its centre is inside; on a shared edge exactly one triangle draws it (left and top edges count as inside). Exact edges: no rounding that adds up |
 | Guard band | **Done** | Positions may be up to 2,047 pixels away; nothing off the target is drawn |
-| Back-face culling by winding on the screen | **Done** | off, clockwise, counter-clockwise: `RAST_PRIM` bits 3:2. Indexed triangles only |
-| Culling for triangles sent on `RAST_PARAM` | **Missing** | The PC leaves them out today |
+| Back-face culling by winding on the screen, indexed triangles | **Done** | off, clockwise, counter-clockwise: `RAST_PRIM` bits 3:2. Strips and fans counted rightly |
+| The same for triangles sent on `RAST_PARAM` | **Done**, in the library | `triangle(cull=)`, by the same rule (the sign of the area), in every format. Such a triangle reaches the FPGA with its vertices sorted from top to bottom, so only the PC knows its winding; and a culled one is not sent, which saves the link |
+| The same in the FPGA for `RAST_PARAM` | **No** | Decided 2026-12-21: it would take a state write per triangle to say the winding |
 | Degenerate and empty triangles rejected | **Done** | on one line, or covering no row's centre: nothing drawn, not counted |
 | Triangle setup in the FPGA: edges and attribute gradients | **Done** | about 310 clocks for an indexed triangle with everything on |
 | LOD base worked out in the FPGA | **Missing** | The PC sends one word a triangle with texture and mip levels on. It makes the index stream's layout depend on the mode |
@@ -126,11 +127,11 @@ does triangle setup itself and has a small vertex buffer with indexed lists, str
 | --- | --- | --- | --- |
 | Position x, y | signed 12.4 pixels | | **Done** |
 | Depth z | 16 bits | linear on the screen | **Done** |
-| Colour red, green, blue | 8 bits each | linear on the screen, not perspective correct | **Done** |
+| Colour red, green, blue | 8 bits each | linear on the screen, not perspective correct (as on the Voodoo) | **Done** |
 | Texture coordinates u, v | signed 16.16 texels | perspective correct with 1/w, else linear on the screen | **Done** |
 | 1/w | 32 bits | linear on the screen; divides u and v per pixel | **Done** |
 | Alpha | | | **Planned**: postponed on 2026-12-21, goes with the setup work of `goal-10k-tris.md` |
-| Perspective-correct colour | | | **No?** The difference is small on triangles of this size |
+| Perspective-correct colour | | | **Planned**, for later, with vertex alpha (decided 2026-12-21): colour through the per-pixel division like u and v. Three more multiplier blocks, no clocks a pixel, 30 to 55 clocks of setup more; 1/w then goes with perspective, not with texture, a seventh vertex combination |
 | Specular colour (added after the texture) | | | **No?** |
 | Fog amount per vertex | | | **No?** Fog is by depth, per pixel |
 | Second set of texture coordinates | | | **No?** One texture unit |
@@ -267,17 +268,18 @@ alpha test and depth test; depth write; blend; dither; write.
 | 10,000 triangles a frame | **Planned** | Proposal `goal-10k-tris.md`; open there: 60 or 30 frames a second |
 | Setup that overlaps drawing | **Planned** | Part of the same proposal |
 | More than one pixel a clock | **Planned** | `plan.md` phase 7 |
+| A culled triangle found before primitive assembly's perspective work | **Planned** | Part of the same proposal. Today a culled triangle pays all of assembly (up to 96 clocks) and all of edge setup (about 150), though the winding is known about 8 clocks into edge setup. Stopping there would be a small change by itself |
 
 ## 13. The checklist in short
 
 **Done:** RGB565 targets up to 1024x1024, page flip, render to texture; 16-bit depth with
 eight functions, write switch, clear value, depth only; indexed lists, strips and fans with
-restart and culling, three formats of single triangles, setup in the FPGA, sub-pixel
+restart, culling in every submission format, three formats of single triangles, setup in the FPGA, sub-pixel
 positions, guard band; Gouraud and constant colour; one texture of up to 256x256 in three
 formats, repeat, nearest, bilinear, mip levels, trilinear, perspective correction; table fog;
 alpha test; alpha and additive blending; dithering; 2D fill, box and copy; counters.
 
-**Planned:** vertex alpha; 640x480 with its depth buffer; a faster link; 10,000 triangles a
+**Planned:** vertex alpha and, with it, perspective-correct colour; 640x480 with its depth buffer; a faster link; 10,000 triangles a
 frame with overlapping setup; more pixels a clock.
 
 **Missing**, in the order proposed for the plan:
@@ -291,16 +293,17 @@ frame with overlapping setup; more pixels a clock.
 7. Depth bias.
 8. Separate filters for enlarging and reducing.
 9. Flat shading from the first vertex; a stated vertex format; `draw(first, count)`.
-10. Culling for single triangles; drawing into a texture with alpha; the stipple pattern.
+10. Drawing into a texture with alpha; the stipple pattern.
 11. More than 256 vertices; packets and a command FIFO. These depend on the link and on
     `goal-10k-tris.md`.
 
 **No, decided:** transform and lighting, viewport transform, clipping to the view volume,
-sorting of translucent triangles, Glide register compatibility.
+sorting of translucent triangles, Glide register compatibility, culling in the FPGA for
+triangles sent one by one (the library does it).
 
 **No?, proposed here and for you to confirm or move:** stencil; destination alpha; 24- or
 32-bit colour and depth; a W buffer; a depth buffer for each target; colour write masks; logic
-operations; anti-aliasing; points and lines; perspective-correct colour; specular colour;
+operations; anti-aliasing; points and lines; specular colour;
 per-vertex fog and fog by distance; a second texture unit; textures above 256 or not powers of
 two; 8-bit and compressed texel formats; mirror addressing and border colour; texture colour
 key; anisotropic filtering; cube, 3D, projected and bump maps; subtractive blending; stretched

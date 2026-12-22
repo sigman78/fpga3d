@@ -3228,6 +3228,50 @@ def test_culling_by_winding():
 
 
 @once
+def test_triangle_culls_like_the_fpga():
+    """triangle(cull=) decides on the PC, in every submission format, what
+    the FPGA decides for draw_indexed(cull=): the same triangles are left
+    out. One that is culled is not sent at all; one that is not is drawn as
+    it is without culling."""
+    rng = random.Random(79)
+    width, height = 64, 48
+    seen = {True: 0, False: 0}
+    for n in range(300):
+        tri = random_triangle(rng, width, height)
+        for cull in ("cw", "ccw"):
+            # The FPGA's verdict: the three as indexed vertices.
+            mem, model, r = indexed_setup(width, height)
+            r.clear_depth()
+            r.load_vertices(0, tri)
+            r.draw_indexed([0, 1, 2], cull=cull)
+            if model.rejected:
+                continue                            # no pixels: the FPGA does not get as far as the winding
+            culled = model.culled == 1
+            for fmt in raster.FORMATS:
+                logs = {}
+                for way in (None, cull):
+                    mem, model, r = indexed_setup(width, height)
+                    r.send_as(fmt)
+                    r.clear_depth()
+                    sent = r.triangle(*tri, color=0x1234, cull=way)
+                    logs[way] = (list(mem.log), model.counters[rm.TRIANGLES], model.indexed_count, model.read(rm.PARAM), sent)
+                if culled:
+                    assert logs[cull] == ([], 0, 0, 0, False), (tri, cull, fmt)
+                else:
+                    assert logs[cull] == logs[None], (tri, cull, fmt)
+            seen[culled] += 1
+    assert min(seen.values()) > 100
+
+    mem, model, r = indexed_setup(width, height)
+    with pytest.raises(ValueError):
+        r.triangle((2, 2, 1), (38, 2, 1), (2, 28, 1), cull="back")
+    # Three on a line have no winding: not culled here, and no pixels anyway.
+    for cull in ("cw", "ccw"):
+        r.triangle((2, 2, 1), (10, 10, 1), (20, 20, 1), cull=cull)
+    assert mem.log == []
+
+
+@once
 def test_indexed_triangles_in_perspective():
     """A mesh of vertices loaded once, each with its own distance, far from
     the near plane or close to it: every pixel shows the texel that the

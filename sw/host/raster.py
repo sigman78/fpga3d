@@ -1398,7 +1398,7 @@ class Raster:
         self._set_depth()
         self.link.write(RAST_CTRL, CTRL_CLEAR_DEPTH)
 
-    def triangle(self, a, b, c, color=0xFFFF, colors=None, uvs=None, ws=None):
+    def triangle(self, a, b, c, color=0xFFFF, colors=None, uvs=None, ws=None, cull=None):
         """A triangle. Vertices are (x, y, z), see the top of this file.
         `color` is one 16-bit colour for all of it; `colors` instead gives
         (red, green, blue), 0..255 each, for each vertex, and the colour
@@ -1408,8 +1408,27 @@ class Raster:
         texture as it is). `ws` with `uvs` gives each vertex's distance from
         the eye, and the texture is drawn in perspective; without it, as on
         a triangle that faces the viewer. A texture that has its mip levels
-        is drawn with them (see mip())."""
+        is drawn with them (see mip()).
+
+        `cull`: "cw" or "ccw", for back-face culling, as in draw_indexed():
+        a triangle whose vertices a, b, c go that way round on the screen
+        (clockwise or counter-clockwise) is not drawn. It is decided here,
+        in every submission format, and a culled triangle is not sent: the
+        FPGA culls only what draw_indexed() gives it, since any other
+        triangle reaches it with its vertices sorted from top to bottom.
+        Returns whether the triangle was sent."""
         verts = [(round(x * SUB), round(y * SUB), round(z)) for x, y, z in (a, b, c)]
+        if cull is not None:
+            if cull not in ("cw", "ccw"):
+                raise ValueError('cull is "cw", "ccw" or None')
+            # The FPGA's rule (rtl/rast/rast_regs.sv, `culled`): the sign of
+            # the area, of the positions as they are sent. Above 0 is
+            # clockwise on a screen whose y goes down; 0 has no winding and
+            # is not culled (it has no pixels either).
+            (x0, y0, _), (x1, y1, _), (x2, y2, _) = verts
+            area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+            if area != 0 and (area > 0) == (cull == "cw"):
+                return False
         if colors is not None:
             colors = [tuple(round(part) for part in colour) for colour in colors]
         if uvs is not None:
@@ -1426,7 +1445,7 @@ class Raster:
         words = triangle_words(*verts, colors, uvs, self.height, ws, self._tex_size, mip,
                                bool(self._mode & MODE_EDGE_SETUP), bool(self._mode & MODE_ATTR_SETUP))
         if words is None:
-            return
+            return False
         if self._indexed:
             # Three vertices of its own: Q's scale and u and v moved by whole
             # textures are this triangle's, as in the other formats.
@@ -1438,7 +1457,7 @@ class Raster:
                                                 uvs[i] if uvs is not None else None, near[i]) for i in range(3)])
             self.draw_indexed(range(self._next, self._next + 3), color=color)
             self._next = (self._next + 3) % VTX_COUNT
-            return
+            return True
         if mip is not None and self._level is not None and ws is None:
             # Without perspective the FPGA's LOD is (this word + 96) / 16:
             # the whole part, and the sixteenths for trilinear filtering.
@@ -1452,6 +1471,7 @@ class Raster:
         if self._pause:
             self.sync()
             time.sleep(self._pause)
+        return True
 
     def slow(self, seconds=0.2):
         """For watching a picture being made, triangle by triangle: after

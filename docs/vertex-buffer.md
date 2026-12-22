@@ -117,6 +117,11 @@ knows whether this is an odd triangle. Together they give the triangle's winding
 screen, with its vertices in the order they were sent, and a triangle with the unwanted
 winding is culled (after edge setup, 150 clocks; nothing is drawn or counted).
 
+A triangle sent by itself on `RAST_PARAM` is culled by the library, `triangle(cull=)`, by
+the same rule, and then not sent (since 2026-12-21). The FPGA cannot do that one: the PC
+sorts such a triangle's vertices from top to bottom before it sends them, so the order they
+were given in never arrives.
+
 ## What changes for the PC: four registers
 
     +0x44 RAST_VTX_ADDR   write [7:0]: the index of the vertex that the next word written
