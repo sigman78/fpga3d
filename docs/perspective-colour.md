@@ -97,6 +97,8 @@ It is less because the colours' words are asked for while the step before still 
 `rtl/rast/rast_persp_color.sv`, and not part of `rast_persp.sv`, which gives it `n` and `r`. It keeps its own registers for the two, which is what the fan-out needed: 15 of 16
 placements meet 83.33 MHz, and the one that does not fails in attribute setup's first multiplier.
 
+To see it: `raster.py demo`, whose floor is lit at its corners, and the same with `--linear-color` (`hist/2026-12-22-demo-lit-floor.md`).
+
 ## Decided
 
 1. **Indexed triangles only.** In a list of three vertices ("unindexed") the PC would have to send `C` itself, 24 words in place of 6, and the word order would get one more

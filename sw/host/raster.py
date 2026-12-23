@@ -2126,17 +2126,20 @@ def draw_shadow(r, texture, x, z, radius, perspective=True, level=-2.57):
                          (x - radius, level, z - radius)], [(0, 0), (size, 0), (size, size), (0, size)], perspective)
 
 
-def draw_quad(r, verts, uvs, perspective=True):
+def draw_quad(r, verts, uvs, perspective=True, colors=None):
     """A flat four-sided thing in space: its four vertices in order round
-    it, and their texture coordinates. Two triangles."""
+    it, their texture coordinates and, if it is lit, their colours. Two
+    triangles."""
     points = [project(vert, r.width, r.height) for vert in verts]
     ws = [vert[2] for vert in verts]
     if r.indexed:
         first = r.alloc_vertices(4)
-        r.load_vertices(first, points, uvs=uvs, ws=ws if perspective else None)
+        r.load_vertices(first, points, uvs=uvs, ws=ws if perspective else None, colors=colors)
         return r.draw_indexed(range(first, first + 4), "fan")
     for i, j, k in ((0, 1, 2), (0, 2, 3)):
         more = {"ws": [ws[m] for m in (i, j, k)]} if perspective else {}
+        if colors:
+            more["colors"] = [colors[m] for m in (i, j, k)]
         r.triangle(*(points[m] for m in (i, j, k)), uvs=[uvs[m] for m in (i, j, k)], **more)
     return 2
 
@@ -2264,26 +2267,38 @@ def project(p, width=320, height=240):
 
 
 LAMP = (-3.0, 4.0, 1.5)   # a lamp up and to the left, a little in front of the solids
+FLOOR_LIGHT = [(255, 150, 70), (90, 150, 255), (255, 255, 255), (255, 255, 255)]   # near left, near right, far right, far left
 
 
-def draw_floor(r, texture, perspective=True, level=-2.6, near=5.2, far=20.0, repeat=4.0, slide=0.0):
+def lamp_light(point, lamp):
+    """The light at a point from the demo's lamp that goes round, over a dim light
+    from everywhere: full beside the lamp, half as strong 1.5 units away."""
+    level = 0.35 + 0.65 / (1 + (math.dist(point, lamp) / 1.5) ** 2)
+    return tuple(round(part * level) for part in (255, 235, 200))
+
+
+def draw_floor(r, texture, perspective=True, level=-2.6, near=5.2, far=20.0, repeat=4.0, slide=0.0, light=None):
     """A floor under the solids: flat, from just below the screen's lower
     edge into the distance, showing the texture (of `texture` texels a side)
     once every `repeat` units. Two triangles; it is what perspective is for.
     It is as wide as the screen shows at each end and no wider (the FPGA
     steps through what is beyond the screen's sides pixel by pixel), so in
     space it is a trapezoid. `slide`: how far the floor has moved towards
-    the eye, in units. Returns the number of triangles drawn."""
+    the eye, in units. `light`: the colour of the light at each corner, near
+    left, near right, far right and far left; without, the texture as it is.
+    Returns the number of triangles drawn."""
     half = lambda z: 1.05 * z * r.width / (2 * FOCAL)  # noqa: E731
     verts = [(-half(near), level, near), (half(near), level, near), (half(far), level, far), (-half(far), level, far)]
     uvs = [(x * texture / repeat, -(z + slide % repeat) * texture / repeat) for x, _y, z in verts]
     if r.indexed:        # four vertices in the vertex buffer, and a fan of their indices
         first = r.alloc_vertices(4)
         r.load_vertices(first, [project(c, r.width, r.height) for c in verts], uvs=uvs,
-               ws=[z for _x, _y, z in verts] if perspective else None)
+               ws=[z for _x, _y, z in verts] if perspective else None, colors=light)
         return r.draw_indexed(range(first, first + 4), "fan")
     for i, j, k in ((0, 1, 2), (0, 2, 3)):
         more = {"ws": [verts[m][2] for m in (i, j, k)]} if perspective else {}
+        if light:
+            more["colors"] = [light[m] for m in (i, j, k)]
         r.triangle(*(project(verts[m], r.width, r.height) for m in (i, j, k)), uvs=[uvs[m] for m in (i, j, k)], **more)
     return 2
 
@@ -2347,7 +2362,7 @@ def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False
             continue
         verts = [project(q, r.width, r.height) for q in (a, b, c)]
         more = {"uvs": [(s * texture, t * texture) for s, t in uv]} if texture else {}
-        if texture and perspective:
+        if texture and perspective:           # (the ball of glass stays linear: nobody would see it, and it is 348 bytes a frame)
             more["ws"] = [a[2], b[2], c[2]]       # the eye looks along z: that is the distance that counts
         if smooth:
             more["colors"] = [lit(q, turned[m] if round_ else n) for q, m in ((a, i), (b, j), (c, k))]
@@ -2418,7 +2433,7 @@ def draw_live(r, texture, tick):
 
 def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, perspective=True, floor=True, mip=True,
          floor_bias=-1.0, slow=None, live=False, fog=True, trilinear=True, frieze=True, fmt=None, ball_cuts=0,
-         glass=True, alpha=True, window=True, shadows=True):
+         glass=True, alpha=True, window=True, shadows=True, persp_color=True):
     """Solids turning through each other over a tiled floor that slides
     past below. The PC turns the vertices, works out the light at each and
     sends triangles; the FPGA fills them, and which pixel of which triangle
@@ -2472,6 +2487,13 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     with every face, and are then too many bytes for a frame every
     sixtieth.
 
+    With `persp_color`, on a design that has it and for indexed triangles,
+    the light at the vertices is interpolated in perspective, as the
+    texture is, and not straight across the screen. It is easiest to see on
+    the floor: warm light at its near left corner, cold at the near right
+    one. The lamp that goes round lights the lattice as it passes. (With
+    one colour a triangle, `smooth` off, neither is lit.)
+
     With `glass`, on a design that has alpha blending, a ball of blue glass
     goes round the others: its pixels are blended with what is behind
     them, a little under half glass. It is drawn last, when everything
@@ -2520,6 +2542,7 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     sky = rgb(16, 24, 56)
     r.fog(fog, sky, lambda depth: (distance_at(depth) - 7.5) / (20 - 7.5))
     r.trilinear(trilinear and mip)
+    r.perspective_color(persp_color and perspective and smooth)
     TEX = 64
     shapes = [
         # shape, colour of its light, size, where, turns per frame about x, y, z, round, texture
@@ -2592,7 +2615,7 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
             if textured and floor:
                 r.texture(floor_texture._replace(levels=mip))
                 r.mip(bias=floor_bias)
-                triangles += draw_floor(r, TEX, perspective, slide=tick * 0.02)
+                triangles += draw_floor(r, TEX, perspective, slide=tick * 0.02, light=FLOOR_LIGHT if smooth else None)
                 r.mip()
             if textured and frieze:
                 r.texture(frieze_texture._replace(levels=mip))
@@ -2615,7 +2638,9 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
                 r.fog(fog, sky)
                 r.blend(False)
                 r.depth()
-            if alpha:
+            if alpha:       # (where the lamp is: it lights the lattice, and is drawn last)
+                lamp = (2.0 * math.cos(1.0 + tick * 0.025), 0.9 + 0.5 * math.sin(tick * 0.041),
+                        6.5 + 2.0 * math.sin(1.0 + tick * 0.025))
                 # The lattice: a rectangle that stands at the right and turns about its upright middle.
                 turn = tick * 0.012
                 across, up, middle = (1.5 * math.cos(turn), 0.0, 1.5 * math.sin(turn)), (0.0, 1.5, 0.0), (2.7, -0.6, 7.2)
@@ -2623,7 +2648,8 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
                          for sa, sb in ((-1, 1), (1, 1), (1, -1), (-1, -1))]
                 r.texture(lattice_texture._replace(levels=mip))
                 r.alpha_test()                                         # at least 128
-                triangles += draw_quad(r, verts, [(0, 0), (2 * TEX, 0), (2 * TEX, 2 * TEX), (0, 2 * TEX)], perspective)
+                triangles += draw_quad(r, verts, [(0, 0), (2 * TEX, 0), (2 * TEX, 2 * TEX), (0, 2 * TEX)], perspective,
+                                       [lamp_light(vert, lamp) for vert in verts] if smooth else None)
                 r.alpha_test(False)
             if glass:
                 centre = (2.3 * math.cos(2.0 - tick * 0.017), 0.2 + 0.7 * math.sin(tick * 0.023),
@@ -2637,8 +2663,7 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
                 r.depth()
             if alpha:
                 # The glow: a rectangle that faces the eye, added to what is there by its texture's alpha.
-                x, y, z = (2.0 * math.cos(1.0 + tick * 0.025), 0.9 + 0.5 * math.sin(tick * 0.041),
-                           6.5 + 2.0 * math.sin(1.0 + tick * 0.025))
+                x, y, z = lamp
                 r.texture(glow_texture._replace(levels=mip))
                 r.depth(write=False)
                 if blend_modes:     # the lamp: its ball covers, its light is added (and it is not put in fog)
@@ -2982,6 +3007,8 @@ def main():
                    help="without the window in the upper left (the scissor rectangle; a texture clamped at its edges)")
     p.add_argument("--no-trilinear", action="store_true",
                    help="each pixel from one mip level of its texture: lines across the floor where the level changes")
+    p.add_argument("--linear-color", action="store_true",
+                   help="the light at the vertices straight across the screen, not in perspective as the texture is: see the floor")
     p.add_argument("--live", action="store_true",
                    help="the first solid shows a picture that the FPGA draws anew for every frame, into a texture")
     p.add_argument("--no-frieze", action="store_true", help="without the band at the back (a texture of 128 x 16)")
@@ -3015,7 +3042,8 @@ def main():
             return demo(link, args.frames, args.solids, not args.flat, not args.plain, not args.blocky,
                         not args.affine, not args.no_floor, not args.no_mip, args.floor_bias, args.slow, args.live,
                         not args.no_fog, not args.no_trilinear, not args.no_frieze, args.format, args.ball,
-                        not args.no_glass, not args.no_alpha, not args.no_window, not args.no_shadows)
+                        not args.no_glass, not args.no_alpha, not args.no_window, not args.no_shadows,
+                        not args.linear_color)
         return check(link, args.rounds, args.seed, args.screen, args.slow, args.format)
 
 
