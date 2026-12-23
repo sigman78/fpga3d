@@ -9,7 +9,7 @@
 //
 //   0, 1     x and y, sixteenths of a pixel, signed
 //   2        depth
-//   3, 4     red and green; blue
+//   3, 4     red and green; alpha (or anything) and blue
 //   5..8     u and v in texels, 32 bits each, low half first, signed, 16.16
 //   9, 10    1/w: 32 bits, not signed
 //   11..14   u2 and v2, the second texture's: 32 bits each, like u and v

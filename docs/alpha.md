@@ -1,7 +1,7 @@
 # Alpha: texel formats, the alpha test, alpha blending
 
 *2026-12-21. Built, in the model, the library and the hardware, and on the board (8 of 8 seeds
-meet 83.33 MHz). Not in the FPGA yet: alpha per vertex (`vertex-alpha.md`). The write-ups of how it came about:
+meet 83.33 MHz). Since 2026-12-22 the vertices can have an alpha too, a third factor: `vertex-alpha.md`. The write-ups of how it came about:
 `hist/2026-12-20-alpha-blend-back.md` (blending with one alpha for everything) and
 `hist/2026-12-21-pixel-alpha.md` (an alpha for every pixel, the texel formats, the alpha test).*
 
@@ -265,9 +265,6 @@ has three); 158 block RAMs, as before the pixel's alpha.
 
 ## Not built
 
-- **Alpha per vertex.** Postponed: it is an eighth interpolant, one more word per vertex and
-  more triangle setup, and belongs with the setup work of `goal-10k-tris.md`. It would be a
-  third factor in the product above.
 - **Other blend modes.** There are four. Configurable blend factors (BLD-11) would need a
   second multiplier a colour part; destination alpha would need a framebuffer that stores
   one.

@@ -238,7 +238,8 @@ of words 54, 60 and 61 ends the list today.
 A place's number is 6 bits now and becomes 7, in the register block, primitive assembly and
 attribute setup, and `RAST_PARAM` reads as 7 bits. The other way was to let S2 and T2 take the
 colours' places, 25 to 42, which keeps 6 bits but rules out a vertex colour with a light map. The
-list has to pass 64 words anyway for the vertex alpha that is planned (ATT-06, six more words).
+list has to pass 64 words anyway for the vertex alpha that is planned (ATT-06, six more words;
+built since: 80 places, of which alpha's six are never sent).
 
 ## What changes in the hardware
 

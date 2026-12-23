@@ -65,7 +65,7 @@ does triangle setup itself and has a small vertex buffer with indexed lists, str
 | --- | --- |
 | Device | ULX3S, Lattice ECP5 LFE5U-85F; 32 MB SDRAM (16 M words of 16 bits) |
 | System clock | 83.33 MHz |
-| Size | about 22,000 LUTs, 13,000 flip-flops, 156 of 208 block RAMs, 32 of 156 multipliers |
+| Size | about 27,300 LUTs placed, carries and small memories among them (17,400 as synthesised), 15,900 flip-flops, 157 of 208 block RAMs, 38 of 156 multipliers. As of 2026-12-22, vertex alpha; the numbers here before were several features old |
 | Host interface | registers over USB serial at 3 Mbaud (`command-stream.md`) |
 | Display | 640x480 at 60 Hz, DVI |
 
@@ -184,7 +184,7 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | ATT-03 | Colour red, green, blue | 8 bits each | linear on the screen, not perspective correct (as on the Voodoo) | **Done** |
 | ATT-04 | Texture coordinates u, v | signed 16.16 texels | perspective correct with 1/w, else linear on the screen | **Done** |
 | ATT-05 | 1/w | 32 bits | linear on the screen; divides u and v per pixel | **Done** |
-| ATT-06 | Alpha | | | **Planned**, begun 2026-12-22: in the model and the library, not in the FPGA yet. 8 bits, linear on the screen, with shading only; no word more in a vertex. `vertex-alpha.md` |
+| ATT-06 | Alpha | | | **Done**, on the board 2026-12-22. `RAST_MODE` bit 12, not in `pc_setup`. 8 bits, linear on the screen, with shading only; no word more in a vertex. `vertex-alpha.md` |
 | ATT-07 | Perspective-correct colour | | | **Planned**, right after vertex alpha and the combine modes of `vertex-alpha.md` (decided 2026-12-22), and for the alpha too: colour through the per-pixel division like u and v. Three more multiplier blocks, no clocks a pixel, 30 to 55 clocks of setup more; 1/w then goes with perspective, not with texture, a seventh vertex combination |
 | ATT-08 | Specular colour (added after the texture) | | | **No?** |
 | ATT-09 | Fog amount per vertex | | | **No?** Fog is by depth, per pixel |
@@ -283,7 +283,7 @@ alpha test and depth test; depth write; blend; dither; write.
 | BLD-06 | Additive blending: the pixel's alpha of it added | **Done** | `RAST_BLEND` bits 10:9 = 1; stops at white |
 | BLD-07 | Alpha from: a constant | **Done** | `RAST_BLEND` bits 7:0 |
 | BLD-08 | Alpha from: the texture | **Done** | A texel format with alpha (TEX-07, TEX-08); TEX-25 |
-| BLD-09 | Alpha from: the vertices | **Planned** | ATT-06; begun 2026-12-22, in the model and the library. A factor beside the constant alpha and the texture's |
+| BLD-09 | Alpha from: the vertices | **Done** | ATT-06, on the board 2026-12-22. A factor beside the constant alpha and the texture's |
 | BLD-10 | Blend mode: multiplying (what is there times the pixel) | **Done** | `RAST_BLEND` bits 10:9 = 2. For light maps and shadows; the alpha is not used. In fog the second pass wants a white fog colour |
 | BLD-16 | Blend mode: premultiplied alpha (the pixel, plus what is there times the rest of its alpha) | **Done** | `RAST_BLEND` bits 10:9 = 3. The library multiplies a texture's colours by their alpha (`Textures.add(premultiplied=True)`). A pixel drawn in this mode is not put in fog (decided 2026-12-21) |
 | BLD-11 | Configurable blend factors: a source factor and a destination factor, each chosen from a list | **Missing** | The general form (`glBlendFunc`). It needs two multipliers a colour part where the four blend modes need one. Only if something wants a combination that no blend mode gives |
@@ -309,7 +309,7 @@ alpha test and depth test; depth write; blend; dither; write.
 | CMD-02 | Commands sent back to back without polling | **Done** | A write waits while the unit is busy |
 | CMD-03 | Busy bit | **Done** | `RAST_CTRL` bit 0 |
 | CMD-04 | Counters: triangles, pixels, pixels written, texture blocks fetched, busy clocks, cache clocks | **Done** | `RAST_TRIANGLES` and on |
-| CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (2, since `RAST_MODE` bit 11 alone is triangle setup and bit 12 free, and no triangle LOD is sent with triangle setup or after an index) and a bit for each capability a design might lack (eleven so far); `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
+| CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (2, since `RAST_MODE` bit 11 alone is triangle setup, and no triangle LOD is sent with triangle setup or after an index) and a bit for each capability a design might lack (twelve so far); `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
 | CMD-06 | Several state items in one command | **Missing** | 7 bytes an item (`command-stream.md`, rough edge 5) |
 | CMD-07 | Packets, a command FIFO, display lists in the SDRAM | **Missing** | Notes in `command-stream.md`; nothing decided |
 | CMD-08 | A faster link than 3 Mbaud | **Planned** | `plan.md` phase 7. The link is what limits the triangle rate today: the FPGA is busy 9 % of the time at 17,200 triangles a second |
@@ -340,12 +340,12 @@ alpha test and depth test; depth write; blend; dither; write.
 **Done:** RGB565 targets up to 1024x1024, page flip, render to texture; 16-bit depth with
 eight functions, write switch, clear value, depth only; indexed lists, strips and fans with
 restart, culling in every submission format, single triangles, setup in the FPGA, sub-pixel
-positions, guard band; Gouraud and constant colour; one texture of up to 256x256 in three
+positions, guard band; Gouraud and constant colour, alpha at the vertices; one texture of up to 256x256 in three
 formats, repeat, nearest, bilinear, mip levels, trilinear, perspective correction; table fog;
 alpha test; a second texture with mip levels of its own; four blend modes (alpha, additive, multiplying, premultiplied alpha); dithering; 2D fill, box and copy; counters; a
 scissor rectangle; clamp addressing for each of u and v; a capability and version register.
 
-**Planned:** vertex alpha (ATT-06, BLD-09: begun), the colour combine mode (TEX-26), two textures mixed by
+**Planned:** the colour combine mode (TEX-26), two textures mixed by
 an alpha (TEX-37), then perspective-correct colour and alpha (ATT-07);
 640x480 with its depth buffer (TGT-04, DEP-07); a faster link (CMD-08); 10,000 triangles a
 frame with overlapping setup (SPD-08, SPD-09, SPD-12); more pixels a clock (SPD-10).
@@ -402,6 +402,7 @@ None of them is reached by the library, the demos or the checks as they are.
 | DEF-09 | A target of more than 76,800 pixels has no depth beyond that many (LIM-02): pixels there are drawn as if the depth test were off, and nothing says so | **Open** | The model does the same, so it is defined. Since CMD-05 a program can read the buffer's size (`RAST_DEPTH_WORDS`); the library does not yet hold a target against it. Goes with DEP-07 |
 | DEF-10 | The index stream is not only indices: with texture and mip levels on, a triangle LOD word follows each index that completes a triangle, so its layout depends on the mode | **Fixed** | 2026-12-22, by GEO-18: triangle setup makes that number |
 | DEF-11 | What a triangle covers left or right of the target costs a clock a pixel (TGT-12), which a scene with walls beside the eye has much of: a corridor clipped at the near plane only took 527,000 clocks for 76,800 pixels, and 149,000 clipped to the view | **Open** | `two-textures.md`, "The reference, measured". The program clips to the view's sides meanwhile (`sw/host/corridor.py`). In the FPGA the interpolants would have to jump to the target's edge: a product for each |
+| DEF-12 | An indexed triangle drawn with `RAST_MODE` bit 11 off (a program that sends its other triangles as `pc_setup`) had level 0 for the second texture, whatever its size on the screen: since TEX-36 | **Fixed** | 2026-12-22, with ATT-06: found by reading, because vertex alpha needed the same question answered. An indexed triangle goes through triangle setup whatever bit 11 says. A test of its own, which fails on the design before |
 
 The review's list of where a fault could hide with every test passing (verification gaps,
 not defects) is in `review-2026-12-19.md` and has no references here yet.

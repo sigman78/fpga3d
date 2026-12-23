@@ -75,7 +75,9 @@
 //           second one's, and their sum
 //   35      of these the one that the combine mode says, stopped at white
 //   36, 37  the pixel's colour times the texture's; the pixel's alpha: the
-//           constant alpha times the texture's
+//           constant alpha times the texture's. (With vertex alpha the
+//           constant one has been multiplied by the vertices' in stages 34
+//           and 35)
 //   38      how far it is from the fog's colour, and how much fog there is
 //           at the pixel's depth (rtl/rast/rast_fog.sv, which was given the
 //           depth in stage 34). The depth buffer is asked for its value
@@ -160,7 +162,7 @@ module rast_engine #(
     parameter int unsigned TB          = 8,           // the largest texture is 2**TB texels a side
     parameter int unsigned BLOCK       = 6,           // the texture cache's blocks are 2**BLOCK words
     parameter int unsigned SETS        = 10,          //   and it keeps 2**SETS of them
-    parameter int unsigned PARAMS      = 74,
+    parameter int unsigned PARAMS      = 80,
     parameter int unsigned FIFO_DEPTH  = 64
 ) (
     input  logic                 clk,
@@ -186,6 +188,7 @@ module rast_engine #(
     input  logic [2:0]           alpha_func,  // a pixel is drawn only if its alpha is [0] less than,
     input  logic [7:0]           alpha_ref,   //   [1] equal to, [2] greater than this
     input  logic                 shade,
+    input  logic                 vtx_alpha,   // the triangle has an alpha interpolated from its vertices
     input  logic                 dither,
     input  logic                 texture,
     input  logic                 filter,
@@ -278,6 +281,7 @@ module rast_engine #(
     wire [15:0] p_lod   = params[16*61 +: 16];  // with mip levels only: the triangle LOD
     wire [95:0] p_s2    = params[16*62 +: 96];  // with two textures only: u2 and v2, or u2/w and v2/w
     wire [95:0] p_t2    = params[16*68 +: 96];
+    wire [95:0] p_a     = params[16*74 +: 96];  // with vertex alpha only
     /* verilator lint_on UNUSEDSIGNAL */
 
     // ---- rows -----------------------------------------------------------------
@@ -423,7 +427,7 @@ module rast_engine #(
     end
 
     // ---- the interpolants: the attributes across the triangle -----------------------
-    // Depth has 16 whole bits. Of red, green and blue 8 whole bits are used,
+    // Depth has 16 whole bits. Of red, green, blue and alpha 8 whole bits are used,
     // so the upper byte of their parameters is left out. S, T and Q have all
     // 32 bits: unlike a sum, a quotient's lower bits do depend on the upper
     // bits of what went in.
@@ -433,7 +437,7 @@ module rast_engine #(
 
     /* verilator lint_off UNUSEDSIGNAL */
     logic [31:0] z;           // 16.16; the fractions are needed only on the way
-    logic [23:0] r, g, b;     // 8.16
+    logic [23:0] r, g, b, a;  // 8.16
     /* verilator lint_on UNUSEDSIGNAL */
     logic [31:0] s, t, q;     // see rtl/rast/rast_persp.sv
     logic [31:0] s2, t2;      // the second texture's
@@ -453,6 +457,10 @@ module rast_engine #(
     rast_attr #(.W(24)) u_b (
         .clk(clk), .load(start), .start(p_b[23:0]), .per_row(p_b[55:32]), .per_px(p_b[87:64]),
         .dir(p_dir), .row_begin(row_begin), .row_add(row_add), .row_next(row_next), .extra(extra), .advance(advance), .value(b)
+    );
+    rast_attr #(.W(24)) u_a (
+        .clk(clk), .load(start), .start(p_a[23:0]), .per_row(p_a[55:32]), .per_px(p_a[87:64]),
+        .dir(p_dir), .row_begin(row_begin), .row_add(row_add), .row_next(row_next), .extra(extra), .advance(advance), .value(a)
     );
 
     rast_attr #(.W(32)) u_s (
@@ -646,16 +654,17 @@ module rast_engine #(
     logic           pv [0:QIN];        // there is a pixel in the stage
     logic [15:0]    z_21;              // its depth
     logic [20:0]    a_21;              // its number on the surface
-    logic [23:0]    c_21;              // its own colour: red, green, blue
+    logic [31:0]    c_21;              // its own colour: the vertices' alpha (255 without), red, green, blue
     logic [2:0]     t_21;              // half the dithering pattern's number here, or 0
     logic           h_21;              // with trilinear filtering: it is here for its own level, and once more after that
     logic           last_0;            // it is here for the last time (in stage 0, for the count of pixels)
     logic           px2 [0:QIN];       // it is here for the second texture
 
-    delay_line #(.WIDTH(16 + 21 + 24 + 3 + 1), .DELAY(QIN + 1)) u_wait (
+    delay_line #(.WIDTH(16 + 21 + 32 + 3 + 1), .DELAY(QIN + 1)) u_wait (
         .clk,
         .in ({z[31:16],
               morton ? {1'b0, in_turn(px[9:0], row_now, dst_turns)} : at,
+              vtx_alpha ? a[23:16] : 8'hFF,
               shade ? {r[23:16], g[23:16], b[23:16]} : wide(color),
               dither ? 3'(bayer(row_now[1:0], px[1:0]) >> 1) : 3'd0,
               to_up}),
@@ -692,12 +701,12 @@ module rast_engine #(
     wire [3:0]      kv_div = (nv_19 > level_div) ? nv_19 - level_div : 4'd0;
 
     // The queue, and what comes out of it.
-    localparam int unsigned QW = 16 + 21 + 24 + 3 + 1 + 1 + 4 + 12 + 2 * TB + 8;
+    localparam int unsigned QW = 16 + 21 + 32 + 3 + 1 + 1 + 4 + 12 + 2 * TB + 8;
 
     logic           v_24;
     logic [15:0]    z_24;
     logic [20:0]    a_24;
-    logic [23:0]    c_24;
+    logic [31:0]    c_24;
     logic [2:0]     t_24;
     logic           h_24;
     logic           x_24;              // it is here for the second texture
@@ -710,7 +719,7 @@ module rast_engine #(
     logic           sv [QO+1:CMP];     // there is a pixel in the stage
     logic [15:0]    sz [QO+1:CMP];     // its depth
     logic [20:0]    sa [QO+1:ASK];     // its number on the surface
-    logic [23:0]    sc [QO+1:LIT];     // its own colour
+    logic [31:0]    sc [QO+1:LIT];     // its own colour (the alpha on top is used up to stage 33)
     logic           sh [QO+1:MIX];     // with trilinear filtering: it is here for its own level, and comes once more
     logic           sx [QO+1:TEX];     // it is here for the second texture
     logic [3:0]     fl [QO+1:MIX];     // sixteenths of the way to the next level
@@ -750,9 +759,11 @@ module rast_engine #(
     logic [7:0]     tex_35 [4];        // the texture's or the two textures' colour and alpha
     logic [1:0]     ended;             // visits that have just ended and were not their pixel's last: 0 to 2
     logic [23:0]       c_37, c_38;     // the pixel's colour, lit
-    logic [15:0]       lit_36 [4];     // the texture's parts times the pixel's own, and the constant alpha times the texture's,
+    logic [15:0]       lit_36 [4];     // the texture's parts times the pixel's own, and its own alpha times the texture's,
     logic [7:0]        by_36 [4];      //   and what each still needs added once: see `whole`
-    logic [7:0]        alpha_35;       // the constant alpha and the mode's `texture`, as they were a clock ago
+    logic [7:0]        alpha_near;     // the constant alpha and the mode's `texture`, as they were a clock ago
+    logic [15:0]       own_34;         // the constant alpha times the vertices', but for what `whole` adds,
+    logic [7:0]        own_35;         //   and with it: the pixel's own alpha
     logic              texture_36;
     logic [7:0]        a_37;           // the pixel's alpha,
     logic [7:0]        al [ASK:CMP];   //   on its way to the FIFO,
@@ -1097,15 +1108,19 @@ module rast_engine #(
         // (a part times 255 is the part). In two clocks: with the sum in
         // front of the multiplication and the choice behind it in one, this
         // was the slowest path of 5 placements in 16, and of both that failed.
-        alpha_35   <= alpha;
+        alpha_near <= alpha;
         texture_36 <= texture;
         for (int part = 0; part < 3; part++) begin
             lit_36[part] <= tex_35[part] * sc[CMB][8*part +: 8];
             by_36[part]  <= tex_35[part];
             c_37[8*part +: 8] <= texture_36 ? whole(lit_36[part], by_36[part]) : sc[LIT][8*part +: 8];
         end
-        lit_36[3] <= alpha_35 * tex_35[3];
-        by_36[3]  <= alpha_35;
+        // (34, 35: its own alpha, a product with a register on either side.
+        // Without vertex alpha that is 255 there, and this the constant alpha.)
+        own_34    <= alpha_near * sc[TEX][31:24];
+        own_35    <= whole(own_34, alpha_near);
+        lit_36[3] <= own_35 * tex_35[3];
+        by_36[3]  <= own_35;
         a_37      <= texture_36 ? whole(lit_36[3], by_36[3]) : by_36[3];
 
         // 38 .. 41: the alpha test's result and the alpha, alongside.

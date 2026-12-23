@@ -2,7 +2,7 @@
 
 *Note of 2026-12-22: the submission formats have other names now. `positions` was dropped (it was a halfway
 stage), `gradients` is `pc_setup` and obsolete, `vertices` is `unindexed`. Bit 11 of `RAST_MODE` alone turns on
-all of the triangle setup, edge setup and attribute setup, and bit 12 is free. The text below is as it was written.
+all of the triangle setup, edge setup and attribute setup, and bit 12 something else (vertex alpha). The text below is as it was written.
 `hist/2026-12-22-triangle-formats.md`.*
 
 *2026-12-20. The plan for the step, written before any hardware. All five steps of work (at

@@ -1,7 +1,7 @@
 # Vertex alpha, and how the vertex colour and the textures are combined: design
 
-*2026-12-22. ATT-06, BLD-09 (part 1), TEX-26 (part 2), TEX-37 (part 3). Agreed with the user the same day. Part 1 is in the
-reference model and the library; nothing of it is in the FPGA yet. Counts of clocks and of hardware are estimates, read off the code.*
+*2026-12-22. ATT-06, BLD-09 (part 1), TEX-26 (part 2), TEX-37 (part 3). Agreed with the user the same day. Part 1 is
+built and on the board since that day; parts 2 and 3 are not begun, and their counts of clocks and of hardware are estimates.*
 
 ## What there is today
 
@@ -102,6 +102,15 @@ alpha says how much of the second texture there is. Whether it *also* makes the 
 - **The alpha product:** constant times vertices' is a product of its own, taken while the pixel waits for its texels, with a register on
   either side. One multiplier more, and no stage more.
 
+Built so, on 2026-12-22. What it came to, synthesised beside the design before: 1 multiplier, 110 LUTs, 235 flip-flops and 1 block RAM (the
+pixel queue, 4 in place of 3). 14 of 16 placements meet 83.33 MHz, as before (82.75 to 93.62, middle 88.4), and no slowest path is in what is new. 6 clocks a
+triangle more, measured in simulation, and none a pixel.
+
+![Vertex alpha on the board](hist/2026-12-22-vertex-alpha-smoke.png)
+
+On the board: a cloud of 90 triangles whose alpha goes to 0 at the rim; the same cloud with a constant alpha of 110; a glow, added; and a
+textured strip that fades out to the right. Every pixel is the model's.
+
 ### Parts 2 and 3
 
 - **No multiplier more.** Every mode is `base + term * weight`, as in the blend unit: the operands are chosen in front of the multiplier
@@ -128,7 +137,7 @@ Not asked, chosen here: the mode bit; the constant alpha as a factor beside the 
 
 1. This design. Done.
 2. Part 1 in the reference model and the library. Done.
-3. Part 1 in the FPGA against the model, 16 placements, the board.
+3. Part 1 in the FPGA against the model, 16 placements, the board. Done.
 4. Part 2 the same way: model and library, FPGA, board.
 5. Part 3 the same way.
 6. Then ATT-07.

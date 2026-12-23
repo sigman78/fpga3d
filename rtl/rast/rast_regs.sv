@@ -48,8 +48,12 @@
 //                            texture coordinates), and the edge parameters,
 //                            start values and gradients are worked out
 //                            here: see below
-//                        [12] not kept, reads 0. (It was attribute setup in
-//                            version 1, and bit 11 edge setup alone)
+//                        [12] vertex alpha, with shading: the vertices'
+//                            colours have an alpha, which a pixel's alpha is
+//                            multiplied by (docs/vertex-alpha.md). Only for
+//                            triangles that go through triangle setup. (In
+//                            version 1 it was attribute setup, and bit 11
+//                            edge setup alone)
 //                        [13] two textures, with bit 4: each vertex has a
 //                            second pair of texture coordinates (u2 and
 //                            v2), and the list 12 words more. A pixel's
@@ -195,7 +199,7 @@
 //                                It goes up when one of them changes its
 //                                meaning; a new capability alone does not
 //                                change it. (2: RAST_MODE bit 11 alone is
-//                                triangle setup, bit 12 nothing; with it, and
+//                                triangle setup; with it, and
 //                                after an index, no triangle LOD is sent)
 //                        [23:0]  a bit for each capability that a design
 //                                might not have:
@@ -216,6 +220,7 @@
 //                                [10] mip levels and trilinear filtering for
 //                                    the second texture (+0x7C bits 8 and 17,
 //                                    +0x80 bits 28 to 16)
+//                                [11] vertex alpha (RAST_MODE bit 12)
 //   +0x6C RAST_LIMITS    sizes, each the power of two it is:
 //                        [3:0]   the largest texture's side
 //                        [7:4]   the blocks the texture cache keeps
@@ -349,7 +354,7 @@ module rast_regs #(
     parameter int unsigned AW     = 24,
     parameter int unsigned TB     = 8,     // the largest texture is 2**TB texels a side
     parameter int unsigned BLOCK  = 6,     // a texture's address is a multiple of 2**BLOCK
-    parameter int unsigned PARAMS = 74,
+    parameter int unsigned PARAMS = 80,
     parameter int unsigned IW     = 8,     // the vertex buffer holds 2**IW vertices
     parameter int unsigned DEPTH_WORDS = 320 * 240,   // for RAST_DEPTH_WORDS
     parameter int unsigned CACHE_SETS  = 10           // for RAST_LIMITS: the texture cache keeps 2**CACHE_SETS blocks
@@ -394,6 +399,7 @@ module rast_regs #(
     output logic                   depth_only,  // RAST_DEPTH [19]
     output logic [15:0]            depth_clear, // RAST_DEPTH [15:0]: what a clear sets the depth buffer to
     output logic                   shade,
+    output logic                   vtx_alpha,  // the triangle that is drawn has an alpha from its vertices
     output logic                   dither,
     output logic                   texture,
     output logic                   filter,
@@ -464,7 +470,7 @@ module rast_regs #(
     localparam logic [7:0] A_TEX2_SIZE   = 8'h7C;
     localparam logic [7:0] A_TEX_LOD     = 8'h80;
     localparam logic [7:0]  VERSION = 8'd2;            // see RAST_CAPS at the top
-    localparam logic [23:0] CAPS    = 24'h0007FF;      // all eleven: none of them can be left out of a build
+    localparam logic [23:0] CAPS    = 24'h000FFF;      // all twelve: none of them can be left out of a build
     localparam int unsigned COUNTERS  = 6;
 
     // The last word of the depth, of the colours, of the texture
@@ -535,6 +541,8 @@ module rast_regs #(
     end
 
     logic       setup_on;    // mode bit 11, triangle setup: the list has the three vertices
+    logic       alpha_on;    // mode bit 12, vertex alpha
+    logic       indexed;     // the triangle in setup is an indexed one: back-face culling is for these
 
     logic [6:0] count;   // the place in the list of the next parameter word
     wire  [6:0] last = texture    ? (two_tex ? LAST_UV2 : (mip && !setup_on) ? LOD : persp ? LAST_Q : LAST_UV)
@@ -543,7 +551,7 @@ module rast_regs #(
 
     // A parameter word is not written into the list straight from the bus:
     // "is this write taken?" comes late in the clock (it depends on who is
-    // busy), and from it to the right 16 of 1,184 flip-flops is a long way.
+    // busy), and from it to the right 16 of 1,280 flip-flops is a long way.
     // So the word, its place and "write it" wait in registers for a clock,
     // and the drawing starts a clock later too, when the last word is in.
     logic        param_we;
@@ -623,7 +631,7 @@ module rast_regs #(
     // one word picked out of the list there was the design's slowest path in
     // one placement of eight. A word is in the copy in the same clock as in
     // the list, and is read in the clock of its address, as it was.
-    // (The list has 74 places and a place's number 7 bits. In LUTs because the
+    // (The list has 80 places and a place's number 7 bits. In LUTs because the
     // attribute says so: left to itself, Yosys takes a block RAM for 128.)
     (* ram_style = "distributed" *)
     logic [15:0] attr_copy [128];
@@ -636,6 +644,7 @@ module rast_regs #(
         .area_known(edge_area_known),
         .go       (attr_go),
         .shade,
+        .with_alpha(alpha_on),
         .texture,
         .persp,
         .two      (two_tex),
@@ -702,9 +711,15 @@ module rast_regs #(
         .word     (lod2_word)
     );
 
+    // Of a list of edge parameters and gradients there is no triangle LOD for
+    // the second texture, and no alpha at the vertices. (An indexed triangle
+    // is never such a list, whatever mode bit 11 says.)
+    wire no_setup = !setup_on && !indexed;
+
     always_ff @(posedge clk) begin
-        if (rst || (start_next && !setup_on)) second_lod <= LOWEST_LOD;
-        else if (lod2_wr)                     second_lod <= lod2_word;
+        if (rst || (start_next && no_setup)) second_lod <= LOWEST_LOD;
+        else if (lod2_wr)                    second_lod <= lod2_word;
+        if (start_next) vtx_alpha <= shade && alpha_on && !no_setup;      // (in time for `start`, a clock later)
     end
 
     always_ff @(posedge clk) if (!rst) begin
@@ -747,7 +762,6 @@ module rast_regs #(
     logic            strip_odd;     // a strip's every second triangle
     logic [3*IW-1:0] tri_indices;   // the triangle that is being made: its indices, the first that came lowest
     logic            tri_odd;       //   and whether it is a strip's every second one
-    logic            indexed;       // the triangle in setup is an indexed one: back-face culling is for these
 
     // For timing, three things wait in registers of their own here:
     //  - A word written to RAST_INDEX: what it starts is worked out in the
@@ -909,6 +923,7 @@ module rast_regs #(
         if (rst) begin
             count       <= '0;
             setup_on    <= 1'b0;
+            alpha_on    <= 1'b0;
             two_tex      <= 1'b0;
             setting_up  <= 1'b0;
             indexed  <= 1'b0;
@@ -977,7 +992,7 @@ module rast_regs #(
                 A_MODE: begin
                     {setup_on, trilin, fog, morton, mip, persp, filter, texture, dither, shade, depth_write, depth_test}
                            <= bus_wdata[11:0];
-                    two_tex <= bus_wdata[13];
+                    {two_tex, alpha_on} <= bus_wdata[13:12];
                 end
                 A_DEPTH: {depth_only, depth_func, depth_clear} <= bus_wdata[19:0];
                 A_BLEND: {blend_mode, blend, alpha} <= bus_wdata[10:0];
@@ -1064,7 +1079,7 @@ module rast_regs #(
             A_CTRL:     bus_rdata = {31'd0, busy};
             A_DST_BASE: bus_rdata = 32'(dst_base);
             A_DST_SIZE: bus_rdata = {5'd0, dst_h, 5'd0, dst_w};
-            A_MODE:     bus_rdata = {18'd0, two_tex, 1'b0, setup_on, trilin, fog, morton, mip, persp, filter, texture, dither, shade,
+            A_MODE:     bus_rdata = {18'd0, two_tex, alpha_on, setup_on, trilin, fog, morton, mip, persp, filter, texture, dither, shade,
                                      depth_write, depth_test};
             A_DEPTH:    bus_rdata = {12'd0, depth_only, depth_func, depth_clear};
             A_BLEND:    bus_rdata = {21'd0, blend_mode, blend, alpha};

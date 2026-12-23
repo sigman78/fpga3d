@@ -61,7 +61,7 @@ module rasteriser #(
     input  logic          rsp_valid,  // what was read
     input  logic [15:0]   rsp_rdata
 );
-    localparam int unsigned PARAMS = 74;
+    localparam int unsigned PARAMS = 80;
     localparam int unsigned TB     = TEX_BITS;
     localparam int unsigned BLOCK  = 6;
     localparam int unsigned BANKS  = (DEPTH_WORDS + 1023) / 1024;
@@ -81,6 +81,7 @@ module rasteriser #(
     logic                 lod2_fixed;
     logic signed [11:0]   tex2_lod;
     logic [15:0]          second_lod;
+    logic                 vtx_alpha;
     logic [2:0]           depth_func;
     logic                 blend;
     logic [1:0]           blend_mode;

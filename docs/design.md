@@ -448,8 +448,9 @@ off.
 
 **A pixel's alpha, and the alpha test.** Every pixel has an alpha, 0 to 255, and two things look
 at it: blending weights the pixel by it, and the alpha test draws the pixel or not by it. It has
-two sources, multiplied (255 stands for 1): the constant alpha in `RAST_BLEND`, one value for
-whatever is drawn while it stands, and the texture's alpha at the pixel. A texture has alpha if
+three sources, multiplied (255 stands for 1): the constant alpha in `RAST_BLEND`, one value for
+whatever is drawn while it stands; an alpha at each vertex, interpolated like the colours
+(`RAST_MODE` bit 12, `vertex-alpha.md`); and the texture's alpha at the pixel. A texture has alpha if
 its texel format says so (`RAST_TEX_SIZE` bits 10:9):
 
 | Format | A texel's 16 bits | For |
@@ -460,16 +461,15 @@ its texel format says so (`RAST_TEX_SIZE` bits 10:9):
 
 The alpha goes through the texture filter as a fourth colour part, so with bilinear filtering a
 one-bit alpha still gives a smooth border: between an opaque texel and a transparent one it goes
-from 255 to 0 by sixteenths. Alpha per vertex is not built: it would be an eighth interpolant and
-one more word per vertex, and belongs with the triangle setup work.
+from 255 to 0 by sixteenths. The vertices' alpha costs no word: it is the upper half of blue's.
 
 The alpha test (`RAST_ALPHA_TEST`: a reference value and an alpha compare function, the same eight
 as the depth's; "always" after reset) comes with the depth test, before anything is written. A
 pixel that fails it writes no colour and no depth and is not read for blending, so a cut-out is
 drawn like an opaque thing: in any order, with the depth buffer, at an opaque pixel's cost. In the
-engine the texel's parts are widened by format at stage 30, the alpha is filtered alongside the
-colour, multiplied by the constant at stage 34 and compared at stage 35; the result waits three
-stages for the depth test's. The alpha itself goes on with the pixel, through the FIFO, to
+engine the texel's parts are widened by format, the alpha is filtered alongside the colour, while
+the constant alpha is multiplied by the vertices'; then the two are multiplied and compared, and
+the result waits for the depth test's (the stages are at the top of `rast_engine.sv`). The alpha itself goes on with the pixel, through the FIFO, to
 `rast_blend.sv`, which makes the weight from it per pixel.
 
 Until blending a pixel was one memory write. A blended pixel is a read and a write, and the SDRAM

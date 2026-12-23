@@ -39,7 +39,7 @@ the PlayStation's or the N64's (a stream of self-describing command packets).
 
 | To do | What is sent | Bytes |
 | --- | --- | --- |
-| Set render state | `W` to `RAST_MODE` (depth test and write, shading, dithering, texture, filtering, perspective, mip, Morton, fog, trilinear, triangle setup, two textures), `RAST_DEPTH` (depth compare function, depth clear value, depth only), `RAST_BLEND` (alpha blending on, additive, alpha), `RAST_COLOR`, `RAST_DST_BASE`, `RAST_DST_SIZE`, `RAST_TEX_BASE`, `RAST_TEX_SIZE` (size, mip levels, texel format, clamping), `RAST_TEX2_BASE`, `RAST_TEX2_SIZE` (the second texture: the same, its filtering, the combine mode), `RAST_SCISSOR_MIN`, `RAST_SCISSOR_MAX`, `RAST_FOG_COLOR`, `RAST_FOG_TABLE` | 7 each |
+| Set render state | `W` to `RAST_MODE` (depth test and write, shading, dithering, texture, filtering, perspective, mip, Morton, fog, trilinear, triangle setup, vertex alpha, two textures), `RAST_DEPTH` (depth compare function, depth clear value, depth only), `RAST_BLEND` (alpha blending on, additive, alpha), `RAST_COLOR`, `RAST_DST_BASE`, `RAST_DST_SIZE`, `RAST_TEX_BASE`, `RAST_TEX_SIZE` (size, mip levels, texel format, clamping), `RAST_TEX2_BASE`, `RAST_TEX2_SIZE` (the second texture: the same, its filtering, the combine mode), `RAST_SCISSOR_MIN`, `RAST_SCISSOR_MAX`, `RAST_FOG_COLOR`, `RAST_FOG_TABLE` | 7 each |
 | Clear depth, flush the texture cache, zero the counters | `W` to `RAST_CTRL` | 7 |
 | Draw one triangle, not indexed | `w` to `RAST_PARAM`: the triangle's parameter words, in one of two formats chosen by `RAST_MODE` bit 11. The last word starts the drawing | see below |
 | Load vertices | `W` to `RAST_VTX_ADDR` (first index; not needed when continuing), then `w` to `RAST_VTX_DATA`: 3 to 15 words a vertex | 5 + 6..30 a vertex |
@@ -54,11 +54,12 @@ the PlayStation's or the N64's (a stream of self-describing command packets).
 | `pc_setup` (**obsolete**) | 0 | 25 to 74: edge parameters, then start value and two gradients of each attribute. The PC does the triangle setup | 55 to 153 |
 
 `pc_setup` is kept, and tested, for comparing with: it is the check on the FPGA's own setup. New programs should
-not use it. Mode bit 12 is free: it is not kept and reads 0. In version 1 of the registers bit 11 was edge setup
+not use it. Mode bit 12, with shading: the vertices' colours have an alpha (`vertex-alpha.md`), which `pc_setup`
+cannot have. In version 1 of the registers bit 11 was edge setup
 alone and bit 12 attribute setup. The library drives version 2 only and refuses a design of another version.
 
 **A vertex in the vertex buffer** (256 vertices, 8-bit indices), 16 words of which the mode's are
-written: x, y (12.4, signed); z; with shading R/G and B; with texture u and v (32 bits each); with
+written: x, y (12.4, signed); z; with shading R/G and A/B (alpha is looked at with mode bit 12 only); with texture u and v (32 bits each); with
 perspective 1/w (32 bits); with two textures u2 and v2 (32 bits each).
 
 **An index word:** bits 7:0 the index, bit 15 primitive restart. `RAST_PRIM`: bits 1:0 topology
@@ -72,7 +73,8 @@ greater: 1 is less, 3 less or equal, 7 always), bit 19 depth only (no colour wri
 of the pixel over what is in the framebuffer); bits 10:9 the blend mode: 0 that, 1 additive
 (alpha of the pixel added to it), 2 multiplying (what is there times the pixel), 3 premultiplied
 alpha (the pixel, plus the rest of its alpha of what is there; such a pixel is not put in fog). A
-pixel's alpha is the constant alpha times its texture's alpha, if the texture has one.
+pixel's alpha is the constant alpha times the vertices', with vertex alpha, times its texture's, if the
+texture has one.
 
 **Alpha test:** `RAST_ALPHA_TEST` (+0x5C): bits 7:0 the alpha reference value, bits 10:8 the alpha
 compare function (a bit each for less, equal, greater, as for the depth; 7, always, after reset). A
@@ -103,7 +105,7 @@ added), bits 23:0 a bit for each capability that a design
 might lack: 0 edge setup and 1 attribute setup (together triangle setup), 2 the vertex buffer with indexed triangles and
 culling, 3 `RAST_DEPTH`, 4 `RAST_BLEND`, 5 `RAST_ALPHA_TEST` and texel formats with alpha, 6
 the scissor rectangle, 7 clamped texture coordinates, 8 the multiplying and premultiplied
-blend modes, 9 a second texture, 10 mip levels and trilinear filtering for that one. `RAST_LIMITS` (+0x6C): sizes as powers
+blend modes, 9 a second texture, 10 mip levels and trilinear filtering for that one, 11 vertex alpha. `RAST_LIMITS` (+0x6C): sizes as powers
 of two: bits 3:0 the largest texture's side, 7:4 the texture cache's blocks, 11:8 the vertex
 buffer's vertices, 15:12 the multiple a texture's address is. `RAST_DEPTH_WORDS` (+0x70): the
 words of the depth buffer. A design from before them reads 0 in all three.

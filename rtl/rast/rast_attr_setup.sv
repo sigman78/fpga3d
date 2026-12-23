@@ -41,14 +41,16 @@
 //   depth    words 19, 20, 21, a whole number each          to 19..24
 //   blue     the low bytes of words 26, 28, 30              to 37..42
 //   green    the low bytes of words 25, 27, 29              to 31..36
-//   red      their high bytes                               to 25..30
+//   alpha    the high bytes of words 26, 28, 30             to 74..79
+//   red      the high bytes of words 25, 27, 29             to 25..30
 //   S, T     words 43..48 and 49..54: 32 bits a vertex,
 //            low half first, with a sign                    to the same places
 //   Q        words 55..60, the same without a sign          to 55..60
 //   S2, T2   words 62..67 and 68..73, like S and T          to the same places
 //
-// Colour with `shade`, S and T with `texture`, Q with `persp` too, S2 and T2
-// (the second texture's) with `texture` and `two`.
+// Colour with `shade`, and alpha with that and `with_alpha`; S and T with
+// `texture`, Q with `persp` too, S2 and T2 (the second texture's) with
+// `texture` and `two`.
 //
 // How. A pipeline: an attribute enters every six clocks and the attributes
 // follow each other through the same registers and four multipliers. Six,
@@ -88,8 +90,8 @@
 //
 // A word is written in the clock in which `wr` is high; `done` comes after
 // the last one, never with it. 28 clocks from `go` to `done` with depth
-// only, six more for each attribute more: 64 with the first seven, 76 with
-// all nine. (If the
+// only, six more for each attribute more: 64 with depth, the colours, S, T
+// and Q, 82 with all ten. (If the
 // reciprocal is not there at `go`, the pipeline waits for it. Edge setup
 // takes longer than the reciprocal, so with edge setup as it is this does
 // not happen.)
@@ -117,6 +119,7 @@ module rast_attr_setup (
 
     // All of these stay as they are from `go` to `done`.
     input  logic        shade,     // the list has colour,
+    input  logic        with_alpha, //   and with it alpha,
     input  logic        texture,   //   S and T,
     input  logic        persp,     //   and with them Q,
     input  logic        two,       //   and with them S2 and T2
@@ -131,13 +134,13 @@ module rast_attr_setup (
     output logic [6:0]  rd_at,     // a place,
     input  logic [15:0] rd_data,   //   and the word there, in the same clock
     output logic        wr,        // a word for the list
-    output logic [6:0]  wr_at,     // its place, 19 to 73
+    output logic [6:0]  wr_at,     // its place, 19 to 79
     output logic [15:0] wr_data,
 
     output logic        busy,      // from the clock after `go` to the clock before `done`: a flip-flop
     output logic        done       // one clock
 );
-    typedef enum logic [3:0] {V_Z, V_B, V_G, V_R, V_S, V_T, V_Q, V_S2, V_T2} value_t;
+    typedef enum logic [3:0] {V_Z, V_B, V_G, V_A, V_R, V_S, V_T, V_Q, V_S2, V_T2} value_t;
 
     // ---- the reciprocal ------------------------------------------------------------------
     logic        recip_ready;
@@ -160,7 +163,8 @@ module rast_attr_setup (
         unique case (value)
             V_Z:     return shade ? {1'b0, V_B} : texture ? {1'b0, V_S} : {1'b1, V_Z};
             V_B:     return {1'b0, V_G};
-            V_G:     return {1'b0, V_R};
+            V_G:     return with_alpha ? {1'b0, V_A} : {1'b0, V_R};
+            V_A:     return {1'b0, V_R};      // (red's results go where the colours were: it is read last)
             V_R:     return texture ? {1'b0, V_S} : {1'b1, V_Z};
             V_S:     return {1'b0, V_T};
             V_T:     return persp ? {1'b0, V_Q} : two ? {1'b0, V_S2} : {1'b1, V_Z};
@@ -176,6 +180,7 @@ module rast_attr_setup (
             V_Z:     return 7'd19;
             V_B:     return 7'd26;
             V_G:     return 7'd25;
+            V_A:     return 7'd26;
             V_R:     return 7'd25;
             V_S:     return 7'd43;
             V_T:     return 7'd49;
@@ -190,6 +195,7 @@ module rast_attr_setup (
             V_Z:     return 7'd19;
             V_B:     return 7'd37;
             V_G:     return 7'd31;
+            V_A:     return 7'd74;
             V_R:     return 7'd25;
             V_S:     return 7'd43;
             V_T:     return 7'd49;
@@ -232,7 +238,7 @@ module rast_attr_setup (
     // In 1/65536: a whole number 16 bits up; S, T, S2 and T2 with their sign, Q without.
     wire signed [32:0] whole = in_wide           ? {in_value != V_Q && word[15], word, low}
                              : in_value == V_Z   ? {1'b0, word, 16'd0}
-                             : in_value == V_R   ? {9'd0, word[15:8], 16'd0}
+                             : in_value == V_R || in_value == V_A ? {9'd0, word[15:8], 16'd0}
                              :                     {9'd0, word[7:0], 16'd0};
     /* verilator lint_off UNUSEDSIGNAL */
     wire signed [33:0] from_a = 34'(whole) - 34'(va);   // fits 33 bits: see the top

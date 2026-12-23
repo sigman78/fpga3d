@@ -22,25 +22,26 @@ module tb_attr_setup #(
     input  logic         rst,
 
     input  logic         go,
-    input  logic [1183:0] first,       // the list as sent, word 0 lowest
+    input  logic [1279:0] first,       // the list as sent, word 0 lowest
     input  logic [10:0]  height,
     input  logic         shade,       // the mode: taken with `go`, as the mode register holds it
     input  logic         texture,
     input  logic         persp,
     input  logic         two,
+    input  logic         with_alpha,
     input  logic         again,       // the reciprocal is begun again just before attribute setup is started
 
     output logic         busy,
     output logic         done,        // one clock: a clock after attribute setup's, or edge setup's with `reject`
     output logic         reject,
 
-    output logic [1183:0] list,
-    output logic [73:0]  written,     // which places, since the last `go`
+    output logic [1279:0] list,
+    output logic [79:0]  written,     // which places, since the last `go`
     output logic         bad_write,   // a place written twice, or by both at once, or with `done`
     output logic [15:0]  clocks,      // from `go` to `done`
     output logic [15:0]  attr_clocks  // of them, attribute setup
 );
-    logic shade_q, texture_q, persp_q, two_q, again_q;
+    logic shade_q, texture_q, persp_q, two_q, alpha_q, again_q;
 
     // ---- edge setup --------------------------------------------------------------------
     /* verilator lint_off UNUSEDSIGNAL */
@@ -92,6 +93,7 @@ module tb_attr_setup #(
         .area_known(edge_area_known || (edge_done && !reject && again_q)),
         .go       (attr_go),
         .shade    (shade_q),
+        .with_alpha(alpha_q),
         .texture  (texture_q),
         .persp    (persp_q),
         .two      (two_q),
@@ -142,7 +144,7 @@ module tb_attr_setup #(
 
         if (go) begin                 // (also in the clock of the `done` before)
             list          <= first;
-            {shade_q, texture_q, persp_q, two_q, again_q} <= {shade, texture, persp, two, again};
+            {shade_q, texture_q, persp_q, two_q, alpha_q, again_q} <= {shade, texture, persp, two, with_alpha, again};
             written       <= '0;
             bad_write     <= 1'b0;
             clocks        <= 16'd0;

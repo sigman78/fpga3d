@@ -91,7 +91,7 @@ Each later one moves a stage of the pipeline from the PC into the FPGA. The name
 | `PRIM_LIST`, `PRIM_STRIP`, `PRIM_FAN` | `KIND_LIST`, `KIND_STRIP`, `KIND_FAN` |
 | `PRIM_CULL`, `PRIM_CULL_CCW` | `KIND_CULL`, `KIND_OTHERS` |
 | `INDEX_RESTART` | `DRAW_ANEW` |
-| `MODE_SETUP` (mode bit 11: triangle setup; bit 12 is free) | `MODE_EDGE_SETUP` (bit 11) and `MODE_ATTR_SETUP` (bit 12); before that `MODE_CORNERS`, `MODE_VALUES` |
+| `MODE_SETUP` (mode bit 11: triangle setup; bit 12 is `MODE_VERTEX_ALPHA` now) | `MODE_EDGE_SETUP` (bit 11) and `MODE_ATTR_SETUP` (bit 12); before that `MODE_CORNERS`, `MODE_VALUES` |
 | `VTX_COUNT` (256) | `KEPT` |
 | `V_X`, `V_Y`, `V_Z`, `V_RG`, `V_B`, `V_U`, `V_V`, `V_W` | `K_X` ... `K_W` |
 
