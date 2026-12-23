@@ -1040,7 +1040,7 @@ def test_the_list_of_vertices():
     with pytest.raises(ValueError):
         r.send_as("positions")
     model.write(rm.MODE, 0xFFFFFFFF)
-    assert model.read(rm.MODE) == rm.MODE_MASK == 0x3FFF
+    assert model.read(rm.MODE) == rm.MODE_MASK == 0x7FFF
 
     # The count, in each kind of list.
     tri = ((16, 16, 5), (16 * 30, 16 * 2, 7), (16 * 3, 16 * 40, 9))
@@ -2026,7 +2026,7 @@ def test_capabilities():
     caps = raster.capabilities(link)
     assert link.sent == []                                          # nothing was written
     assert caps == raster.Capabilities(2, frozenset(raster.CAPABILITIES), 256, 1024, 256, 64, rm.DEPTH_WORDS)
-    assert model.read(rm.CAPS) == 0x02003FFF and model.read(rm.LIMITS) == 0x6808 | rm.CACHE_SETS << 4
+    assert model.read(rm.CAPS) == 0x02007FFF and model.read(rm.LIMITS) == 0x6808 | rm.CACHE_SETS << 4
     for addr in (rm.CAPS, rm.LIMITS, rm.DEPTH_WORDS_REG):          # read only
         before = model.read(addr)
         model.write(addr, 0x5A5A5A5A)
@@ -2037,9 +2037,9 @@ def test_capabilities():
         ask(link) for ask in (raster.has_depth_state, raster.has_blend, raster.has_alpha_test,
                               raster.has_scissor, raster.has_clamp, raster.has_blend_modes, raster.has_two_textures,
                               raster.has_second_levels, raster.has_vertex_alpha, raster.has_color_combine,
-                              raster.has_texture_mix))
+                              raster.has_texture_mix, raster.has_perspective_color))
     text = raster.capabilities_text(caps)
-    assert "version 2" in text and text.count("yes") == 14 and "76800 words" in text and "NOT" not in text
+    assert "version 2" in text and text.count("yes") == 15 and "76800 words" in text and "NOT" not in text
     assert all("NOT this library's" in raster.capabilities_text(caps._replace(version=other)) for other in (0, 1, 3))
 
 
@@ -3352,7 +3352,9 @@ def test_assembly_sorts_and_scales():
 
     seen = set()
     for _ in range(5000):
-        mode = rng.choice([0, rm.MODE_SHADE]) | rng.choice([0, rm.MODE_TEXTURE]) | rng.choice([0, rm.MODE_PERSP]) | rng.choice([0, rm.MODE_MIP])
+        mode = rng.choice([0, rm.MODE_SHADE]) | rng.choice([0, rm.MODE_TEXTURE]) | rng.choice([0, rm.MODE_PERSP]) | rng.choice([0, rm.MODE_MIP]) \
+            | rng.choice([0, rm.MODE_PERSP_COLOR]) | rng.choice([0, rm.MODE_VERTEX_ALPHA])
+        in_persp = mode & rm.MODE_SHADE and mode & rm.MODE_PERSP and mode & rm.MODE_PERSP_COLOR
         kept = [[rng.getrandbits(16) for _ in range(16)] for _ in range(3)]
         if rng.random() < 0.5:                                     # 1/w of any size, the three near each other or not
             for vert in kept:
@@ -3365,7 +3367,7 @@ def test_assembly_sorts_and_scales():
         want = {}
         for k, vert in enumerate((a, b, c)):
             want.update({2 * k: vert[0], 2 * k + 1: vert[1], 19 + k: vert[2]})
-            if mode & rm.MODE_SHADE:
+            if mode & rm.MODE_SHADE and not in_persp:
                 want.update({25 + 2 * k: vert[3], 26 + 2 * k: vert[4]})
             if mode & rm.MODE_TEXTURE and not mode & rm.MODE_PERSP:
                 want.update({43 + 2 * k: vert[5], 44 + 2 * k: vert[6], 49 + 2 * k: vert[7], 50 + 2 * k: vert[8]})
@@ -3378,10 +3380,20 @@ def test_assembly_sorts_and_scales():
                     whole = math.floor(exact + Fraction(1, 2)) & 0xFFFFFFFF
                     want.update({place + 2 * k: whole & 0xFFFF, place + 2 * k + 1: whole >> 16})
                 want.update({55 + 2 * k: q & 0xFFFF, 56 + 2 * k: q >> 16})
+        if in_persp:                  # each colour times Q, 2**8 less than all the way back; Q without texture too
+            both = lambda vert, at: vert[at] | vert[at + 1] << 16  # noqa: E731
+            qs = rm.scaled_q([both(vert, 9) for vert in (a, b, c)])
+            for k, (vert, q) in enumerate(zip((a, b, c), qs)):
+                parts = [(25, vert[3] >> 8), (31, vert[3] & 255), (37, vert[4] & 255)]
+                for place, part in parts + ([(74, vert[4] >> 8)] if mode & rm.MODE_VERTEX_ALPHA else []):
+                    whole = math.floor(Fraction(part * q, 256) + Fraction(1, 2)) & 0xFFFFFFFF
+                    want.update({place + 2 * k: whole & 0xFFFF, place + 2 * k + 1: whole >> 16})
+                want.update({55 + 2 * k: q & 0xFFFF, 56 + 2 * k: q >> 16})
         assert words == want
-        assert len(words) == rm.list_length(mode | rm.MODE_SETUP)
-        seen.add(len(words))
-    assert seen == {9, 15, 21, 27, 33}
+        if not in_persp:
+            assert len(words) == rm.list_length(mode | rm.MODE_SETUP)
+        seen.add((bool(in_persp), len(words)))
+    assert seen == {(False, n) for n in (9, 15, 21, 27, 33)} | {(True, n) for n in (33, 39, 45, 51)}
 
 
 @once
@@ -4471,9 +4483,9 @@ def test_the_second_textures_registers():
         assert model.read(addr) == 0 or addr == rm.MODE
         model.write(addr, value)
         today.write(addr, value)
-    assert model.read(rm.TEX2_BASE) == 0xFFFFC0 and model.read(rm.TEX2_SIZE) == 0x3FF88 and model.read(rm.MODE) == 0x3FFF
-    assert today.read(rm.TEX2_BASE) == today.read(rm.TEX2_SIZE) == 0 and today.read(rm.MODE) == 0x1FFF
-    assert today.read(rm.CAPS) == 2 << 24 | 0x19FF and not {"two_textures", "second_levels", "texture_mix"} & raster.capabilities(ModelLink(today)).has
+    assert model.read(rm.TEX2_BASE) == 0xFFFFC0 and model.read(rm.TEX2_SIZE) == 0x3FF88 and model.read(rm.MODE) == 0x7FFF
+    assert today.read(rm.TEX2_BASE) == today.read(rm.TEX2_SIZE) == 0 and today.read(rm.MODE) == 0x5FFF
+    assert today.read(rm.CAPS) == 2 << 24 | 0x59FF and not {"two_textures", "second_levels", "texture_mix"} & raster.capabilities(ModelLink(today)).has
     assert model.read(rm.TEX_SIZE) == model.read(rm.TEX_BASE) == 0 and model.read(0x74) == 0
     model.write(rm.TEX_SIZE, 0x166)
     assert model.read(rm.TEX2_SIZE) == 0x3FF88
@@ -4860,7 +4872,7 @@ def test_where_there_is_no_vertex_alpha():
     # A design from before it.
     for fmt in SETUP_FORMATS:
         mem, model, link, r = alpha_setup(fmt, vertex_alpha=False, color_combine=False, texture_mix=False)
-        assert model.read(rm.CAPS) == 0x020007FF and not raster.has_vertex_alpha(link)
+        assert model.read(rm.CAPS) == 0x020047FF and not raster.has_vertex_alpha(link)
         r.alpha_test("gequal", 255)
         assert pixels(lambda: r.triangle(*tri, colors=clear)) == whole and not model.read(rm.MODE) & rm.MODE_VERTEX_ALPHA
 
@@ -5074,7 +5086,7 @@ def test_the_colour_combine_register():
         assert unit.read(rm.COMBINE) == 0
         unit.write(rm.COMBINE, 0xFFFFFFFF)
         assert unit.read(rm.COMBINE) == kept and unit.read(rm.TEX_LOD) == unit.read(rm.TEX2_SIZE) == unit.read(rm.TEX_SIZE) == 0
-    assert before.read(rm.CAPS) == 0x02000FFF and not raster.has_color_combine(ModelLink(before))
+    assert before.read(rm.CAPS) == 0x02004FFF and not raster.has_color_combine(ModelLink(before))
     model.write(rm.TEX_LOD, 0xFFFFFFFF)
     assert model.read(rm.COMBINE) == 0x37
 
@@ -5355,7 +5367,7 @@ def test_the_mixs_register():
     """What is kept; what 6 and 7 are; a design without the mix, and one without a second
     texture; what the library writes and refuses; and mip levels drawn while it is on."""
     model, before, one = rm.CachedRasterModel({}), rm.CachedRasterModel({}, texture_mix=False), rm.CachedRasterModel({}, two_textures=False)
-    for unit, kept, caps in ((model, 0x3FF88, 0x02003FFF), (before, 0x2FF88, 0x02001FFF), (one, 0, 0x020019FF)):
+    for unit, kept, caps in ((model, 0x3FF88, 0x02007FFF), (before, 0x2FF88, 0x02005FFF), (one, 0, 0x020059FF)):
         unit.write(rm.TEX2_SIZE, 0xFFFFFFFF)
         assert unit.read(rm.TEX2_SIZE) == kept and unit.read(rm.CAPS) == caps
         assert raster.has_texture_mix(ModelLink(unit)) == (unit is model)
@@ -5393,3 +5405,281 @@ def test_the_mixs_register():
         r.make_levels(texture)
         levels.append([mem[texture.base + at] for at in range(64 + 16 + 4 + 1)])
     assert all(those == levels[0] for those in levels)
+
+
+# ---- colour and alpha in perspective (docs/perspective-colour.md) ----------------
+
+def exact_in_perspective(points, near, values, x, y):
+    """What `values` at the three vertices are at the centre of pixel x, y, in perspective: a fraction; None outside.
+    `near`: the vertices' 1/w, as whole numbers."""
+    p = [sub(vertex)[:2] for vertex in points]
+    px, py = 16 * x + 8, 16 * y + 8
+    turn = lambda a, b: (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0])  # noqa: E731
+    parts = [turn(p[1], p[2]), turn(p[2], p[0]), turn(p[0], p[1])]
+    if not (min(parts) >= 0 or max(parts) <= 0) or not any(parts):
+        return None
+    weights = [part * q for part, q in zip(parts, near)]
+    return Fraction(sum(w * value for w, value in zip(weights, values)), sum(weights))
+
+
+def near_whole(exact):
+    """The nearest whole number and those beside it, within 0 to 255."""
+    middle = math.floor(exact + Fraction(1, 2))
+    return {min(max(middle + d, 0), 255) for d in (-1, 0, 1)}
+
+
+@once
+@pytest.mark.parametrize("textured", [False, True])
+@pytest.mark.parametrize("ratio", [1, 3, 40, 4000])
+def test_colour_in_perspective_is_the_exact_one(ratio, textured):
+    """Red, green, blue as they are drawn, and alpha through the alpha test: within one step of the fraction
+    worked out here, with vertices up to `ratio` times as far as others; linear colour is not."""
+    rng = random.Random(f"{ratio} {textured} exact")
+    pixels = off = 0
+    for n in range(24):
+        points = [(rng.uniform(-10, 58), rng.uniform(-10, 50), 100) for _ in range(3)]
+        ws = [1.0, float(ratio), rng.uniform(1, ratio)]
+        rng.shuffle(ws)
+        colours = [[rng.choice([0, 255, rng.randrange(256)]) for _ in range(4)] for _ in range(3)]
+        near = raster.persp_vertices([(0, 0)] * 3, ws)[2]
+        ref = rng.randrange(1, 255)
+        more = {"uvs": [(rng.uniform(-9, 9), rng.uniform(-9, 9)) for _ in range(3)]} if textured else {}
+        pictures = {}
+        for how in ("colour", "alpha", "linear"):
+            mem, model, link, r = alpha_setup("indexed")
+            link.mem_write(0x4000, [0xFFFF])
+            r.texture(0x4000, 1, filter=False)
+            r.dither(False)
+            assert r.perspective_color(how != "linear") == (how != "linear")
+            if how == "alpha":
+                r.alpha_test("gequal", ref)
+            r.triangle(*points, colors=colours if how == "alpha" else [colour[:3] for colour in colours], ws=ws, **more)
+            pictures[how] = mem
+        for at in pictures["colour"]:
+            if at >= 0x4000:
+                continue
+            here = [exact_in_perspective(points, near, [colour[part] for colour in colours], at % 48, at // 48) for part in range(4)]
+            if here[0] is None:
+                continue
+            pixels += 1
+            for kind in ("colour", "linear"):
+                word = pictures[kind][at]
+                right = all(word >> shift & mask in {value >> cut for value in near_whole(exact)}
+                            for exact, shift, mask, cut in zip(here, (11, 5, 0), (31, 63, 31), (3, 2, 3)))
+                if kind == "colour":
+                    assert right, (n, at, hex(word), [float(exact) for exact in here])
+                off += kind == "linear" and not right
+            if here[3] >= ref + 1:
+                assert at in pictures["alpha"]
+            if here[3] < ref - 1:
+                assert at not in pictures["alpha"]
+    assert pixels > 3000
+    assert off == 0 if ratio == 1 else off > pixels / 4
+
+
+@once
+def test_colour_in_perspective_has_no_seam():
+    """A floor of two triangles, cut along the one diagonal or the other: the same colours, to a step; with linear colour
+    they are far apart. The mix of two textures by the vertices' alpha goes with it."""
+    corners = [(4, 38, 0), (44, 38, 0), (20, 4, 0), (28, 4, 0)]
+    ws, alphas = [1, 1, 5, 5], [0, 255, 0, 255]             # (the far side is a fifth as wide)
+    apart = {}
+    for on in (True, False):
+        pictures = []
+        for three in (((0, 1, 2), (1, 3, 2)), ((0, 1, 3), (0, 3, 2))):
+            mem, model, link, r = alpha_setup("indexed")
+            link.mem_write(0x4000, [0x0000])
+            link.mem_write(0x8000, [0xFFFF])
+            r.dither(False)
+            r.texture(0x4000, 1, filter=False)
+            r.texture2(0x8000, 1, filter=False, combine="mix_vertex_alpha")
+            r.perspective_color(on)
+            r.load_vertices(0, corners, colors=[(255, 255, 255, alpha) for alpha in alphas], uvs=[(0, 0)] * 4, uvs2=[(0, 0)] * 4, ws=ws)
+            for corner in three:
+                r.draw_indexed(corner)
+            pictures.append({at: word >> 5 & 63 for at, word in mem.items() if at < 0x4000})
+        assert pictures[0].keys() == pictures[1].keys() and len(pictures[0]) > 700
+        apart[on] = max(abs(pictures[0][at] - pictures[1][at]) for at in pictures[0])
+    assert apart[True] <= 1 and apart[False] > 15
+
+
+@once
+def test_colour_in_perspective_stops_at_0_and_255():
+    """Where Q has few bits the quotient leaves the range: it is stopped. And white stays white, however far a vertex is."""
+    for q in range(1, 3000):
+        for part in (0, 1, 128, 255):
+            value = rm.perspective_colour((((part << 20) * q + (1 << 27)) >> 28), q)
+            assert 0 <= value <= 255 and (part != 255 or q < 128 or value >= 254) and (part or value == 0)
+    assert rm.perspective_colour(((255 << 20) * 100 + (1 << 27)) >> 28, 100) == 255
+    assert (rm.perspective(((255 << 20) * 100 + (1 << 27)) >> 28, 0, 100)[0] + 128) >> 8 == 256
+    for below in (0xFFFFF000, 0xFFFF0000, 0xFF000000, 0xFE800000):             # below 0, by a little and by a lot
+        assert rm.perspective_colour(below, 1 << 28) == 0
+    rng = random.Random(77)
+    for _ in range(60):
+        mem, model, link, r = alpha_setup("indexed")
+        r.perspective_color()
+        r.near_plane(1.0)
+        r.load_vertices(0, [(rng.uniform(-40, 88), rng.uniform(-40, 80), 0) for _ in range(3)], colors=[(255, 255, 255)] * 3,
+                        ws=[1, 10 ** rng.uniform(3, 6), 10 ** rng.uniform(0, 6)])
+        r.draw_indexed([0, 1, 2])
+        assert set(mem.values()) <= {0xFFFF}
+
+
+@once
+def test_one_colour_is_the_same_in_perspective():
+    """Three vertices of one colour and alpha: the picture is that of linear colour, to the bit, in random states with one
+    texture, two, or none; and so are the depth buffer and the counters. A triangle without colours or distances has no other either."""
+    rng = random.Random(78)
+    drawn = 0
+    for n in range(120):
+        seed, ways = rng.getrandbits(32), []
+        for on in (True, False):
+            again = random.Random(seed)
+            mem, model, link, r = alpha_setup("indexed", 40, 30)
+            for at in (0x4000, 0x8000):
+                link.mem_write(at, [again.getrandbits(16) for _ in range(1024)])
+            link.mem_write(0, [again.getrandbits(16) for _ in range(40 * 30)])
+            r.clear_depth(0x8000)
+            r.texture(0x4000, (32, 16), filter=again.random() < 0.6, levels=again.random() < 0.7, format="argb4444")
+            r.texture2(0x8000, 8, combine=again.choice(raster.TEXTURE_COMBINES))
+            r.trilinear(again.random() < 0.5)
+            put_random_state(r, again)
+            r.perspective_color(on)
+            for _ in range(3):
+                points = [(again.uniform(-10, 50), again.uniform(-10, 40), again.randrange(65536)) for _ in range(3)]
+                colour, more = [again.randrange(256) for _ in range(4)], {}
+                kind = again.randrange(4)
+                if kind != 1:
+                    more["ws"] = [again.uniform(1, 50) for _ in range(3)]
+                if kind == 1:
+                    more["colors"] = [[again.randrange(256) for _ in range(4)] for _ in range(3)]        # no distances: linear
+                elif kind == 2:
+                    more["color"] = again.getrandbits(16)
+                else:
+                    more["colors"] = [colour] * 3
+                if again.random() < 0.7:
+                    more["uvs"] = [(again.uniform(-60, 60), again.uniform(-60, 60)) for _ in range(3)]
+                    if again.random() < 0.5:
+                        more["uvs2"] = [(again.uniform(-60, 60), again.uniform(-60, 60)) for _ in range(3)]
+                r.triangle(*points, **more)
+            ways.append(({at: word for at, word in mem.items() if at < 0x4000}, model.depth, model.counters))
+            drawn += model.counters[rm.WRITTEN]
+        assert ways[0] == ways[1], n
+    assert drawn > 10000
+
+
+@once
+def test_colour_in_perspective_is_for_indexed_triangles():
+    """A triangle sent on RAST_PARAM is drawn as if mode bit 14 were 0, whatever its words are (colours outside 0 to 255
+    too, whose highest bits are left out), also right after an indexed one that had it."""
+    rng = random.Random(79)
+    drawn = 0
+    for n in range(60):
+        seed, ways = rng.getrandbits(32), []
+        for bit in (0, rm.MODE_PERSP_COLOR):
+            again = random.Random(seed)
+            mem, model, link, r = alpha_setup("indexed", 40, 30)
+            r.perspective_color()
+            r.triangle((0, 0, 0), (30, 3, 0), (4, 25, 0), colors=[(255, 0, 9), (0, 255, 9), (3, 0, 255)], ws=[1, 2, 5])
+            assert model.persp_color
+            r.send_as(FORMATS[n % 2])
+            points = [(again.uniform(-10, 50), again.uniform(-10, 40), 9) for _ in range(3)]
+            uvs = [(again.uniform(-60, 60), again.uniform(-60, 60)) for _ in range(3)]
+            words = raster.triangle_words(*(sub(point) for point in points), colors=[(9, 99, 200)] * 3, uvs=uvs, ws=[1, 3, 9], height=30,
+                                          fpga_setup=bool(n % 2))
+            if words is None:
+                break
+            for at in range(9, 15) if n % 2 else range(25, 43):
+                words[at] = again.getrandbits(16)
+            link.write(raster.RAST_MODE, rm.MODE_SHADE | rm.MODE_PERSP | (rm.MODE_TEXTURE if n % 3 else 0) | (rm.MODE_SETUP if n % 2 else 0)
+                       | (rm.MODE_VERTEX_ALPHA if n % 5 else 0) | bit)
+            mode = model.mode
+            for word in words[:rm.list_length(mode)]:
+                link.write(raster.RAST_PARAM, word)
+            assert model.count == 0 and not model.persp_color
+            ways.append((dict(mem), model.counters))
+            drawn += model.counters[rm.WRITTEN]
+        assert len(ways) < 2 or ways[0] == ways[1], n
+    assert drawn > 10000
+
+
+@once
+def test_the_words_of_a_vertex_with_colour_in_perspective():
+    """1/w after the colour where there is no texture, and nothing else changed; also when the mode changes within a vertex."""
+    shade, texture, persp, in_persp = rm.MODE_SHADE, rm.MODE_TEXTURE, rm.MODE_PERSP, rm.MODE_PERSP_COLOR
+    model = rm.RasterModel({})
+    for mode, places in ((shade | persp | in_persp, [0, 1, 2, 3, 4, 9, 10]), (persp | in_persp, [0, 1, 2]), (shade | in_persp, [0, 1, 2, 3, 4]),
+                         (shade | persp, [0, 1, 2, 3, 4]), (shade | texture | persp | in_persp, list(range(11))),
+                         (shade | texture | in_persp, list(range(9))), (texture | persp | in_persp, [0, 1, 2, 5, 6, 7, 8, 9, 10]),
+                         (shade | persp | in_persp | rm.MODE_TWO_TEXTURES, [0, 1, 2, 3, 4, 9, 10]),
+                         (shade | texture | persp | in_persp | rm.MODE_TWO_TEXTURES, list(range(15)))):
+        model.write(rm.MODE, mode)
+        model.write(rm.VTX_ADDR, 7)
+        for place in places:
+            assert model.read(rm.VTX_ADDR) == place << 8 | 7
+            model.write(rm.VTX_DATA, 100 + place)
+            assert model.vertices[7][place] == 100 + place
+        assert model.read(rm.VTX_ADDR) == 8
+    model.write(rm.MODE, shade | persp | in_persp)
+    model.write(rm.VTX_ADDR, 7)
+    for word in range(5):
+        model.write(rm.VTX_DATA, word)
+    assert model.read(rm.VTX_ADDR) == 9 << 8 | 7
+    model.write(rm.MODE, shade | persp)                      # the word that comes is past the last: it ends the vertex
+    model.write(rm.VTX_DATA, 0x1234)
+    assert model.vertices[7][9] == 0x1234 and model.read(rm.VTX_ADDR) == 8
+
+
+@once
+def test_what_the_library_does_about_colour_in_perspective():
+    """Off at first: nothing that is written changes, and distances without texture are dropped as ever. A design without it
+    is sent what it takes. Vertices loaded while it was off, or without distances, are drawn linear."""
+    points, colours, ws = [(0, 0, 0), (40, 3, 0), (4, 35, 0)], [(255, 0, 9), (0, 255, 9), (3, 0, 255)], [1, 2, 9]
+
+    def draw(before, *more, on=None, has=True, uvs=None, ws=ws):
+        mem, model, link, r = alpha_setup("indexed", perspective_color=has)
+        if on is not None:
+            assert r.perspective_color(on) == (on and has)
+        link.sent.clear()
+        r.triangle(*points, colors=colours, ws=ws, uvs=uvs)
+        r.load_vertices(60, points, colors=colours, ws=ws, uvs=uvs)
+        r.draw_indexed([60, 61, 62])
+        return list(link.sent), dict(mem), model
+
+    plain = draw(0, ws=None)
+    for on, has in ((None, True), (False, True), (True, False)):
+        sent, mem, model = draw(0, on=on, has=has)
+        assert (sent, mem) == plain[:2] and not model.mode & rm.MODE_PERSP_COLOR
+    sent, mem, model = draw(0, on=True)
+    assert model.mode & rm.MODE_PERSP_COLOR and len(sent) == len(plain[0]) + 12 and mem != plain[1]      # 1/w at 6 vertices
+    uvs = [(0, 0), (9, 0), (0, 9)]
+    assert len(draw(0, on=True, uvs=uvs)[0]) == len(draw(0, uvs=uvs)[0])                   # with texture a vertex has it already
+
+    # In the other formats a triangle's distances without texture coordinates are dropped, on or off.
+    for fmt in FORMATS[:2]:
+        ways = []
+        for on in (True, False):
+            mem, model, link, r = alpha_setup(fmt)
+            assert r.perspective_color(on) == on
+            r.triangle(*points, colors=colours, ws=ws)
+            ways.append((list(link.sent), dict(mem)))
+        assert ways[0] == ways[1] and ways[0][1]
+
+    model = rm.CachedRasterModel({}, perspective_color=False)
+    model.write(rm.MODE, 0xFFFFFFFF)
+    assert model.read(rm.MODE) == 0x3FFF and model.read(rm.CAPS) == 0x02003FFF and not raster.has_perspective_color(ModelLink(model))
+    assert raster.MODE_PERSP_COLOR == rm.MODE_PERSP_COLOR and raster.has_perspective_color(ModelLink(rm.RasterModel({})))
+
+    pictures = []
+    for first, then in ((False, True), (True, False), (False, False)):
+        mem, model, link, r = alpha_setup("indexed")
+        r.perspective_color(first)
+        r.load_vertices(0, points, colors=colours, ws=ws)
+        r.perspective_color(then)
+        r.draw_indexed([0, 1, 2])
+        pictures.append(dict(mem))
+        assert not model.persp_color
+    assert pictures[0] == pictures[1] == pictures[2]
+    with pytest.raises(ValueError, match="above 0"):
+        r.perspective_color()
+        r.triangle(*points, colors=colours, ws=[1, 0, 2])

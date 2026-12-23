@@ -185,7 +185,7 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | ATT-04 | Texture coordinates u, v | signed 16.16 texels | perspective correct with 1/w, else linear on the screen | **Done** |
 | ATT-05 | 1/w | 32 bits | linear on the screen; divides u and v per pixel | **Done** |
 | ATT-06 | Alpha | | | **Done**, on the board 2026-12-22. `RAST_MODE` bit 12, not in `pc_setup`. 8 bits, linear on the screen, with shading only; no word more in a vertex. `vertex-alpha.md` |
-| ATT-07 | Perspective-correct colour | | | **Planned**, right after vertex alpha and the combine modes of `vertex-alpha.md` (decided 2026-12-22), and for the alpha too: colour through the per-pixel division like u and v. Designed 2026-12-22: `perspective-colour.md`; an option, off at first. Four more multiplier blocks (alpha too), no clocks a pixel, about 22 clocks of setup more (66 with primitive assembly's step as it is); 1/w then goes with perspective, not with texture, one more vertex combination |
+| ATT-07 | Perspective-correct colour | | | **Planned**, right after vertex alpha and the combine modes of `vertex-alpha.md` (decided 2026-12-22), and for the alpha too: colour through the per-pixel division like u and v. Designed 2026-12-22: `perspective-colour.md`; an option, off at first (`RAST_MODE` bit 14). In the model and the library, not in the FPGA yet. Four more multiplier blocks (alpha too), no clocks a pixel, about 22 clocks of setup more (66 with primitive assembly's step as it is); 1/w then goes with perspective, not with texture, one more vertex combination |
 | ATT-08 | Specular colour (added after the texture) | | | **No?** |
 | ATT-09 | Fog amount per vertex | | | **No?** Fog is by depth, per pixel |
 | ATT-10 | Second set of texture coordinates u2, v2 | signed 16.16 texels | as u and v, with the same 1/w | **Done** (2026-12-22): for light maps and other mixes, `two-textures.md` |
@@ -205,9 +205,10 @@ a vertex format of its own:
 | VTX-08 | on | two | off | x, y, z, colour, u, v, u2, v2 | 13 |
 | VTX-09 | off | two | on | x, y, z, u, v, 1/w, u2, v2 | 13 |
 | VTX-10 | on | two | on | x, y, z, colour, u, v, 1/w, u2, v2 | 15 |
+| VTX-11 | on | off | on, with colour in perspective (ATT-07) | x, y, z, colour, 1/w | 7 |
 
-All ten are **Done**, the last four with ATT-10. Without shading every pixel has the constant colour `RAST_COLOR`.
-Perspective has an effect only with texture.
+VTX-11 is **Planned** (in the model and the library). The other ten are **Done**, the last four with ATT-10. Without shading every pixel has the constant colour `RAST_COLOR`.
+Perspective has an effect only with texture, but for VTX-11.
 
 | ID | Item | Status | Notes |
 | --- | --- | --- | --- |

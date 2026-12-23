@@ -1,6 +1,7 @@
 # Perspective-correct colour and alpha: design
 
-*2026-12-22. ATT-07. Agreed with the user the same day; nothing is built yet. Counts of clocks and of hardware are
+*2026-12-22. ATT-07. Agreed with the user the same day. In the reference model and the library since then
+(`hist/2026-12-22-colour-in-perspective-model.md`), not in the FPGA yet. Counts of clocks and of hardware are
 estimates; the precision is measured (`sim/models/persp_colour_study.py`).*
 
 ## What is wrong today
@@ -91,6 +92,6 @@ have a register on either side.
 
 ## The order of the work
 
-1. The reference model and the library, with tests against exact fractions.
+1. The reference model and the library, with tests against exact fractions. **Done** 2026-12-22.
 2. The FPGA against the model: primitive assembly and attribute setup, then the engine.
 3. 16 placements, then the board.

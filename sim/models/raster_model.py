@@ -74,7 +74,8 @@ They are read only, and a write to one does nothing.
                  made without the second texture (`two_textures`) or
                  without vertex alpha (`vertex_alpha`) or without the colour
                  combine mode (`color_combine`) or without the mix of two
-                 textures (`texture_mix`), as the hardware once was. What
+                 textures (`texture_mix`) or without colour in perspective
+                 (`perspective_color`), as the hardware once was. What
                  every design with this register has is not listed.
     LIMITS       sizes, each the power of two it is: [3:0] the largest
                  texture's side (8: 256 texels), [7:4] the blocks that the
@@ -556,7 +557,8 @@ The rasteriser has a vertex buffer of 256 vertices, 16 words each:
     VTX_DATA   write: the next word of that vertex. Which words a vertex has
                goes by the mode at each word, like a list's: 0, 1, 2; with
                shading 3 and 4; with texture 5 to 8; with texture and
-               perspective 9 and 10; with a second texture 11 to 14. After a vertex's last word comes the
+               perspective 9 and 10 (and without texture too, if colour is in
+               perspective: see below); with a second texture 11 to 14. After a vertex's last word comes the
                next vertex's first, after vertex 255 vertex 0.
     PRIM       [1:0] the primitive topology, how the indices written to
                INDEX make triangles: 0 (and 3) a triangle list, every three
@@ -581,7 +583,24 @@ colour, and u and v go to the list's places as they are. In perspective the
 three 1/w are moved left by the same number of bits, as far as the largest
 stays below 2**31, and are Q; S and T are u * Q / 2**28 and v * Q / 2**28,
 rounded to the nearest whole number (halves up), the low 32 bits; S2 and T2
-are made of u2 and v2 the same way. The parameter list is afterwards at its
+are made of u2 and v2 the same way.
+
+With mode bit 14, and shading and perspective, an indexed triangle's colour
+and alpha are in perspective too (docs/perspective-colour.md), with texture
+or without. Primitive assembly then makes for each of red, green, blue and
+(with vertex alpha) alpha, c from 0 to 255, a word of 32 bits at each vertex,
+
+    C = (c * 2**20 * Q + 2**27) >> 28                  its low 32 bits
+
+in places 25 to 42 (red, green, blue: six words each, low half first, at the
+top, the middle and the bottom vertex) and 74 to 79 (alpha); and Q in places
+55 to 60 also where there is no texture. Attribute setup makes gradients of
+them in those same places, without the half that it adds to a linear colour,
+and a pixel's colour is C / Q, divided as S / Q is, to the nearest whole
+number and stopped at 0 and 255 (`perspective_colour`). For a triangle sent
+on PARAM the bit does nothing: its list and its colours are as ever.
+
+The parameter list is afterwards at its
 first word. A vertex's words are as they were last written, whatever the
 mode was then; what they are before any write is not defined (0 here).
 """
@@ -629,7 +648,8 @@ CAP_SECOND_LEVELS = 1 << 10  # TEX2_SIZE bits 8 and 17, TEX_LOD bits 28 to 16: m
 CAP_VERTEX_ALPHA = 1 << 11   # MODE bit 12: an alpha at each vertex
 CAP_COLOR_COMBINE = 1 << 12  # COMBINE: how the texture is combined with the pixel's own colour
 CAP_TEXTURE_MIX = 1 << 13    # TEX2_SIZE bit 16: two textures mixed by an alpha
-CAPS_ALL = 0x3FFF        # this model has all of them, unless it is made without some of the last five
+CAP_PERSP_COLOR = 1 << 14    # MODE bit 14: colour and alpha in perspective, for indexed triangles
+CAPS_ALL = 0x7FFF        # this model has all of them, unless it is made without some of the last six
 COMBINE = 0x84           # [2:0] the colour combine mode, COMBINE_MODULATE to COMBINE_DECAL
 COMBINE_NO_TEX_ALPHA = 1 << 4    #   the texture's alpha is left out of the pixel's
 COMBINE_NO_VTX_ALPHA = 1 << 5    #   the vertices' alpha is
@@ -701,7 +721,8 @@ MODE_TRILINEAR = 1024    # with mip levels: trilinear filtering
 MODE_SETUP = 2048        # triangle setup: the list has the three vertices
 MODE_VERTEX_ALPHA = 4096      # with shading and triangle setup: the vertices have an alpha
 MODE_TWO_TEXTURES = 8192      # with texture: a second one
-MODE_MASK = 0x3FFF       # the bits that are kept (without a second texture, or vertex alpha: all but its bit)
+MODE_PERSP_COLOR = 16384      # with shading and perspective, for indexed triangles: colour and alpha in perspective
+MODE_MASK = 0x7FFF       # the bits that are kept (without a second texture, vertex alpha, or colour in perspective: all but its bit)
 TEX_BITS = 8             # the largest texture is 256 x 256
 
 # The parameter words of a triangle, in the order they are written.
@@ -826,6 +847,11 @@ def vertex_alpha_on(mode):
     return bool(mode & MODE_SHADE and mode & MODE_VERTEX_ALPHA)
 
 
+def persp_color_on(mode):
+    """Whether colour and alpha are in perspective, for an indexed triangle."""
+    return bool(mode & MODE_SHADE and mode & MODE_PERSP and mode & MODE_PERSP_COLOR)
+
+
 def last_word(mode):
     """The place of the last parameter word a triangle has in this mode."""
     if two_textures_on(mode):
@@ -908,15 +934,22 @@ def signed32(value):
     return value - (1 << 32) if value & (1 << 31) else value
 
 
-def vertex_attrs(params, mode):
+def vertex_attrs(params, mode, persp_color=False):
     """The interpolated attributes that the mode has, from a list of
     per-vertex attributes: for each, the place of its six words, what it is
     at the top, the middle and the bottom vertex as a whole number of
     1/65536, and whether half a unit is added to where it starts (for depth
     and colour, of which the drawing uses the whole part: see
-    `attr_setup_words`)."""
+    `attr_setup_words`). `persp_color`: the colours are those of an indexed
+    triangle with colour in perspective, 32 bits at each vertex."""
     out = [(P_Z, [word << 16 for word in params[P_Z:P_Z + 3]], True)]
-    if mode & MODE_SHADE:
+    whole = lambda place: [params[at] | params[at + 1] << 16 for at in range(place, place + 6, 2)]  # noqa: E731
+    if persp_color:
+        for place in (P_R, P_G, P_B) + ((P_A,) if vertex_alpha_on(mode) else ()):
+            out.append((place, [signed32(value) for value in whole(place)], False))
+        if not mode & MODE_TEXTURE:
+            out.append((P_Q, whole(P_Q), False))
+    elif mode & MODE_SHADE:
         words = params[P_R:P_R + 6]
         out.append((P_R, [(word >> 8) << 16 for word in words[0::2]], True))
         out.append((P_G, [(word & 0xFF) << 16 for word in words[0::2]], True))
@@ -925,8 +958,7 @@ def vertex_attrs(params, mode):
             out.append((P_A, [(word >> 8) << 16 for word in words[1::2]], True))
     if mode & MODE_TEXTURE:
         for place in ((P_U, P_V) + ((P_Q,) if mode & MODE_PERSP else ()) + ((P_U2, P_V2) if two_textures_on(mode) else ())):
-            whole = [params[at] | params[at + 1] << 16 for at in range(place, place + 6, 2)]
-            out.append((place, whole if place == P_Q else [signed32(value) for value in whole], False))
+            out.append((place, whole(place) if place == P_Q else [signed32(value) for value in whole(place)], False))
     return out
 
 
@@ -1007,6 +1039,8 @@ def vtx_last_word(mode):
         return V_V2 + 1
     if mode & MODE_TEXTURE:
         return V_W + 1 if mode & MODE_PERSP else V_V + 1
+    if persp_color_on(mode):
+        return V_W + 1
     return V_B if mode & MODE_SHADE else V_Z
 
 
@@ -1015,6 +1049,8 @@ def vtx_next_word(word, mode):
     which is not its last."""
     if word == V_Z and not mode & MODE_SHADE:
         return V_U
+    if word == V_B and not mode & MODE_TEXTURE:           # (not the last: colour in perspective)
+        return V_W
     if word == V_V + 1 and not mode & MODE_PERSP:
         return V_U2
     return word + 1
@@ -1050,16 +1086,23 @@ def assemble(vertices, mode):
     order, swapped = sort_by_y([(vert[V_X], vert[V_Y]) for vert in vertices])
     vertices = [vertices[i] for i in order]
     words = {}
+    both = lambda vert, at: vert[at] | vert[at + 1] << 16  # noqa: E731
+    qs = scaled_q([both(vert, V_W) for vert in vertices])
     for k, vert in enumerate(vertices):
         words[2 * k], words[2 * k + 1], words[P_Z + k] = vert[V_X], vert[V_Y], vert[V_Z]
-        if mode & MODE_SHADE:
+        if persp_color_on(mode):
+            parts = {P_R: vert[V_RG] >> 8, P_G: vert[V_RG] & 0xFF, P_B: vert[V_B] & 0xFF}
+            if vertex_alpha_on(mode):
+                parts[P_A] = vert[V_B] >> 8
+            made = {place: (((part << COLOR_UP) * qs[k] + (1 << 27)) >> 28) & M32 for place, part in parts.items()}
+            for place, value in {**made, P_Q: qs[k]}.items():
+                words[place + 2 * k], words[place + 2 * k + 1] = value & M16, value >> 16
+        elif mode & MODE_SHADE:
             words[P_R + 2 * k], words[P_R + 2 * k + 1] = vert[V_RG], vert[V_B]
     if mode & MODE_TEXTURE:
-        both = lambda vert, at: vert[at] | vert[at + 1] << 16  # noqa: E731
         pairs = [(P_U, V_U), (P_V, V_V)] + ([(P_U2, V_U2), (P_V2, V_V2)] if two_textures_on(mode) else [])
         made = {place: [both(vert, at) for vert in vertices] for place, at in pairs}
         if mode & MODE_PERSP:
-            qs = scaled_q([both(vert, V_W) for vert in vertices])
             made = {place: [((signed32(part) * q + (1 << 27)) >> 28) & M32 for part, q in zip(parts, qs)] for place, parts in made.items()}
             made[P_Q] = qs
         for place, values in made.items():
@@ -1258,6 +1301,17 @@ def perspective(s, t, q):
     return out
 
 
+COLOR_UP = 20            # colour in perspective: a colour is c << COLOR_UP times Q / 2**28 (docs/perspective-colour.md says why)
+
+
+def perspective_colour(c, q):
+    """One part of a pixel's colour (or its alpha) from its interpolants C
+    and Q: divided as a texture coordinate is, which gives 256ths, to the
+    nearest whole number, stopped at 0 and 255. (It leaves those only where
+    Q has few bits: beside a vertex very much nearer.)"""
+    return min(max((perspective(c, 0, q)[0] + 128) >> 8, 0), 255)
+
+
 class TextureState:
     """What the registers say of a texture."""
 
@@ -1281,20 +1335,24 @@ class TextureState:
 
 class RasterModel:
     def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, two_textures=True, vertex_alpha=True, color_combine=True,
-                 texture_mix=True):
+                 texture_mix=True, perspective_color=True):
         """`mem` is indexed by word address, for writing pixels and for
         reading textures (a word that is not there reads as 0).
         `two_textures`: whether the design has a second texture on a pixel;
         `vertex_alpha`: whether its vertices can have an alpha;
         `color_combine`: whether it has the register COMBINE;
-        `texture_mix`: whether it can mix two textures by an alpha."""
+        `texture_mix`: whether it can mix two textures by an alpha;
+        `perspective_color`: whether it has colour in perspective."""
         self.has_two, self.has_combine = two_textures, color_combine
-        self.mode_mask = MODE_MASK & ~(0 if two_textures else MODE_TWO_TEXTURES) & ~(0 if vertex_alpha else MODE_VERTEX_ALPHA)
+        self.mode_mask = MODE_MASK & ~(0 if two_textures else MODE_TWO_TEXTURES) & ~(0 if vertex_alpha else MODE_VERTEX_ALPHA) \
+            & ~(0 if perspective_color else MODE_PERSP_COLOR)
         self.caps = CAPS_ALL & ~(0 if two_textures else CAP_TWO_TEXTURES | CAP_SECOND_LEVELS) & ~(0 if vertex_alpha else CAP_VERTEX_ALPHA) \
-            & ~(0 if color_combine else CAP_COLOR_COMBINE) & ~(0 if texture_mix and two_textures else CAP_TEXTURE_MIX)
+            & ~(0 if color_combine else CAP_COLOR_COMBINE) & ~(0 if texture_mix and two_textures else CAP_TEXTURE_MIX) \
+            & ~(0 if perspective_color else CAP_PERSP_COLOR)
         self.tex2_kept = TEX2_FILTER | TEX2_TRILINEAR | (7 if texture_mix else 3) << TEX2_COMBINE_SHIFT
         self.combine = 0                 # COMBINE: modulate, and both alphas are factors of the pixel's
         self.with_alpha = False          # the triangle being drawn has an alpha interpolated from its vertices
+        self.persp_color = False         #   and has its colour (and that alpha) in perspective
         self.tex1, self.tex2 = TextureState(), TextureState()      # the texture, and the second one
         self.tex2_bits = 0               # TEX2_FILTER, TEX2_TRILINEAR, and the combine mode
         self.second_lod = LOWEST_LOD     # the triangle LOD for the second texture (it is not in the list)
@@ -1354,7 +1412,8 @@ class RasterModel:
             if two_textures_on(self.mode):
                 self.second_lod = triangle_lod_word(verts, (both(P_U2), both(P_V2), q), not self.tex2_bits & TEX2_TRILINEAR,
                                                     self.tex_lod >> 16)
-        for place, per_vertex, half in vertex_attrs(self.params, self.mode):
+        self.persp_color = odd is not None and persp_color_on(self.mode)         # (indexed triangles only)
+        for place, per_vertex, half in vertex_attrs(self.params, self.mode, self.persp_color):
             self.params[place:place + 6] = attr_setup_words(verts, head, per_vertex, half)
         self.with_alpha = vertex_alpha_on(self.mode)
         self._triangle()
@@ -1421,7 +1480,8 @@ class RasterModel:
                     self._setup()
                 else:
                     self.second_lod = LOWEST_LOD          # (this list has no word for it,
-                    self.with_alpha = False               #  and none for alpha)
+                    self.with_alpha = False               #  and none for alpha,
+                    self.persp_color = False              #  and its colours are linear)
                     self._triangle()
             else:
                 self.count = next_place(self.count, self.mode)
@@ -1503,11 +1563,12 @@ class RasterModel:
         # vertex alpha that; with texture S, T and Q. (Those that the mode leaves out are not looked
         # at; without perspective Q is in the list's place 55 all the same,
         # and is not used.) S2 and T2 come before those, so that S, T and Q
-        # are always the last three.
+        # are always the last three. Without texture, colour in perspective
+        # has Q: always the last.
         texture = bool(self.mode & MODE_TEXTURE)
         places = ([P_Z] + ([P_R, P_G, P_B] if shade else []) + ([P_A] if self.with_alpha else [])
                   + ([P_U2, P_V2] if two_textures_on(self.mode) else [])
-                  + ([P_U, P_V, P_Q] if texture else []))
+                  + ([P_U, P_V, P_Q] if texture else [P_Q] if self.persp_color else []))
         value = [p[at] | p[at + 1] << 16 for at in places]          # at the row's first pixel
         per_row = [p[at + 2] | p[at + 3] << 16 for at in places]
         per_px = [p[at + 4] | p[at + 5] << 16 for at in places]
@@ -1552,7 +1613,9 @@ class RasterModel:
             func = self.depth_state >> DEPTH_FUNC_SHIFT
             if not known or not func >> (0 if depth < self.depth[at] else 1 if depth == self.depth[at] else 2) & 1:
                 return
-        own_alpha = (here[4] >> 16) & 0xFF if self.with_alpha else 255       # the vertices'
+        # The vertices' colour and alpha: a part's whole number, or C / Q.
+        part_of = (lambda v: perspective_colour(v, here[-1])) if self.persp_color else (lambda v: (v >> 16) & 0xFF)
+        own_alpha = part_of(here[4]) if self.with_alpha else 255
         texel = None
         if texture:
             texel = self.texture_colour(here)
@@ -1572,7 +1635,7 @@ class RasterModel:
             self.depth[at] = depth
         if self.depth_state & DEPTH_ONLY:
             return
-        parts = [(v >> 16) & 0xFF for v in here[1:4]] if shade else expand565(self.color)
+        parts = [part_of(v) for v in here[1:4]] if shade else expand565(self.color)
         if texel:
             parts = lit(texel, parts, self.combine)
         blend_mode = (self.blend_state >> BLEND_MODE_SHIFT) & 3 if self.blend_state & BLEND_ON else None
@@ -1744,8 +1807,8 @@ class CachedRasterModel(RasterModel):
     With a second texture it asks for that one's after its own."""
 
     def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, sets=CACHE_SETS, ways=1, two_textures=True,
-                 vertex_alpha=True, color_combine=True, texture_mix=True):
-        super().__init__(mem, depth_words, tex_bits, two_textures, vertex_alpha, color_combine, texture_mix)
+                 vertex_alpha=True, color_combine=True, texture_mix=True, perspective_color=True):
+        super().__init__(mem, depth_words, tex_bits, two_textures, vertex_alpha, color_combine, texture_mix, perspective_color)
         self.cache_sets = sets
         self.cache = BlockCache(sets, ways)
         self.fetched = []        # numbers of the blocks fetched, in order
