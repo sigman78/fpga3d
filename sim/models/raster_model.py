@@ -72,8 +72,8 @@ They are read only, and a write to one does nothing.
                  [23:0] a bit for each capability that a design might not
                  have (CAP_...): this model has all of them, unless it is
                  made without the second texture (`two_textures`) or
-                 without vertex alpha (`vertex_alpha`), as the hardware once
-                 was. What every design with this register has is not listed.
+                 without vertex alpha (`vertex_alpha`) or without the colour
+                 combine mode (`color_combine`), as the hardware once was. What every design with this register has is not listed.
     LIMITS       sizes, each the power of two it is: [3:0] the largest
                  texture's side (8: 256 texels), [7:4] the blocks that the
                  texture cache keeps (10: 1024), [11:8] the vertices of the
@@ -123,6 +123,26 @@ Its colour is the COLOR register's, or with shading on the red, green and
 blue interpolated for it (8 bits each: bits 23..16 of the 16.16 values). With
 texture on, each part is then multiplied by the texture's there (see below),
 where a colour's 255 stands for 1: white leaves the texture as it is.
+
+That is the colour combine mode "modulate". The register COMBINE has others
+(docs/vertex-alpha.md): t is the texture's part, or the two textures' once
+they are combined; c the pixel's own; a the first texture's alpha.
+
+    COMBINE [2:0]  0  modulate      (t * (c + 1)) >> 8
+                   1  modulate 2x   min(255, (t * (c + 1)) >> 7)
+                   2  add           min(255, t + c)
+                   3  add signed    t + c - 128, but not below 0 or above 255
+                   4  decal         c + (((t - c) * (a + (a >> 7))) >> 8): the
+                                    texture where it is opaque, the pixel's own
+                                    colour where it is transparent, exactly
+                   5 to 7           the same as 4
+            [4]    the texture's alpha is not a factor of the pixel's alpha
+            [5]    nor is the vertices'
+
+0 to 3 are the combine modes of two textures, with the same numbers. Without
+texture there is nothing to combine: the pixel's colour is its own in every
+mode. Bits 4 and 5 are about the pixel's alpha alone; decal has its a all the
+same.
 
 With fog on (mode bit 9), the colour is then moved towards the FOG_COLOR
 register's, the further the deeper the pixel is: see "Fog" below.
@@ -596,7 +616,12 @@ TEX_LOD_MASK = 0x1FFF1FFF
 LOWEST_LOD = 0x8000      # the triangle LOD where there is none to be had: level 0
 CAP_SECOND_LEVELS = 1 << 10  # TEX2_SIZE bits 8 and 17, TEX_LOD bits 28 to 16: mip levels for the second texture
 CAP_VERTEX_ALPHA = 1 << 11   # MODE bit 12: an alpha at each vertex
-CAPS_ALL = 0xFFF         # this model has all of them, unless it is made without some of the last three
+CAP_COLOR_COMBINE = 1 << 12  # COMBINE: how the texture is combined with the pixel's own colour
+CAPS_ALL = 0x1FFF        # this model has all of them, unless it is made without some of the last four
+COMBINE = 0x84           # [2:0] the colour combine mode, COMBINE_MODULATE to COMBINE_DECAL
+COMBINE_NO_TEX_ALPHA = 1 << 4    #   the texture's alpha is left out of the pixel's
+COMBINE_NO_VTX_ALPHA = 1 << 5    #   the vertices' alpha is
+COMBINE_MASK = 0x37      # the bits that the hardware keeps
 SCISSOR_MIN = 0x60       # the scissor rectangle: [10:0] its left column, [26:16] its top row
 SCISSOR_MAX = 0x64       #   [10:0] the first column right of it, [26:16] the first row below it
 SCISSOR_MASK = 0x07FF07FF
@@ -646,6 +671,7 @@ TEX2_FILTER = 1 << 13    # TEX2_SIZE: bilinear filtering of the second texture
 TEX2_TRILINEAR = 1 << 17  #   trilinear filtering of it
 TEX2_COMBINE_SHIFT = 14  #   and how the two are combined, two bits:
 COMBINE_MODULATE, COMBINE_MODULATE_2X, COMBINE_ADD, COMBINE_ADD_SIGNED = range(4)
+COMBINE_DECAL = 4        # for the texture and the pixel's own colour only (COMBINE); 5 to 7 are the same
 TEX_BLOCK = 64           # words the hardware fetches at a time; TEX_BASE is a multiple of it
 MODE_DEPTH_TEST = 1
 MODE_DEPTH_WRITE = 2
@@ -735,12 +761,22 @@ def to565(r, g, b, x, y, dither):
 
 def combined(first, second, mode):
     """A part of the first texture's colour and the same of the second's, 8
-    bits each, as one: by the combine mode of TEX2_SIZE."""
+    bits each, as one: by the combine mode of TEX2_SIZE. (Or a part of the
+    texture's colour and of the pixel's own, by COMBINE's: `lit`.)"""
     if mode == COMBINE_ADD:
         return min(255, first + second)
     if mode == COMBINE_ADD_SIGNED:
         return max(0, min(255, first + second - 128))
     return min(255, (first * (second + 1)) >> (7 if mode == COMBINE_MODULATE_2X else 8))
+
+
+def lit(texel, own, combine):
+    """The colour of a pixel with texture: of the texture's parts there (its
+    alpha last) and the pixel's own colour, by the register COMBINE."""
+    if combine & COMBINE_DECAL:
+        weight = texel[3] + (texel[3] >> 7)
+        return [c + (((t - c) * weight) >> 8) for t, c in zip(texel, own)]
+    return [combined(t, c, combine & 3) for t, c in zip(texel, own)]
 
 
 def fog_weight(table, depth):
@@ -1217,14 +1253,17 @@ class TextureState:
 
 
 class RasterModel:
-    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, two_textures=True, vertex_alpha=True):
+    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, two_textures=True, vertex_alpha=True, color_combine=True):
         """`mem` is indexed by word address, for writing pixels and for
         reading textures (a word that is not there reads as 0).
         `two_textures`: whether the design has a second texture on a pixel;
-        `vertex_alpha`: whether its vertices can have an alpha."""
-        self.has_two = two_textures
+        `vertex_alpha`: whether its vertices can have an alpha;
+        `color_combine`: whether it has the register COMBINE."""
+        self.has_two, self.has_combine = two_textures, color_combine
         self.mode_mask = MODE_MASK & ~(0 if two_textures else MODE_TWO_TEXTURES) & ~(0 if vertex_alpha else MODE_VERTEX_ALPHA)
-        self.caps = CAPS_ALL & ~(0 if two_textures else CAP_TWO_TEXTURES | CAP_SECOND_LEVELS) & ~(0 if vertex_alpha else CAP_VERTEX_ALPHA)
+        self.caps = CAPS_ALL & ~(0 if two_textures else CAP_TWO_TEXTURES | CAP_SECOND_LEVELS) & ~(0 if vertex_alpha else CAP_VERTEX_ALPHA) \
+            & ~(0 if color_combine else CAP_COLOR_COMBINE)
+        self.combine = 0                 # COMBINE: modulate, and both alphas are factors of the pixel's
         self.with_alpha = False          # the triangle being drawn has an alpha interpolated from its vertices
         self.tex1, self.tex2 = TextureState(), TextureState()      # the texture, and the second one
         self.tex2_bits = 0               # TEX2_FILTER, TEX2_TRILINEAR, and the combine mode
@@ -1335,6 +1374,8 @@ class RasterModel:
         elif addr == TEX2_SIZE and self.has_two:
             self.tex2.set_size(value, self.tex_bits)
             self.tex2_bits = value & (TEX2_FILTER | TEX2_TRILINEAR | 3 << TEX2_COMBINE_SHIFT)
+        elif addr == COMBINE and self.has_combine:
+            self.combine = value & COMBINE_MASK
         elif addr == TEX_LOD:
             self.tex_lod = value & TEX_LOD_MASK
         elif addr == SCISSOR_MIN:
@@ -1407,6 +1448,7 @@ class RasterModel:
             TEX2_BASE: self.tex2.base,
             TEX2_SIZE: self.tex2.size_word() | self.tex2_bits,
             TEX_LOD: self.tex_lod,
+            COMBINE: self.combine,
             SCISSOR_MIN: self.scissor_min,
             SCISSOR_MAX: self.scissor_max,
             CAPS: VERSION << 24 | self.caps,
@@ -1489,9 +1531,9 @@ class RasterModel:
         # The pixel's alpha, and the alpha test: the same three bits, for
         # the alpha against the reference value.
         alpha, ref = self.blend_state & 0xFF, self.alpha_state & 0xFF
-        if self.with_alpha:
+        if self.with_alpha and not self.combine & COMBINE_NO_VTX_ALPHA:
             alpha = (alpha * (((here[4] >> 16) & 0xFF) + 1)) >> 8
-        if texel:
+        if texel and not self.combine & COMBINE_NO_TEX_ALPHA:
             alpha = (alpha * (texel[3] + 1)) >> 8
         if not self.alpha_state >> ALPHA_FUNC_SHIFT >> (0 if alpha < ref else 1 if alpha == ref else 2) & 1:
             return
@@ -1501,7 +1543,7 @@ class RasterModel:
             return
         parts = [(v >> 16) & 0xFF for v in here[1:4]] if shade else expand565(self.color)
         if texel:
-            parts = [(t * (c + 1)) >> 8 for t, c in zip(texel, parts)]
+            parts = lit(texel, parts, self.combine)
         blend_mode = (self.blend_state >> BLEND_MODE_SHIFT) & 3 if self.blend_state & BLEND_ON else None
         if self.mode & MODE_FOG and blend_mode != BLEND_PREMULT:
             weight = fog_weight(self.fog_table, depth)
@@ -1671,8 +1713,8 @@ class CachedRasterModel(RasterModel):
     With a second texture it asks for that one's after its own."""
 
     def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, sets=CACHE_SETS, ways=1, two_textures=True,
-                 vertex_alpha=True):
-        super().__init__(mem, depth_words, tex_bits, two_textures, vertex_alpha)
+                 vertex_alpha=True, color_combine=True):
+        super().__init__(mem, depth_words, tex_bits, two_textures, vertex_alpha, color_combine)
         self.cache_sets = sets
         self.cache = BlockCache(sets, ways)
         self.fetched = []        # numbers of the blocks fetched, in order

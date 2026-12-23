@@ -2026,7 +2026,7 @@ def test_capabilities():
     caps = raster.capabilities(link)
     assert link.sent == []                                          # nothing was written
     assert caps == raster.Capabilities(2, frozenset(raster.CAPABILITIES), 256, 1024, 256, 64, rm.DEPTH_WORDS)
-    assert model.read(rm.CAPS) == 0x02000FFF and model.read(rm.LIMITS) == 0x6808 | rm.CACHE_SETS << 4
+    assert model.read(rm.CAPS) == 0x02001FFF and model.read(rm.LIMITS) == 0x6808 | rm.CACHE_SETS << 4
     for addr in (rm.CAPS, rm.LIMITS, rm.DEPTH_WORDS_REG):          # read only
         before = model.read(addr)
         model.write(addr, 0x5A5A5A5A)
@@ -2036,9 +2036,9 @@ def test_capabilities():
     assert raster.format_of(link) == "indexed" and all(
         ask(link) for ask in (raster.has_depth_state, raster.has_blend, raster.has_alpha_test,
                               raster.has_scissor, raster.has_clamp, raster.has_blend_modes, raster.has_two_textures,
-                              raster.has_second_levels, raster.has_vertex_alpha))
+                              raster.has_second_levels, raster.has_vertex_alpha, raster.has_color_combine))
     text = raster.capabilities_text(caps)
-    assert "version 2" in text and text.count("yes") == 12 and "76800 words" in text and "NOT" not in text
+    assert "version 2" in text and text.count("yes") == 13 and "76800 words" in text and "NOT" not in text
     assert all("NOT this library's" in raster.capabilities_text(caps._replace(version=other)) for other in (0, 1, 3))
 
 
@@ -4472,7 +4472,7 @@ def test_the_second_textures_registers():
         today.write(addr, value)
     assert model.read(rm.TEX2_BASE) == 0xFFFFC0 and model.read(rm.TEX2_SIZE) == 0x2FF88 and model.read(rm.MODE) == 0x3FFF
     assert today.read(rm.TEX2_BASE) == today.read(rm.TEX2_SIZE) == 0 and today.read(rm.MODE) == 0x1FFF
-    assert today.read(rm.CAPS) == 2 << 24 | 0x9FF and not {"two_textures", "second_levels"} & raster.capabilities(ModelLink(today)).has
+    assert today.read(rm.CAPS) == 2 << 24 | 0x19FF and not {"two_textures", "second_levels"} & raster.capabilities(ModelLink(today)).has
     assert model.read(rm.TEX_SIZE) == model.read(rm.TEX_BASE) == 0 and model.read(0x74) == 0
     model.write(rm.TEX_SIZE, 0x166)
     assert model.read(rm.TEX2_SIZE) == 0x2FF88
@@ -4856,9 +4856,9 @@ def test_where_there_is_no_vertex_alpha():
         link.write(raster.RAST_MODE, rm.MODE_SETUP | rm.MODE_VERTEX_ALPHA)
         link.write_block(raster.RAST_PARAM, raster.triangle_words(*(sub(vertex) for vertex in tri), fpga_setup=True))
     assert pixels(unshaded) == whole
-    # The design that is on the board today.
+    # A design from before it.
     for fmt in SETUP_FORMATS:
-        mem, model, link, r = alpha_setup(fmt, vertex_alpha=False)
+        mem, model, link, r = alpha_setup(fmt, vertex_alpha=False, color_combine=False)
         assert model.read(rm.CAPS) == 0x020007FF and not raster.has_vertex_alpha(link)
         r.alpha_test("gequal", 255)
         assert pixels(lambda: r.triangle(*tri, colors=clear)) == whole and not model.read(rm.MODE) & rm.MODE_VERTEX_ALPHA
@@ -4906,3 +4906,205 @@ def test_vertex_alpha_and_the_library():
         levels.append([mem[texture.base + at] for at in range(64 + 16 + 4 + 1)])
         assert bool(model.mode & rm.MODE_VERTEX_ALPHA) == bool(before)
     assert levels[0] == levels[1]
+
+
+# ---- the colour combine mode (docs/vertex-alpha.md, part 2) ----------------------
+def clamped(value):
+    return min(255, max(0, value))
+
+
+# Each mode in numbers of its own: of the texture's part, the colour's, and the texture's alpha.
+COLOR_WAYS = {
+    "modulate": lambda t, c, a: t * (c + 1) // 256,
+    "modulate2x": lambda t, c, a: clamped(t * (c + 1) // 128),
+    "add": lambda t, c, a: clamped(t + c),
+    "add_signed": lambda t, c, a: clamped(t + c - 128),
+    "decal": lambda t, c, a: c + math.floor(Fraction((t - c) * (a + (a >= 128)), 256)),
+}
+WHOLE = [(0, 0, 0), (128, 0, 0), (0, 128, 0)]
+
+
+def as565(parts):
+    red, green, blue = parts
+    return (red >> 3) << 11 | (green >> 2) << 5 | blue >> 3
+
+
+@once
+def test_the_colour_combine_modes():
+    """Every part that a texel can have with 30 of a vertex colour, in each
+    mode; in decal with each of the 16 alphas. And what the modes leave as it
+    is: that is exact."""
+    assert tuple(COLOR_WAYS) == raster.COLOR_COMBINES
+    colours = [0, 1, 2, 7, 8, 63, 64, 100, 126, 127, 128, 129, 130, 191, 192, 200, 247, 248, 253, 254, 255, *range(20, 56, 4)]
+    # Opaque texels of 5 and 6 bits a part: u goes through them.
+    mem, model, link, r = alpha_setup("unindexed", 64, 1)
+    link.mem_write(0x4000, raster.texture_words([[(x >> 1) << 11 | x << 5 | x >> 1 for x in range(64)]] * 64, levels=False))
+    r.texture(0x4000, 64, filter=False)
+    for mode, way in COLOR_WAYS.items():
+        r.color_combine(mode)
+        for n, colour in enumerate(colours):
+            own = (colour, colours[n - 1], colours[n - 2])
+            r.triangle(*WHOLE, uvs=[(0, 0), (128, 0), (0, 128)], colors=[own] * 3)
+            for x in range(64):
+                texel = ((x >> 1) << 3 | x >> 3, x << 2 | x >> 4, (x >> 1) << 3 | x >> 3)
+                assert mem[x] == as565([way(t, c, 255) for t, c in zip(texel, own)]), (mode, x, own)
+    # Decal: 16 alphas by 16 greys.
+    mem, model, link, r = alpha_setup("unindexed", 16, 16)
+    link.mem_write(0x4000, raster.texture_words([[a << 12 | grey << 8 | (15 - grey) << 4 | grey for grey in range(16)] for a in range(16)], levels=False,
+                                                format="argb4444"))
+    r.texture(0x4000, 16, filter=False, format="argb4444")
+    r.color_combine("decal")
+    for n, colour in enumerate(colours):
+        own = (colour, colours[n - 1], colours[n - 2])
+        r.triangle(*WHOLE, uvs=[(0, 0), (128, 0), (0, 128)], colors=[own] * 3)
+        for a in range(16):
+            for grey in range(16):
+                texel = (17 * grey, 17 * (15 - grey), 17 * grey)
+                want = [COLOR_WAYS["decal"](t, c, 17 * a) for t, c in zip(texel, own)]
+                assert a not in (0, 15) or want == list(texel if a else own)
+                assert all(min(t, c) <= w <= max(t, c) for t, c, w in zip(texel, own, want))
+                assert mem[a * 16 + grey] == as565(want), (a, grey, own)
+    # White or black, or the middle, that leaves the texture as it is.
+    for part in range(256):
+        assert COLOR_WAYS["modulate"](part, 255, 0) == COLOR_WAYS["add"](part, 0, 0) == COLOR_WAYS["add_signed"](part, 128, 0) == part
+        assert COLOR_WAYS["modulate2x"](part, 127, 0) == part
+
+
+@once
+@pytest.mark.parametrize("mode", raster.COLOR_COMBINES)
+def test_the_colour_combine_mode_after_two_textures(mode):
+    """In every combine mode of the two textures: first those two, then the
+    triangle's colour, and decal goes by the first texture's alpha."""
+    rng = random.Random(f"two and {mode}")
+    mem, model, link, r = alpha_setup("indexed", 8, 8)
+    r.color_combine(mode)
+    decided = 0
+    for combine in raster.COMBINES:
+        for _ in range(60):
+            first, second, colour = (rng.getrandbits(16) for _ in range(3))
+            link.mem_write(0x4000, [first])
+            link.mem_write(0x8000, [second])
+            r.texture(0x4000, 1, format="argb4444", filter=rng.random() < 0.5)
+            r.texture2(0x8000, 1, format="argb4444", combine=combine, filter=rng.random() < 0.5)
+            r.triangle(*WHOLE, uvs=[(0, 0), (1, 0), (0, 1)], uvs2=[(0, 0), (1, 0), (0, 1)], color=colour)
+            parts = lambda word: [17 * (word >> at & 15) for at in (8, 4, 0)]  # noqa: E731
+            both = [COLOR_WAYS[combine](a, b, None) for a, b in zip(parts(first), parts(second))]
+            want = [COLOR_WAYS[mode](t, c, 17 * (first >> 12)) for t, c in zip(both, rm.expand565(colour))]
+            assert set(mem.values()) - {first, second} <= {as565(want)} and mem[0] == as565(want), (combine, first, second, colour)
+            other = [COLOR_WAYS[mode](t, c, 17 * (second >> 12)) for t, c in zip(both, rm.expand565(colour))]
+            decided += as565(other) != as565(want)
+    assert decided > 150 or mode != "decal"
+
+
+@once
+@pytest.mark.parametrize("fmt", SETUP_FORMATS)
+@pytest.mark.parametrize("mode", raster.COLOR_COMBINES)
+def test_an_alpha_left_out_is_an_alpha_of_255(fmt, mode):
+    """In random states, with one and two textures. The vertices' alpha left
+    out: the picture is that of vertices without. The texture's: that of the
+    same texture with all its texels opaque (but for decal, whose colour goes
+    by it; there it is the alpha test that sees it, in the next test)."""
+    rng = random.Random(f"{fmt} {mode} left out")
+    drawn = 0
+    for n in range(40):
+        seed, ways, no_texture = rng.getrandbits(32), [], mode != "decal" and n % 2
+        for left_out in (True, False):
+            again = random.Random(seed)
+            mem, model, link, r = alpha_setup(fmt, 40, 30)
+            texels = [again.getrandbits(16) for _ in range(1024)]
+            link.mem_write(0x4000, [texel | 0xF000 for texel in texels] if no_texture and not left_out else texels)
+            link.mem_write(0x8000, [again.getrandbits(16) for _ in range(1024)])
+            link.mem_write(0, [again.getrandbits(16) for _ in range(40 * 30)])
+            r.clear_depth(0x8000)
+            r.texture(0x4000, (32, 16), filter=again.random() < 0.6, levels=again.random() < 0.7, format="argb4444")
+            r.texture2(0x8000, 8, combine=again.choice(raster.COMBINES))
+            r.trilinear(again.random() < 0.5)
+            put_random_state(r, again)
+            other = again.random() < 0.5
+            if no_texture:
+                r.color_combine(mode, texture_alpha=not left_out, vertex_alpha=other)
+            else:
+                r.color_combine(mode, texture_alpha=other, vertex_alpha=False if left_out else other)
+            for _ in range(3):
+                points = [(again.uniform(-10, 50), again.uniform(-10, 40), again.randrange(65536)) for _ in range(3)]
+                colours = [(*colour, again.randrange(256)) for colour in random_colours(again)]
+                more = {"uvs": [(again.uniform(-60, 60), again.uniform(-60, 60)) for _ in range(3)]}
+                if again.random() < 0.5:
+                    more["uvs2"] = [(again.uniform(-60, 60), again.uniform(-60, 60)) for _ in range(3)]
+                r.triangle(*points, colors=colours if no_texture or left_out else [colour[:3] for colour in colours], **more)
+            ways.append(({at: word for at, word in mem.items() if at < 0x4000}, model.depth, model.counters))
+            drawn += model.counters[rm.WRITTEN]
+        assert ways[0] == ways[1], n
+    assert drawn > 5000
+
+
+@once
+def test_the_pixels_alpha_with_each_alpha_left_out():
+    """All four ways, seen through the alpha test, in every mode: it is the
+    product of those that are left. And without texture only the vertices' bit counts, and no mode."""
+    mem, model, link, r = alpha_setup("indexed", 8, 8)
+    link.mem_write(0x4000, [0x9A53])
+    r.texture(0x4000, 1, format="argb4444", filter=False)
+    r.blend(False, 200)
+    for mode in raster.COLOR_COMBINES:
+        for textured in (True, False):
+            for texture_alpha in (True, False, None):
+                for vertex_alpha in (True, False):
+                    r.color_combine(mode, texture_alpha, vertex_alpha)
+                    alpha = 200
+                    if vertex_alpha:
+                        alpha = alpha * (170 + 1) // 256
+                    if textured and (mode != "decal" if texture_alpha is None else texture_alpha):
+                        alpha = alpha * (0x99 + 1) // 256
+                    for ref, passes in ((alpha, True), (alpha + 1, False), (alpha - 1, False)):
+                        r.alpha_test("equal", ref)
+                        dict.__setitem__(mem, 0, 0x1357)
+                        r.triangle(*WHOLE, colors=[(90, 180, 33, 170)] * 3, uvs=[(0, 0), (1, 0), (0, 1)] if textured else None)
+                        assert (mem[0] != 0x1357) == passes, (mode, textured, texture_alpha, vertex_alpha, ref)
+                        assert textured or not passes or mem[0] == as565((90, 180, 33))
+
+
+@once
+def test_the_colour_combine_register():
+    """What it keeps, what 5 to 7 are, a design without it, what the library
+    writes and refuses; and mip levels are drawn as ever while a mode is on."""
+    model, before = rm.CachedRasterModel({}), rm.CachedRasterModel({}, color_combine=False)
+    for unit, kept in ((model, 0x37), (before, 0)):
+        assert unit.read(rm.COMBINE) == 0
+        unit.write(rm.COMBINE, 0xFFFFFFFF)
+        assert unit.read(rm.COMBINE) == kept and unit.read(rm.TEX_LOD) == unit.read(rm.TEX2_SIZE) == unit.read(rm.TEX_SIZE) == 0
+    assert before.read(rm.CAPS) == 0x02000FFF and not raster.has_color_combine(ModelLink(before))
+    model.write(rm.TEX_LOD, 0xFFFFFFFF)
+    assert model.read(rm.COMBINE) == 0x37
+
+    mem, model, link, r = alpha_setup("indexed", 8, 8)
+    assert model.read(rm.COMBINE) == 0 and (rm.COMBINE, 0) in link.sent       # whatever a program before left there
+    for number, mode in enumerate(raster.COLOR_COMBINES):
+        r.color_combine(mode)
+        assert model.read(rm.COMBINE) == number | (raster.COMBINE_NO_TEX_ALPHA if mode == "decal" else 0)
+    r.color_combine("decal", texture_alpha=True, vertex_alpha=False)
+    assert model.read(rm.COMBINE) == 4 | raster.COMBINE_NO_VTX_ALPHA
+    with pytest.raises(ValueError):
+        r.color_combine("subtract")
+    assert model.read(rm.COMBINE) == 4 | raster.COMBINE_NO_VTX_ALPHA
+    link.mem_write(0x4000, [0x7A53])
+    r.texture(0x4000, 1, format="argb4444", filter=False)
+    seen = []
+    for number in range(4, 8):
+        link.write(raster.RAST_COMBINE, number)
+        r.triangle(*WHOLE, uvs=[(0, 0), (1, 0), (0, 1)], color=0x1C7F)
+        seen.append(mem[0])
+    assert len(set(seen)) == 1 and seen[0] not in (0x1C7F, 0)
+
+    levels = []
+    for mode in (None,) + raster.COLOR_COMBINES:
+        mem, model, link, r = alpha_setup("indexed")
+        texture = raster.Textures(r, 0x4000).room(8)
+        link.mem_write(texture.base, range(0, 64 * 999, 999))
+        if mode:
+            r.color_combine(mode, vertex_alpha=False)
+        was = model.read(rm.COMBINE)
+        r.make_levels(texture)
+        assert model.read(rm.COMBINE) == was == r._combine and (was != 0) == bool(mode)
+        levels.append([mem[texture.base + at] for at in range(64 + 16 + 4 + 1)])
+    assert all(those == levels[0] for those in levels)

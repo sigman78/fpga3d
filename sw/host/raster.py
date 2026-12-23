@@ -222,6 +222,18 @@ and has trilinear filtering of its own: docs/second-texture-mip-levels.md.
 For a design that has it: has_two_textures(link). docs/two-textures.md;
 sw/host/corridor.py draws a scene with light maps.
 
+How a texture and the vertices' colours are combined
+----------------------------------------------------
+A texture is multiplied by the triangle's colour, which can only darken it.
+There are other ways:
+
+    r.color_combine("modulate2x")          # light that brightens too: grey is "as it is"
+    r.color_combine("add")                 # highlights; the whole thing white for a moment
+    r.color_combine("decal")               # a logo with alpha on coloured paint
+    r.color_combine()                      # multiplied again
+
+For a design that has it: has_color_combine(link). docs/vertex-alpha.md.
+
 Fog
 ---
 With fog, what is far away fades into one colour: each pixel's colour is
@@ -304,6 +316,9 @@ RAST_TEX2_BASE = RAST + 0x78  # the second texture: its address
 RAST_TEX_LOD = RAST + 0x80   # [11:0] signed, in sixteenths of a mip level: the LOD bias, or with LOD_FIXED the LOD itself;
 LOD_FIXED = 1 << 12          #   and LOD_SECOND places up the same for the second texture
 LOD_SECOND = 16
+RAST_COMBINE = RAST + 0x84    # [2:0] how the texture is combined with the triangle's colour: the place in COLOR_COMBINES; and:
+COMBINE_NO_TEX_ALPHA = 1 << 4   #   the texture's alpha is left out of the pixel's alpha
+COMBINE_NO_VTX_ALPHA = 1 << 5   #   the vertices' alpha is
 RAST_TEX2_SIZE = RAST + 0x7C  #   its size, format and clamping as in RAST_TEX_SIZE; and the bits below
 SCISSOR_ALL = 1024 << 16 | 1024   # RAST_SCISSOR_MAX for no scissor rectangle (with RAST_SCISSOR_MIN 0)
 ALPHA_FUNC_SHIFT = 8          #   (the DEPTH_FUNCS, numbered the same)
@@ -336,6 +351,7 @@ TEX2_FILTER = 1 << 13  # RAST_TEX2_SIZE: bilinear filtering of the second textur
 TEX2_TRILINEAR = 1 << 17  #   trilinear filtering of it
 TEX2_COMBINE_SHIFT = 14  #   and how the two are combined: the place in this list
 COMBINES = ("modulate", "modulate2x", "add", "add_signed")
+COLOR_COMBINES = COMBINES + ("decal",)     # RAST_COMBINE [2:0]
 FLAG_DIR = 1         # first parameter word: the long edge is the right one
 
 SUB = 16             # vertex positions are in 1/SUB of a pixel
@@ -936,7 +952,7 @@ SENT_AS = {"pc_setup": "edge parameters and gradients", "unindexed": "vertices w
 
 # The capabilities that a design might not have: the name of RAST_CAPS bit n is CAPABILITIES[n].
 CAPABILITIES = ("edge_setup", "attr_setup", "indexed", "depth_state", "blend", "alpha_test", "scissor", "clamp",
-                "blend_modes", "two_textures", "second_levels", "vertex_alpha")
+                "blend_modes", "two_textures", "second_levels", "vertex_alpha", "color_combine")
 
 Capabilities = collections.namedtuple("Capabilities", "version has max_texture cache_blocks vertices tex_block depth_words")
 Capabilities.__doc__ = """What the design on the board is and has, as capabilities(link) reads it.
@@ -1033,6 +1049,12 @@ def has_vertex_alpha(link):
     return "vertex_alpha" in capabilities(link).has
 
 
+def has_color_combine(link):
+    """Whether the design on the board can combine a texture and the
+    triangle's colour in other ways than their product (Raster.color_combine)."""
+    return "color_combine" in capabilities(link).has
+
+
 def has_alpha(colours):
     """Whether these vertex colours (None: there are none) have an alpha, all of them."""
     return bool(colours) and all(colour is not None and len(colour) == 4 for colour in colours)
@@ -1062,6 +1084,7 @@ class Raster:
         self._depth_func, self._depth_only, self._depth_clear = "less", False, DEPTH_FAR
         self._blend = 255    # RAST_BLEND as it is: blending off, alpha 255
         self._alpha = DEPTH_FUNCS.index("always") << ALPHA_FUNC_SHIFT     # RAST_ALPHA_TEST as it is: every pixel passes
+        self._combine = 0    # RAST_COMBINE as it is: the texture times the triangle's colour, both with their alphas
         self._tex_size = None
         self._tex_levels = False
         self._tex_format = "rgb565"
@@ -1092,6 +1115,7 @@ class Raster:
         self._set_depth()    # (a design without the register takes no notice)
         self._set(RAST_BLEND, self._blend)
         self._set(RAST_ALPHA_TEST, self._alpha)
+        self._set(RAST_COMBINE, self._combine)     # (nor one without that)
         self._set_lod()
         self.scissor()
 
@@ -1363,7 +1387,7 @@ class Raster:
           "add_signed"  their sum less a half: a grey in the middle is about
                         "as it is", darker takes away, brighter adds. Detail
 
-        Then as ever: times the triangle's colour, fog, blending.
+        Then as ever: times the triangle's colour (or as color_combine() says), fog, blending.
 
         `base` is a Texture, or an address with `size`, as for texture(),
         and `levels`, `format` and `clamp` as there. `filter`: bilinear filtering
@@ -1401,6 +1425,40 @@ class Raster:
                   | (TEX_CLAMP_U if self._tex2_clamp[0] else 0) | (TEX_CLAMP_V if self._tex2_clamp[1] else 0)
                   | (TEX_LEVELS if self._tex2_levels else 0) | (TEX2_TRILINEAR if self._tex2_levels and trilinear else 0)
                   | (TEX2_FILTER if filter else 0) | COMBINES.index(combine) << TEX2_COMBINE_SHIFT)
+
+    def color_combine(self, mode="modulate", texture_alpha=None, vertex_alpha=True):
+        """How a texture (or the two together, as texture2() combined them)
+        is put together with the triangle's colour, `color` or the vertices'
+        `colors`; each of red, green and blue by itself. `mode`:
+
+          "modulate"    their product, as it is at first: white leaves the
+                        texture as it is, and nothing gets brighter
+          "modulate2x"  twice that, stopped at white: a grey in the middle is
+                        about "as it is", white twice as bright
+          "add"         their sum, stopped at white: black changes nothing.
+                        Highlights, and a thing that flashes white
+          "add_signed"  their sum less a half: a grey in the middle is about
+                        "as it is"
+          "decal"       the texture where it is opaque and the triangle's
+                        colour where it is transparent, and between them by
+                        the texture's alpha: for a texture with alpha
+                        ("argb1555", "argb4444"). A logo on paint
+
+        `texture_alpha`: whether the texture's alpha is a factor of the
+        pixel's alpha, for blend() and alpha_test(). None: it is, but for
+        "decal", where it has said already how much of the texture there is.
+        `vertex_alpha`: the same for the alpha at the vertices.
+
+        It stays until the next call. Triangles without texture take no notice
+        of the mode. For a design that has it: has_color_combine(link) says
+        whether; another multiplies."""
+        if mode not in COLOR_COMBINES:
+            raise ValueError(f"a texture and a colour are combined by one of {', '.join(COLOR_COMBINES)}")
+        if texture_alpha is None:
+            texture_alpha = mode != "decal"
+        self._combine = (COLOR_COMBINES.index(mode) | (0 if texture_alpha else COMBINE_NO_TEX_ALPHA)
+                         | (0 if vertex_alpha else COMBINE_NO_VTX_ALPHA))
+        self._set(RAST_COMBINE, self._combine)
 
     def _set_tex_size(self):
         width, height = self._tex_size
@@ -1477,10 +1535,11 @@ class Raster:
             raise ValueError("a texture with alpha cannot be drawn, nor its mip levels: pixels are written as RGB565")
         was = (self.base, self.width, self.height, self.morton, self._mode, self._mip, self._level,
                self._sent.get(RAST_TEX_BASE), self._tex_size, self._tex_levels, self._depth_only, self._blend,
-               self._alpha, self._tex_format, self._mip2, self._level2)
+               self._alpha, self._tex_format, self._mip2, self._level2, self._combine)
         self.depth(test=False, write=False, only=False)
         self.blend(False)
         self.alpha_test(False)
+        self.color_combine()
         self.dither(False)
         self.fog(False)
         self.trilinear(False)
@@ -1511,6 +1570,8 @@ class Raster:
         self._set(RAST_BLEND, self._blend)
         self._alpha = was[12]
         self._set(RAST_ALPHA_TEST, self._alpha)
+        self._combine = was[16]
+        self._set(RAST_COMBINE, self._combine)
 
     def fetches(self):
         """How many blocks of 64 texture words the FPGA has fetched from the
@@ -2592,7 +2653,8 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
     blend_modes = BLEND_MODES if has_blend_modes(link) else BLEND_MODES[:2]   #   more than two blend modes,
     two_textures = has_two_textures(link)                                     #   a second texture on a pixel,
     second_levels = has_second_levels(link)                                   #   or mip levels for that,
-    vertex_alpha = has_vertex_alpha(link)                                     #   or an alpha at each vertex
+    vertex_alpha = has_vertex_alpha(link)                                     #   or an alpha at each vertex,
+    color_combine = has_color_combine(link)                                   #   or ways to combine that with a texture
 
     class Both:
         """Register writes go to the board and to the models, and memory
@@ -2707,6 +2769,8 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
                                 filter=rng.random() < 0.7, combine=rng.choice(COMBINES), format=rng.choice(TEX_FORMATS),
                                 clamp=(rng.random() < 0.4, rng.random() < 0.4),
                                 **(dict(levels=rng.random() < 0.7, trilinear=rng.random() < 0.5) if second_levels else {}))
+            elif color_combine and pick < 0.54:
+                r.color_combine(rng.choice(COLOR_COMBINES), rng.choice([None, True, False]), rng.random() < 0.8)
             elif fmt == "indexed" and rng.random() < 0.25:
                 # Vertices that triangles share: loaded once, with any of
                 # colours, texture coordinates and distances, and drawn

@@ -57,6 +57,7 @@ BLOCK = rm.TEX_BLOCK
 # make that list of. (A test that sends a list's words itself sends the list
 # of three vertices then.)
 FORMAT = os.environ.get("RAST_FORMAT", "pc_setup")
+COLOR_COMBINE = False     # the hardware does not have it yet (docs/vertex-alpha.md, part 2): the model is made without
 FPGA_SETUP, INDEXED = FORMAT != "pc_setup", FORMAT == "indexed"
 SET_UP = {"pc_setup": 0, "unindexed": 160 + 70, "indexed": 120 + 160 + 70}[FORMAT]     # clocks a triangle's setup may take
 
@@ -74,7 +75,7 @@ def random_colours(rng):
 
 def setup(width, height, base):
     mem = CountingMemory()
-    model = rm.CachedRasterModel(mem, DEPTH_WORDS, TEX_BITS, sets=CACHE_SETS)
+    model = rm.CachedRasterModel(mem, DEPTH_WORDS, TEX_BITS, sets=CACHE_SETS, color_combine=COLOR_COMBINE)
     link = ModelLink(model)
     r = raster.Raster(link, base, width, height)
     r.send_as(FORMAT)
@@ -340,7 +341,7 @@ TEXTURE_SIZES = {TEX_A: [16, 8, 4, 2, 1, (16, 4), (2, 8)], TEX_B: [128, 64, 32, 
 async def registers(dut):
     bench = Bench(dut)
     await bench.start()
-    model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS)
+    model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS, color_combine=COLOR_COMBINE)
     for addr in [*range(0, 0x34, 4), rm.FOG_COLOR, rm.DEPTH, rm.BLEND, rm.ALPHA_TEST, rm.SCISSOR_MIN, rm.SCISSOR_MAX, rm.TEX2_BASE,
                  rm.TEX2_SIZE, rm.TEX_LOD]:
         assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after reset"
@@ -360,7 +361,7 @@ async def registers(dut):
             assert await bench.read(addr) == constant, f"register {addr:#x} after writing {value:#x}"
     assert [await bench.read(addr) for addr in others] == before
     assert await bench.read(rm.DEPTH_WORDS_REG + 4) == 0
-    cached = rm.CachedRasterModel({}, DEPTH_WORDS, TEX_BITS, CACHE_SETS)
+    cached = rm.CachedRasterModel({}, DEPTH_WORDS, TEX_BITS, CACHE_SETS, color_combine=COLOR_COMBINE)
     assert all(cached.read(addr) == constant for addr, constant in constants.items())       # the model says the same
     assert await bench.read(rm.DEPTH) == 0x1FFFF      # less; a clear writes the farthest depth
     assert await bench.read(rm.BLEND) == 0xFF         # blending off; alpha 255
@@ -385,7 +386,7 @@ async def registers(dut):
     # A reset puts every one of them back, whatever it was.
     settings = (rm.DST_BASE, rm.DST_SIZE, rm.MODE, rm.COLOR, rm.TEX_BASE, rm.TEX_SIZE, rm.FOG_COLOR, rm.DEPTH, rm.BLEND, rm.ALPHA_TEST,
                 rm.SCISSOR_MIN, rm.SCISSOR_MAX, rm.PRIM, rm.TEX2_BASE, rm.TEX2_SIZE, rm.TEX_LOD)
-    model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS)
+    model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS, color_combine=COLOR_COMBINE)
     for value in (0xFFFFFFFF, 0x5A5A5A5A):
         for addr in settings:
             await bench.write(addr, value)
@@ -1622,7 +1623,7 @@ async def lists_with_two_textures(dut):
         rule.value = 1
     bench = Bench(dut, seed=9)
     await bench.start()
-    model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS)
+    model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS, color_combine=COLOR_COMBINE)
     rng = random.Random(91)
     word = lambda: rng.getrandbits(16)  # noqa: E731
     width, height = 40, 30

@@ -1,7 +1,8 @@
 # Vertex alpha, and how the vertex colour and the textures are combined: design
 
 *2026-12-22. ATT-06, BLD-09 (part 1), TEX-26 (part 2), TEX-37 (part 3). Agreed with the user the same day. Part 1 is
-built and on the board since that day; parts 2 and 3 are not begun, and their counts of clocks and of hardware are estimates.*
+built and on the board since that day; part 2 is in the reference model and the library, not in the FPGA yet; part 3 is not begun. The counts of
+clocks and of hardware of parts 2 and 3 are estimates.*
 
 ## What there is today
 
@@ -31,10 +32,11 @@ hardware of part 2 is begun.
 | `RAST_MODE` +0x0C | 12 | Vertex alpha: the vertices' colours have an alpha. Counts only with shading (bit 2) and triangle setup | 1 |
 | `RAST_COMBINE` +0x84, new | 2:0 | The colour combine mode, below. 0 is what happens today | 2 |
 | | 4 | The first texture's alpha is left out of the pixel's alpha | 2 |
-| | 5 | The vertices' alpha is left out of the pixel's alpha | 3 |
+| | 5 | The vertices' alpha is left out of the pixel's alpha | 2 |
 | `RAST_TEX2_SIZE` +0x7C | 16:14 | The combine mode of the two textures: bit 16 is new, 4 and 5 below | 3 |
 | `RAST_CAPS` +0x68 | 11 | The design has part 1 | 1 |
-| | 12 | The design has parts 2 and 3 | 2, 3 |
+| | 12 | The design has part 2: `RAST_COMBINE` | 2 |
+| | 13 | The design has part 3 | 3 |
 
 **The version stays 2.** All these bits are "not kept, reads 0" now, and with them at 0 every triangle is drawn as today.
 
@@ -76,7 +78,8 @@ vertices' colour has to be darker by as much.
 | 4 | decal | `c + (((t - c) * (a + (a >> 7))) >> 8)` |
 
 0 to 3 are the four of the two textures, with the same numbers. Decal shows the texture where it is opaque and the vertex colour where it
-is not; with it the texture's alpha is usually left out of the pixel's alpha (bit 4), or the paint round the logo would be transparent. Without
+is not; with it the texture's alpha is usually left out of the pixel's alpha (bit 4), or the paint round the logo would be transparent. (The library
+does that unless it is told not to.) 5 to 7 are decal too: bit 2 alone says it. Without
 texture there is nothing to combine, and the colour is the vertices' in every mode.
 
 ### Two textures mixed by an alpha (part 3)
@@ -131,6 +134,9 @@ and stages 34 and 35 for two textures). So: the choice, the product and the sum 
    mix by the vertices' alpha moves over large triangles seen at an angle.
 4. **`pc_setup` has no vertex alpha.**
 
+Changed when part 2 was begun: a capability bit for each part. With one for both, a design with part 2 alone would have said that it has
+part 3. And bit 5 of `RAST_COMBINE` comes with part 2, so that the register is whole from the start.
+
 Not asked, chosen here: the mode bit; the constant alpha as a factor beside the vertices'; the two bits that leave an alpha out.
 
 ## The order of the work
@@ -138,6 +144,6 @@ Not asked, chosen here: the mode bit; the constant alpha as a factor beside the 
 1. This design. Done.
 2. Part 1 in the reference model and the library. Done.
 3. Part 1 in the FPGA against the model, 16 placements, the board. Done.
-4. Part 2 the same way: model and library, FPGA, board.
+4. Part 2 the same way: model and library (done), FPGA, board.
 5. Part 3 the same way.
 6. Then ATT-07.

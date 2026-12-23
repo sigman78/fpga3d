@@ -246,7 +246,7 @@ Perspective has an effect only with texture.
 | TEX-23 | Perspective correction per pixel | **Done** | `RAST_MODE` bit 6; one division a pixel, within 1/16 texel |
 | TEX-24 | Colour combine: texture times colour (modulate) | **Done** | The only one. With a white colour it is "replace" |
 | TEX-25 | Alpha combine: constant alpha times the texture's | **Done** | |
-| TEX-26 | Other combines of the texture with the colour: modulate 2x, add, add signed, decal by the texture's alpha | **Planned** | Decided 2026-12-22: the colour combine mode, a new register `RAST_COMBINE`, part 2 of `vertex-alpha.md` |
+| TEX-26 | Other combines of the texture with the colour: modulate 2x, add, add signed, decal by the texture's alpha | **Planned**, begun: in the model and the library since 2026-12-22, not in the FPGA yet | The colour combine mode, a new register `RAST_COMBINE`, part 2 of `vertex-alpha.md` |
 | TEX-27 | Colour key on a texture | **No?** | ARGB1555 with the alpha test does it |
 | TEX-28 | Textures in the SDRAM, in Morton order, mip levels behind | **Done** | |
 | TEX-29 | Upload | **Done** | Block write to `MEM_DATA`, 150,000 words a second |
