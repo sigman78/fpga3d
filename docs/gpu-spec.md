@@ -254,7 +254,7 @@ Perspective has an effect only with texture.
 | TEX-31 | Texture cache, flushed by command after a change | **Done** | `RAST_CTRL` bit 1 |
 | TEX-34 | Texture cache split in two halves, one for each texture, while two are on | **Done** | Added 2026-12-21, with TEX-02; on the board 2026-12-22. No block RAM more; one texture still has all of it. Measured on the model against a shared cache: `two-textures.md` |
 | TEX-35 | Two textures combined: modulate, modulate 2x, add, add signed | **Done** | Added 2026-12-21, with TEX-02; the two sums the same day; on the board 2026-12-22. A mix by an alpha is not in it: TEX-37 |
-| TEX-37 | Two textures mixed by an alpha: the vertices' or the second texture's | **Planned** | Added 2026-12-22, part 3 of `vertex-alpha.md`. For one ground turning into another, and decals. Needs ATT-06 |
+| TEX-37 | Two textures mixed by an alpha: the vertices' or the second texture's | **Planned**, begun: in the model and the library since 2026-12-22, not in the FPGA yet | Added 2026-12-22, part 3 of `vertex-alpha.md`. For one ground turning into another, and decals. Needs ATT-06 |
 | TEX-36 | Mip levels for the second texture | **Done** | Added 2026-12-22, on the board the same day. For detail textures, which are drawn small nearly everywhere; light maps do not need them. Its own triangle LOD (a second unit), LOD bias, fixed level and trilinear filtering. In `pc_setup` level 0 or a fixed level only. `second-texture-mip-levels.md` |
 | TEX-32 | Cube maps, 3D textures, projected textures, bump maps | **No?** | |
 

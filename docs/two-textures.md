@@ -184,11 +184,11 @@ textures on, that holds for 512 blocks of each kind; `crowded` has to count them
 | `RAST_TEX2_BASE` +0x78 | 23:6 | The second texture's address, a multiple of 64 |
 | `RAST_TEX2_SIZE` +0x7C | 3:0, 7:4 | Its width and height, as powers of two |
 | | 8 | Its mip levels follow it (TEX-36, `second-texture-mip-levels.md`; at first not kept) |
-| | 10:9 | Its texel format, as in `RAST_TEX_SIZE`. Its alpha is not used |
+| | 10:9 | Its texel format, as in `RAST_TEX_SIZE`. Its alpha is not used (but by a mix: TEX-37, `vertex-alpha.md`) |
 | | 12:11 | Clamp u2, clamp v2 |
 | | 13 | Bilinear filtering of the second texture |
 | | 15:14 | The combine mode (below) |
-| | 16 | Not kept, reads 0: free for more combine modes |
+| | 16 | Not kept, reads 0: free for more combine modes. (TEX-37 takes it: `vertex-alpha.md`) |
 | | 17 | Trilinear filtering of the second texture (TEX-36) |
 | `RAST_CAPS` +0x68 | 9 | The design has all this |
 

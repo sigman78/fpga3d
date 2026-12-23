@@ -1,7 +1,7 @@
 # Vertex alpha, and how the vertex colour and the textures are combined: design
 
 *2026-12-22. ATT-06, BLD-09 (part 1), TEX-26 (part 2), TEX-37 (part 3). Agreed with the user the same day. Part 1 is
-built and on the board since that day, and so is part 2; part 3 is not begun, and its counts of clocks and of hardware are estimates.*
+built and on the board since that day, and so is part 2; part 3 is in the reference model and the library, not in the FPGA yet, and its counts of clocks and of hardware are estimates.*
 
 ## What there is today
 
@@ -92,6 +92,20 @@ An alpha of 0 is the first texture and 255 the second, exactly; it is the sum th
 alpha says how much of the second texture there is. Whether it *also* makes the pixel transparent is the program's choice, bit 5 of
 `RAST_COMBINE`: for a ground that is drawn opaque it does not matter.
 
+What the two leave open, said here so that model and hardware agree:
+
+- **6 and 7 are 4 and 5.** Bit 16 alone says "mix", and bit 14 by which alpha.
+- **Where there is no alpha it is 255,** and only the second texture shows: in mode 4 a triangle without vertex alpha (and any in `pc_setup`), in mode 5 a
+  second texture in `RGB565`. The library draws it and does not refuse.
+- **Mode 4 goes by the vertices' alpha alone:** without the constant alpha, and bit 5 of `RAST_COMBINE` does not change it.
+- **The texture's alpha stays the first one's** in both modes, for the pixel's alpha and for decal.
+- **A design without the mix** drops bit 16 and draws modulate for 4 and modulate 2x for 5. A program asks `RAST_CAPS` bit 13 first.
+
+![Two textures mixed, on the model](hist/2026-12-22-two-textures-mixed-model.png)
+
+From the reference model. Above: grass and sand, mixed by an alpha at the corners of 24 squares. Below: moss on bricks by the moss's own alpha, and the same two
+as "modulate".
+
 ## In the hardware
 
 ### Part 1
@@ -165,5 +179,5 @@ Not asked, chosen here: the mode bit; the constant alpha as a factor beside the 
 2. Part 1 in the reference model and the library. Done.
 3. Part 1 in the FPGA against the model, 16 placements, the board. Done.
 4. Part 2 the same way: model and library, FPGA, board. Done.
-5. Part 3 the same way.
+5. Part 3 the same way: model and library (done), FPGA, board.
 6. Then ATT-07.

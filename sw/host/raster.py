@@ -214,7 +214,9 @@ coordinates for it:
     r.triangle(a, b, c, uvs=..., uvs2=..., ws=...)
 
 `combine` says how the two are put together: "modulate" (their product),
-"modulate2x", "add", "add_signed". It takes a clock a pixel more, 8 bytes a
+"modulate2x", "add", "add_signed"; or one turns into the other by an alpha,
+"mix_vertex_alpha" and "mix_texture_alpha" (has_texture_mix(link);
+docs/vertex-alpha.md): grass that becomes sand, a poster on a wall. It takes a clock a pixel more, 8 bytes a
 vertex more, and leaves each of the two textures half of the texture cache.
 A second texture that has its mip levels is drawn with them, chosen for its
 own size (a detail texture needs that: it is drawn small nearly everywhere),
@@ -349,9 +351,10 @@ TEX_CLAMP_U = 1 << 11  # RAST_TEX_SIZE: u is clamped at the texture's edges, not
 TEX_CLAMP_V = 1 << 12  #   and v
 TEX2_FILTER = 1 << 13  # RAST_TEX2_SIZE: bilinear filtering of the second texture
 TEX2_TRILINEAR = 1 << 17  #   trilinear filtering of it
-TEX2_COMBINE_SHIFT = 14  #   and how the two are combined: the place in this list
+TEX2_COMBINE_SHIFT = 14  #   and how the two are combined, [16:14]: the place in TEXTURE_COMBINES
 COMBINES = ("modulate", "modulate2x", "add", "add_signed")
 COLOR_COMBINES = COMBINES + ("decal",)     # RAST_COMBINE [2:0]
+TEXTURE_COMBINES = COMBINES + ("mix_vertex_alpha", "mix_texture_alpha")    # the first list, on a design that has_texture_mix
 FLAG_DIR = 1         # first parameter word: the long edge is the right one
 
 SUB = 16             # vertex positions are in 1/SUB of a pixel
@@ -952,7 +955,7 @@ SENT_AS = {"pc_setup": "edge parameters and gradients", "unindexed": "vertices w
 
 # The capabilities that a design might not have: the name of RAST_CAPS bit n is CAPABILITIES[n].
 CAPABILITIES = ("edge_setup", "attr_setup", "indexed", "depth_state", "blend", "alpha_test", "scissor", "clamp",
-                "blend_modes", "two_textures", "second_levels", "vertex_alpha", "color_combine")
+                "blend_modes", "two_textures", "second_levels", "vertex_alpha", "color_combine", "texture_mix")
 
 Capabilities = collections.namedtuple("Capabilities", "version has max_texture cache_blocks vertices tex_block depth_words")
 Capabilities.__doc__ = """What the design on the board is and has, as capabilities(link) reads it.
@@ -1053,6 +1056,12 @@ def has_color_combine(link):
     """Whether the design on the board can combine a texture and the
     triangle's colour in other ways than their product (Raster.color_combine)."""
     return "color_combine" in capabilities(link).has
+
+
+def has_texture_mix(link):
+    """Whether the design on the board can mix two textures by an alpha
+    (Raster.texture2, the last two of TEXTURE_COMBINES)."""
+    return "texture_mix" in capabilities(link).has
 
 
 def has_alpha(colours):
@@ -1386,13 +1395,26 @@ class Raster:
                         Glows, reflections
           "add_signed"  their sum less a half: a grey in the middle is about
                         "as it is", darker takes away, brighter adds. Detail
+          "mix_vertex_alpha"   the first where the vertices' alpha is 0, this
+                        one where it is 255, and between them evenly from
+                        the one to the other: one ground turning into another.
+                        `colors` are then (red, green, blue, alpha); a triangle
+                        without alpha shows this texture alone
+          "mix_texture_alpha"  the same by this texture's alpha ("argb1555",
+                        "argb4444"): a poster, moss or a bullet hole on a wall
+
+        The last two are for a design that has_texture_mix(link); another
+        takes them for "modulate" and "modulate2x". The vertices' alpha stays
+        a factor of the pixel's alpha too, which matters to blend() and
+        alpha_test() only: color_combine(vertex_alpha=False) leaves it out there.
 
         Then as ever: times the triangle's colour (or as color_combine() says), fog, blending.
 
         `base` is a Texture, or an address with `size`, as for texture(),
         and `levels`, `format` and `clamp` as there. `filter`: bilinear filtering
         of this one, whatever filter() says of the other; `trilinear` the
-        same, a clock a pixel more. Its alpha is not used. It is drawn with its mip levels if
+        same, a clock a pixel more. Its alpha is used by "mix_texture_alpha"
+        alone: the pixel's alpha is the first one's. It is drawn with its mip levels if
         it has them: by its own size on the screen, whatever the
         first one's (mip() has a bias for it). In the format "pc_setup", or on a design without
         them (has_second_levels(link)), it is drawn from level 0. Light maps need none.
@@ -1405,8 +1427,8 @@ class Raster:
         several light maps are parts of one texture, give each its first
         texel again before the first, in both directions (docs/two-textures.md):
         a coordinate can come out a sixteenth of a texel too small."""
-        if combine not in COMBINES:
-            raise ValueError(f"textures are combined by one of {', '.join(COMBINES)}")
+        if combine not in TEXTURE_COMBINES:
+            raise ValueError(f"textures are combined by one of {', '.join(TEXTURE_COMBINES)}")
         if base is None:
             self._tex2_size = None
             return
@@ -1424,7 +1446,7 @@ class Raster:
                   | TEX_FORMATS.index(format) << TEX_FORMAT_SHIFT
                   | (TEX_CLAMP_U if self._tex2_clamp[0] else 0) | (TEX_CLAMP_V if self._tex2_clamp[1] else 0)
                   | (TEX_LEVELS if self._tex2_levels else 0) | (TEX2_TRILINEAR if self._tex2_levels and trilinear else 0)
-                  | (TEX2_FILTER if filter else 0) | COMBINES.index(combine) << TEX2_COMBINE_SHIFT)
+                  | (TEX2_FILTER if filter else 0) | TEXTURE_COMBINES.index(combine) << TEX2_COMBINE_SHIFT)
 
     def color_combine(self, mode="modulate", texture_alpha=None, vertex_alpha=True):
         """How a texture (or the two together, as texture2() combined them)
@@ -2654,7 +2676,8 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
     two_textures = has_two_textures(link)                                     #   a second texture on a pixel,
     second_levels = has_second_levels(link)                                   #   or mip levels for that,
     vertex_alpha = has_vertex_alpha(link)                                     #   or an alpha at each vertex,
-    color_combine = has_color_combine(link)                                   #   or ways to combine that with a texture
+    color_combine = has_color_combine(link)                                   #   or ways to combine that with a texture,
+    combines = TEXTURE_COMBINES if has_texture_mix(link) else COMBINES        #   or two textures mixed by an alpha
 
     class Both:
         """Register writes go to the board and to the models, and memory
@@ -2766,7 +2789,7 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
                     r.texture2(None)
                 else:
                     r.texture2(texture_at + TEX_BLOCK * rng.randrange(1024), (1 << rng.randrange(8), 1 << rng.randrange(8)),
-                                filter=rng.random() < 0.7, combine=rng.choice(COMBINES), format=rng.choice(TEX_FORMATS),
+                                filter=rng.random() < 0.7, combine=rng.choice(combines), format=rng.choice(TEX_FORMATS),
                                 clamp=(rng.random() < 0.4, rng.random() < 0.4),
                                 **(dict(levels=rng.random() < 0.7, trilinear=rng.random() < 0.5) if second_levels else {}))
             elif color_combine and pick < 0.54:

@@ -73,7 +73,9 @@ They are read only, and a write to one does nothing.
                  have (CAP_...): this model has all of them, unless it is
                  made without the second texture (`two_textures`) or
                  without vertex alpha (`vertex_alpha`) or without the colour
-                 combine mode (`color_combine`), as the hardware once was. What every design with this register has is not listed.
+                 combine mode (`color_combine`) or without the mix of two
+                 textures (`texture_mix`), as the hardware once was. What
+                 every design with this register has is not listed.
     LIMITS       sizes, each the power of two it is: [3:0] the largest
                  texture's side (8: 256 texels), [7:4] the blocks that the
                  texture cache keeps (10: 1024), [11:8] the vertices of the
@@ -256,7 +258,7 @@ same Q (S2 and T2).
                 (mode bit 7) it is drawn with them, see below
                 [13] it has bilinear filtering (mode bit 5 is the first
                 texture's alone)
-                [15:14] the combine mode, below ([16] is 0: kept free for more)
+                [16:14] the combine mode, below
                 [17] trilinear filtering of this one (mode bit 10 is the first
                 texture's alone)
 
@@ -268,9 +270,18 @@ either kind, is combined with the second one's:
     2  add           min(255, first + second)                0 leaves the first as it is
     3  add signed    first + second - 128, but not below 0 or above 255: 128 leaves
                      the first as it is, less is darker and more is brighter
+    4  mix by the vertices' alpha          first + (((second - first) * (v + (v >> 7))) >> 8)
+    5  mix by the second texture's alpha   the same, with that alpha as v
+    6, 7                                   the same as 4 and 5: bit 16 says "mix", bit 14 by which alpha
 
-and what comes out takes the place of the texture's colour in all that
-follows. The texture's alpha is the first one's; the second's is not used.
+(4 and 5: docs/vertex-alpha.md. An alpha of 0 is the first texture and 255 the
+second, exactly. The vertices' alpha is the one interpolated for the pixel,
+by itself: without the constant alpha, and whatever COMBINE bit 5 says of
+the pixel's alpha. A pixel without vertex alpha has 255 there, and so has a
+second texture whose format has no alpha: the second texture is what shows.)
+
+And what comes out takes the place of the texture's colour in all that
+follows. The texture's alpha is the first one's; the second's is used by mode 5 alone.
 The second texture's texels are asked for after the first one's (each of the
 two: its own level's and then, with trilinear filtering, the next one's).
 
@@ -617,7 +628,8 @@ LOWEST_LOD = 0x8000      # the triangle LOD where there is none to be had: level
 CAP_SECOND_LEVELS = 1 << 10  # TEX2_SIZE bits 8 and 17, TEX_LOD bits 28 to 16: mip levels for the second texture
 CAP_VERTEX_ALPHA = 1 << 11   # MODE bit 12: an alpha at each vertex
 CAP_COLOR_COMBINE = 1 << 12  # COMBINE: how the texture is combined with the pixel's own colour
-CAPS_ALL = 0x1FFF        # this model has all of them, unless it is made without some of the last four
+CAP_TEXTURE_MIX = 1 << 13    # TEX2_SIZE bit 16: two textures mixed by an alpha
+CAPS_ALL = 0x3FFF        # this model has all of them, unless it is made without some of the last five
 COMBINE = 0x84           # [2:0] the colour combine mode, COMBINE_MODULATE to COMBINE_DECAL
 COMBINE_NO_TEX_ALPHA = 1 << 4    #   the texture's alpha is left out of the pixel's
 COMBINE_NO_VTX_ALPHA = 1 << 5    #   the vertices' alpha is
@@ -669,9 +681,11 @@ TEX_CLAMP_U = 1 << 11    # TEX_SIZE: u is clamped at the texture's edges, not wr
 TEX_CLAMP_V = 1 << 12    #   and v
 TEX2_FILTER = 1 << 13    # TEX2_SIZE: bilinear filtering of the second texture
 TEX2_TRILINEAR = 1 << 17  #   trilinear filtering of it
-TEX2_COMBINE_SHIFT = 14  #   and how the two are combined, two bits:
+TEX2_COMBINE_SHIFT = 14  #   and how the two are combined, three bits:
 COMBINE_MODULATE, COMBINE_MODULATE_2X, COMBINE_ADD, COMBINE_ADD_SIGNED = range(4)
 COMBINE_DECAL = 4        # for the texture and the pixel's own colour only (COMBINE); 5 to 7 are the same
+COMBINE_MIX = 4          # for two textures only (TEX2_SIZE): mixed by the vertices' alpha,
+COMBINE_MIX_TEXTURE = 5  #   or with bit 0 by the second texture's; 6 and 7 are the same two
 TEX_BLOCK = 64           # words the hardware fetches at a time; TEX_BASE is a multiple of it
 MODE_DEPTH_TEST = 1
 MODE_DEPTH_WRITE = 2
@@ -770,12 +784,25 @@ def combined(first, second, mode):
     return min(255, (first * (second + 1)) >> (7 if mode == COMBINE_MODULATE_2X else 8))
 
 
+def mixed(first, second, alpha):
+    """From one part to the other by an alpha: 0 is the first, 255 the second."""
+    return first + (((second - first) * (alpha + (alpha >> 7))) >> 8)
+
+
+def two_as_one(first, second, vertex_alpha, mode):
+    """The parts of two textures' colours at a pixel (each one's alpha last)
+    as one texture's: by the combine mode of TEX2_SIZE. The alpha is the first's."""
+    if mode & COMBINE_MIX:
+        alpha = second[3] if mode & 1 else vertex_alpha
+        return [mixed(a, b, alpha) for a, b in zip(first[:3], second)] + first[3:]
+    return [combined(a, b, mode) for a, b in zip(first[:3], second)] + first[3:]
+
+
 def lit(texel, own, combine):
     """The colour of a pixel with texture: of the texture's parts there (its
     alpha last) and the pixel's own colour, by the register COMBINE."""
     if combine & COMBINE_DECAL:
-        weight = texel[3] + (texel[3] >> 7)
-        return [c + (((t - c) * weight) >> 8) for t, c in zip(texel, own)]
+        return [mixed(c, t, texel[3]) for t, c in zip(texel, own)]
     return [combined(t, c, combine & 3) for t, c in zip(texel, own)]
 
 
@@ -1253,16 +1280,19 @@ class TextureState:
 
 
 class RasterModel:
-    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, two_textures=True, vertex_alpha=True, color_combine=True):
+    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, two_textures=True, vertex_alpha=True, color_combine=True,
+                 texture_mix=True):
         """`mem` is indexed by word address, for writing pixels and for
         reading textures (a word that is not there reads as 0).
         `two_textures`: whether the design has a second texture on a pixel;
         `vertex_alpha`: whether its vertices can have an alpha;
-        `color_combine`: whether it has the register COMBINE."""
+        `color_combine`: whether it has the register COMBINE;
+        `texture_mix`: whether it can mix two textures by an alpha."""
         self.has_two, self.has_combine = two_textures, color_combine
         self.mode_mask = MODE_MASK & ~(0 if two_textures else MODE_TWO_TEXTURES) & ~(0 if vertex_alpha else MODE_VERTEX_ALPHA)
         self.caps = CAPS_ALL & ~(0 if two_textures else CAP_TWO_TEXTURES | CAP_SECOND_LEVELS) & ~(0 if vertex_alpha else CAP_VERTEX_ALPHA) \
-            & ~(0 if color_combine else CAP_COLOR_COMBINE)
+            & ~(0 if color_combine else CAP_COLOR_COMBINE) & ~(0 if texture_mix and two_textures else CAP_TEXTURE_MIX)
+        self.tex2_kept = TEX2_FILTER | TEX2_TRILINEAR | (7 if texture_mix else 3) << TEX2_COMBINE_SHIFT
         self.combine = 0                 # COMBINE: modulate, and both alphas are factors of the pixel's
         self.with_alpha = False          # the triangle being drawn has an alpha interpolated from its vertices
         self.tex1, self.tex2 = TextureState(), TextureState()      # the texture, and the second one
@@ -1373,7 +1403,7 @@ class RasterModel:
             self.tex2.base = value & MASK & -TEX_BLOCK
         elif addr == TEX2_SIZE and self.has_two:
             self.tex2.set_size(value, self.tex_bits)
-            self.tex2_bits = value & (TEX2_FILTER | TEX2_TRILINEAR | 3 << TEX2_COMBINE_SHIFT)
+            self.tex2_bits = value & self.tex2_kept
         elif addr == COMBINE and self.has_combine:
             self.combine = value & COMBINE_MASK
         elif addr == TEX_LOD:
@@ -1522,17 +1552,18 @@ class RasterModel:
             func = self.depth_state >> DEPTH_FUNC_SHIFT
             if not known or not func >> (0 if depth < self.depth[at] else 1 if depth == self.depth[at] else 2) & 1:
                 return
+        own_alpha = (here[4] >> 16) & 0xFF if self.with_alpha else 255       # the vertices'
         texel = None
         if texture:
             texel = self.texture_colour(here)
             if two_textures_on(self.mode):
                 other = self.texture_colour(here, second=True)
-                texel = [combined(a, b, self.tex2_bits >> TEX2_COMBINE_SHIFT & 3) for a, b in zip(texel[:3], other)] + texel[3:]
+                texel = two_as_one(texel, other, own_alpha, self.tex2_bits >> TEX2_COMBINE_SHIFT & 7)
         # The pixel's alpha, and the alpha test: the same three bits, for
         # the alpha against the reference value.
         alpha, ref = self.blend_state & 0xFF, self.alpha_state & 0xFF
-        if self.with_alpha and not self.combine & COMBINE_NO_VTX_ALPHA:
-            alpha = (alpha * (((here[4] >> 16) & 0xFF) + 1)) >> 8
+        if not self.combine & COMBINE_NO_VTX_ALPHA:
+            alpha = (alpha * (own_alpha + 1)) >> 8
         if texel and not self.combine & COMBINE_NO_TEX_ALPHA:
             alpha = (alpha * (texel[3] + 1)) >> 8
         if not self.alpha_state >> ALPHA_FUNC_SHIFT >> (0 if alpha < ref else 1 if alpha == ref else 2) & 1:
@@ -1713,8 +1744,8 @@ class CachedRasterModel(RasterModel):
     With a second texture it asks for that one's after its own."""
 
     def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, sets=CACHE_SETS, ways=1, two_textures=True,
-                 vertex_alpha=True, color_combine=True):
-        super().__init__(mem, depth_words, tex_bits, two_textures, vertex_alpha, color_combine)
+                 vertex_alpha=True, color_combine=True, texture_mix=True):
+        super().__init__(mem, depth_words, tex_bits, two_textures, vertex_alpha, color_combine, texture_mix)
         self.cache_sets = sets
         self.cache = BlockCache(sets, ways)
         self.fetched = []        # numbers of the blocks fetched, in order

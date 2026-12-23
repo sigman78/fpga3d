@@ -2026,7 +2026,7 @@ def test_capabilities():
     caps = raster.capabilities(link)
     assert link.sent == []                                          # nothing was written
     assert caps == raster.Capabilities(2, frozenset(raster.CAPABILITIES), 256, 1024, 256, 64, rm.DEPTH_WORDS)
-    assert model.read(rm.CAPS) == 0x02001FFF and model.read(rm.LIMITS) == 0x6808 | rm.CACHE_SETS << 4
+    assert model.read(rm.CAPS) == 0x02003FFF and model.read(rm.LIMITS) == 0x6808 | rm.CACHE_SETS << 4
     for addr in (rm.CAPS, rm.LIMITS, rm.DEPTH_WORDS_REG):          # read only
         before = model.read(addr)
         model.write(addr, 0x5A5A5A5A)
@@ -2036,9 +2036,10 @@ def test_capabilities():
     assert raster.format_of(link) == "indexed" and all(
         ask(link) for ask in (raster.has_depth_state, raster.has_blend, raster.has_alpha_test,
                               raster.has_scissor, raster.has_clamp, raster.has_blend_modes, raster.has_two_textures,
-                              raster.has_second_levels, raster.has_vertex_alpha, raster.has_color_combine))
+                              raster.has_second_levels, raster.has_vertex_alpha, raster.has_color_combine,
+                              raster.has_texture_mix))
     text = raster.capabilities_text(caps)
-    assert "version 2" in text and text.count("yes") == 13 and "76800 words" in text and "NOT" not in text
+    assert "version 2" in text and text.count("yes") == 14 and "76800 words" in text and "NOT" not in text
     assert all("NOT this library's" in raster.capabilities_text(caps._replace(version=other)) for other in (0, 1, 3))
 
 
@@ -4470,12 +4471,12 @@ def test_the_second_textures_registers():
         assert model.read(addr) == 0 or addr == rm.MODE
         model.write(addr, value)
         today.write(addr, value)
-    assert model.read(rm.TEX2_BASE) == 0xFFFFC0 and model.read(rm.TEX2_SIZE) == 0x2FF88 and model.read(rm.MODE) == 0x3FFF
+    assert model.read(rm.TEX2_BASE) == 0xFFFFC0 and model.read(rm.TEX2_SIZE) == 0x3FF88 and model.read(rm.MODE) == 0x3FFF
     assert today.read(rm.TEX2_BASE) == today.read(rm.TEX2_SIZE) == 0 and today.read(rm.MODE) == 0x1FFF
-    assert today.read(rm.CAPS) == 2 << 24 | 0x19FF and not {"two_textures", "second_levels"} & raster.capabilities(ModelLink(today)).has
+    assert today.read(rm.CAPS) == 2 << 24 | 0x19FF and not {"two_textures", "second_levels", "texture_mix"} & raster.capabilities(ModelLink(today)).has
     assert model.read(rm.TEX_SIZE) == model.read(rm.TEX_BASE) == 0 and model.read(0x74) == 0
     model.write(rm.TEX_SIZE, 0x166)
-    assert model.read(rm.TEX2_SIZE) == 0x2FF88
+    assert model.read(rm.TEX2_SIZE) == 0x3FF88
 
 
 @once
@@ -4858,7 +4859,7 @@ def test_where_there_is_no_vertex_alpha():
     assert pixels(unshaded) == whole
     # A design from before it.
     for fmt in SETUP_FORMATS:
-        mem, model, link, r = alpha_setup(fmt, vertex_alpha=False, color_combine=False)
+        mem, model, link, r = alpha_setup(fmt, vertex_alpha=False, color_combine=False, texture_mix=False)
         assert model.read(rm.CAPS) == 0x020007FF and not raster.has_vertex_alpha(link)
         r.alpha_test("gequal", 255)
         assert pixels(lambda: r.triangle(*tri, colors=clear)) == whole and not model.read(rm.MODE) & rm.MODE_VERTEX_ALPHA
@@ -5068,7 +5069,7 @@ def test_the_pixels_alpha_with_each_alpha_left_out():
 def test_the_colour_combine_register():
     """What it keeps, what 5 to 7 are, a design without it, what the library
     writes and refuses; and mip levels are drawn as ever while a mode is on."""
-    model, before = rm.CachedRasterModel({}), rm.CachedRasterModel({}, color_combine=False)
+    model, before = rm.CachedRasterModel({}), rm.CachedRasterModel({}, color_combine=False, texture_mix=False)
     for unit, kept in ((model, 0x37), (before, 0)):
         assert unit.read(rm.COMBINE) == 0
         unit.write(rm.COMBINE, 0xFFFFFFFF)
@@ -5106,5 +5107,289 @@ def test_the_colour_combine_register():
         was = model.read(rm.COMBINE)
         r.make_levels(texture)
         assert model.read(rm.COMBINE) == was == r._combine and (was != 0) == bool(mode)
+        levels.append([mem[texture.base + at] for at in range(64 + 16 + 4 + 1)])
+    assert all(those == levels[0] for those in levels)
+
+
+# ---- two textures mixed by an alpha (docs/vertex-alpha.md, part 3) ---------------
+MIXES = raster.TEXTURE_COMBINES[4:]
+SQUARE_UV = [(0, 0), (128, 0), (0, 128)]
+
+
+def between(first, second, alpha):
+    """In numbers of its own: so far from the one to the other, rounded down."""
+    return math.floor(first + Fraction((second - first) * (alpha + (alpha >= 128)), 256))
+
+
+def as4444(word):
+    return [17 * (word >> at & 15) for at in (8, 4, 0)], 17 * (word >> 12)
+
+
+@once
+def test_two_textures_mixed_by_the_vertices_alpha():
+    """All 256 alphas, with 64 greys of the first texture against as many of the
+    second: exact at both ends, never outside of the two, and never back."""
+    assert raster.TEXTURE_COMBINES == raster.COMBINES + ("mix_vertex_alpha", "mix_texture_alpha")
+    mem, model, link, r = alpha_setup("indexed", 64, 1)
+    grey = lambda n: ((n >> 1) << 3 | n >> 3, n << 2 | n >> 4, (n >> 1) << 3 | n >> 3)  # noqa: E731
+    for turn in (5, 23, 37):
+        there = [(x * turn + 11) % 64 for x in range(64)]
+        link.mem_write(0x4000, raster.texture_words([[(x >> 1) << 11 | x << 5 | x >> 1 for x in range(64)]] * 64, levels=False))
+        link.mem_write(0x8000, raster.texture_words([[(x >> 1) << 11 | x << 5 | x >> 1 for x in there]] * 64, levels=False))
+        r.texture(0x4000, 64, filter=False)
+        r.texture2(0x8000, 64, filter=False, combine="mix_vertex_alpha")
+        before = [grey(x) for x in range(64)]
+        for alpha in range(256):
+            r.triangle(*WHOLE, uvs=SQUARE_UV, uvs2=SQUARE_UV, colors=[(255, 255, 255, alpha)] * 3)
+            now = []
+            for x in range(64):
+                a, b = grey(x), grey(there[x])
+                want = [between(p, q, alpha) for p, q in zip(a, b)]
+                assert alpha not in (0, 255) or want == list(b if alpha else a)
+                assert all(min(p, q) <= w <= max(p, q) for p, q, w in zip(a, b, want))
+                assert all((w - v) * (q - p) >= 0 for p, q, v, w in zip(a, b, before[x], want))
+                assert mem[x] == as565(want), (turn, alpha, x)
+                now.append(want)
+            before = now
+
+
+@once
+def test_two_textures_mixed_by_the_second_ones_alpha():
+    """Every alpha and grey of a texel with 4 bits a part, on 40 colours. The pixel's
+    alpha stays the first texture's: the alpha test sees no other."""
+    rng = random.Random(701)
+    mem, model, link, r = alpha_setup("indexed", 16, 16)
+    link.mem_write(0x8000, raster.texture_words([[a << 12 | g << 8 | (15 - g) << 4 | g for g in range(16)] for a in range(16)], levels=False,
+                                                format="argb4444"))
+    r.texture2(0x8000, 16, filter=False, format="argb4444", combine="mix_texture_alpha")
+    for n in range(40):
+        first = rng.choice([0x0000, 0xFFFF, rng.getrandbits(16)]) & 0x0FFF | rng.randrange(1, 15) << 12
+        link.mem_write(0x4000, [first])
+        r.texture(0x4000, 1, format="argb4444", filter=False)
+        parts, own_alpha = as4444(first)
+        for ref, passes in ((own_alpha, True), (own_alpha + 1, False), (own_alpha - 1, False)):
+            r.alpha_test("equal", ref)
+            for at in range(256):
+                dict.__setitem__(mem, at, None)
+            r.triangle(*WHOLE, uvs=SQUARE_UV, uvs2=SQUARE_UV)
+            for a in range(16):
+                for g in range(16):
+                    texel = (17 * g, 17 * (15 - g), 17 * g)
+                    want = [between(p, q, 17 * a) for p, q in zip(parts, texel)]
+                    assert a not in (0, 15) or want == list(texel if a else parts)
+                    assert mem[a * 16 + g] == (as565(want) if passes else None), (first, a, g, ref)
+
+
+@once
+@pytest.mark.parametrize("fmt", SETUP_FORMATS)
+def test_the_mix_follows_the_vertices_alpha(fmt):
+    """From a black texture to a white one: how bright a pixel is says which
+    alpha it had, and that is the plane's through the three vertices, to the nearest
+    whole number. The plane is worked out exactly here."""
+    rng = random.Random(702)
+    seen = set()
+    count = 0
+    for n in range(60):
+        mem, model, link, r = alpha_setup(fmt)
+        r.dither(False)
+        link.mem_write(0x4000, [0x0000])
+        link.mem_write(0x8000, [0xFFFF])
+        r.texture(0x4000, 1)
+        r.texture2(0x8000, 1, combine="mix_vertex_alpha")
+        tri = [(rng.uniform(-10, 58), rng.uniform(-10, 50), 100) for _ in range(3)]
+        a, b, c = (sub(vertex) for vertex in tri)
+        if abs(area2(a, b, c)) < 4 * SUB * max(math.dist(p[:2], q[:2]) for p, q in ((a, b), (b, c), (c, a))):
+            continue
+        alphas = [rng.choice([0, 255, rng.randrange(256)]) for _ in range(3)]
+        r.triangle(*tri, uvs=[(0, 0)] * 3, uvs2=[(0, 0)] * 3, colors=[(255, 255, 255, alpha) for alpha in alphas])
+        for x, y in covered(a, b, c, 48, 40):
+            exact = plane_at(a, b, c, alphas, x, y)
+            near = {min(255, max(0, math.floor(exact + Fraction(1, 2) + off))) for off in (Fraction(-1, 32), Fraction(1, 32))}
+            assert mem[y * 48 + x] in {as565([between(0, 255, alpha)] * 3) for alpha in near}, (n, x, y, float(exact))
+            seen.add(mem[y * 48 + x])
+            count += 1
+    assert count > 8000 and len(seen) == 64
+
+
+@once
+@pytest.mark.parametrize("mode", raster.COLOR_COMBINES)
+def test_the_colour_combine_mode_after_a_mix(mode):
+    """First the mix, then the triangle's colour; decal by the first texture's alpha,
+    also where the mix is by the second's."""
+    rng = random.Random(f"mix and {mode}")
+    mem, model, link, r = alpha_setup("indexed", 8, 8)
+    r.color_combine(mode)
+    for combine in MIXES:
+        decided = 0
+        for _ in range(120):
+            first, second = rng.getrandbits(16), rng.getrandbits(16)
+            colour = [rng.randrange(256) for _ in range(4)]
+            link.mem_write(0x4000, [first])
+            link.mem_write(0x8000, [second])
+            r.texture(0x4000, 1, format="argb4444", filter=rng.random() < 0.5)
+            r.texture2(0x8000, 1, format="argb4444", combine=combine, filter=rng.random() < 0.5)
+            r.triangle(*WHOLE, uvs=[(0, 0)] * 3, uvs2=[(0, 0)] * 3, colors=[colour] * 3)
+            (one, its), (two, others) = as4444(first), as4444(second)
+
+            def result(by, a):
+                return as565([COLOR_WAYS[mode](between(p, q, by), c, a) for p, q, c in zip(one, two, colour)])
+
+            by, wrong = (colour[3], others) if combine == "mix_vertex_alpha" else (others, colour[3])
+            assert mem[0] == result(by, its), (combine, first, second, colour)
+            decided += result(by, its) not in (result(wrong, its), result(by, others) if mode == "decal" else None)
+        assert decided > 40
+
+
+def test_a_mix_by_the_second_textures_alpha_is_a_decal():
+    """In random states, whatever the second texture's format, filtering and
+    levels: over a first texture of one colour it is what the same texture alone is as a
+    decal on that colour. So the second one's alpha is filtered as the first one's."""
+    rng = random.Random(f"decal {FORMAT}")
+    drawn, pictures = 0, set()
+    for n in range(60):
+        seed, ways = rng.getrandbits(32), []
+        for alone in (True, False):
+            again = random.Random(seed)
+            mem, model, link, r = setup(40, 30)
+            colour, fmt = again.getrandbits(16), again.choice(raster.TEX_FORMATS)
+            link.mem_write(0, [again.getrandbits(16) for _ in range(40 * 30)])
+            link.mem_write(0x4000, [colour] * 64)
+            put_random_texels(link.mem_write, again, 0x8000, 5, 4, levels=True)
+            levels = again.random() < 0.7 and FORMAT != "pc_setup"         # (which has no triangle LOD for a second texture)
+            look = dict(filter=again.random() < 0.6, levels=levels, format=fmt, clamp=again.random() < 0.3)
+            trilinear, bias, under = again.random() < 0.5, again.choice([0, 0, -1, 1.5]), again.random() < 0.5
+            put_random_state(r, again)
+            r.clear_depth(0x8000)
+            if alone:
+                r.texture(0x8000, (32, 16), **look)
+                r.trilinear(trilinear)
+                r.mip(bias=bias)
+                r.color_combine("decal")
+            else:
+                r.texture(0x4000, 8, filter=under)
+                r.texture2(0x8000, (32, 16), trilinear=trilinear, combine="mix_texture_alpha", **look)
+                r.mip(bias=1, bias2=bias)
+            for _ in range(3):
+                points = [(again.uniform(-10, 50), again.uniform(-10, 40), again.randrange(65536)) for _ in range(3)]
+                reach = again.choice([20, 200])
+                uvs = [(again.uniform(-reach, reach), again.uniform(-reach, reach)) for _ in range(3)]
+                more = {"ws": [again.uniform(1, 6) for _ in range(3)]} if again.random() < 0.5 else {}
+                r.triangle(*points, uvs=uvs, color=colour, **more) if alone else r.triangle(*points, uvs=uvs, uvs2=uvs, **more)
+            ways.append(({at: word for at, word in mem.items() if at < 0x4000}, model.depth, model.counters[rm.WRITTEN]))
+            drawn += model.counters[rm.WRITTEN]
+            pictures.add((fmt, levels, trilinear))
+        assert ways[0] == ways[1], (n, seed)
+    assert drawn > 8000 and len(pictures) >= 6
+
+
+def test_where_a_mix_has_no_alpha_to_go_by():
+    """That is an alpha of 255: vertices without one, and a second texture whose
+    format has none. The second texture is then all there is to see; and with no
+    second texture on a triangle, the mode is nothing to it."""
+    rng = random.Random(f"no alpha {FORMAT}")
+    for n in range(24):
+        seed, ways = rng.getrandbits(32), []
+        by_vertices = n % 2 == 0
+        for way in ("mixed", "white under it", "one", "one, no mode"):
+            again = random.Random(seed)
+            mem, model, link, r = setup(40, 30)
+            link.mem_write(0, [again.getrandbits(16) for _ in range(40 * 30)])
+            texels = [again.getrandbits(16) for _ in range(64)]
+            link.mem_write(0x4000, [0xFFFF] * 64 if way == "white under it" else texels)
+            put_random_texels(link.mem_write, again, 0x8000, 4, 4)
+            put_random_state(r, again)
+            r.clear_depth(0x8000)
+            r.texture(0x4000, 8, filter=False)
+            mix = "mix_vertex_alpha" if by_vertices else "mix_texture_alpha"
+            r.texture2(0x8000, 16, format=again.choice(raster.TEX_FORMATS) if by_vertices else "rgb565",
+                       combine="modulate" if way in ("white under it", "one, no mode") else mix)
+            points = [(again.uniform(-10, 50), again.uniform(-10, 40), again.randrange(65536)) for _ in range(3)]
+            uvs = [(again.uniform(-60, 60), again.uniform(-60, 60)) for _ in range(3)]
+            colours = random_colours(again) if again.random() < 0.6 else None
+            r.triangle(*points, uvs=uvs, colors=colours, **({} if way.startswith("one") else {"uvs2": uvs}))
+            ways.append(({at: word for at, word in mem.items() if at < 0x4000}, model.depth))
+        assert ways[0] == ways[1] and ways[2] == ways[3], n
+
+
+@once
+@pytest.mark.parametrize("fmt", SETUP_FORMATS)
+def test_the_mix_goes_by_the_vertices_alpha_alone(fmt):
+    """Not by the constant alpha, and not less when COMBINE leaves the vertices' alpha
+    out of the pixel's alpha. That one is what it is without a mix."""
+    rng = random.Random(f"alone {fmt}")
+    for _ in range(30):
+        seed, pictures, passed = rng.getrandbits(32), [], {}
+        for constant, vertex_alpha, combine in ((255, True, MIXES[0]), (90, True, MIXES[0]), (255, False, MIXES[0]), (90, True, "add"),
+                                                (90, False, MIXES[0]), (90, False, "add")):
+            again = random.Random(seed)
+            mem, model, link, r = alpha_setup(fmt)
+            for at in (0x4000, 0x8000):
+                put_random_texels(link.mem_write, again, at, 3, 3)
+            r.texture(0x4000, 8, format="argb4444")
+            r.texture2(0x8000, 8, format="argb4444", combine=combine)
+            r.color_combine(vertex_alpha=vertex_alpha)
+            points = [(again.uniform(-10, 58), again.uniform(-10, 50), 100) for _ in range(3)]
+            uvs = [(again.uniform(-20, 20), again.uniform(-20, 20)) for _ in range(3)]
+            colours = [(*colour, again.randrange(256)) for colour in random_colours(again)]
+            for ref in (None, 40):
+                r.blend(False, constant)
+                r.alpha_test("always" if ref is None else "gequal", ref or 0)
+                mem.clear() if ref else None
+                if ref:
+                    again = random.Random(seed)
+                    for at in (0x4000, 0x8000):
+                        put_random_texels(link.mem_write, again, at, 3, 3)
+                r.triangle(*points, uvs=uvs, uvs2=uvs, colors=colours)
+                there = {at: word for at, word in mem.items() if at < 0x4000}
+                if ref:
+                    passed[constant, vertex_alpha, combine] = set(there)
+                elif combine != "add":
+                    pictures.append(there)
+        assert all(picture == pictures[0] for picture in pictures)
+        for vertex_alpha in (True, False):
+            assert passed[90, vertex_alpha, MIXES[0]] == passed[90, vertex_alpha, "add"]
+
+
+@once
+def test_the_mixs_register():
+    """What is kept; what 6 and 7 are; a design without the mix, and one without a second
+    texture; what the library writes and refuses; and mip levels drawn while it is on."""
+    model, before, one = rm.CachedRasterModel({}), rm.CachedRasterModel({}, texture_mix=False), rm.CachedRasterModel({}, two_textures=False)
+    for unit, kept, caps in ((model, 0x3FF88, 0x02003FFF), (before, 0x2FF88, 0x02001FFF), (one, 0, 0x020019FF)):
+        unit.write(rm.TEX2_SIZE, 0xFFFFFFFF)
+        assert unit.read(rm.TEX2_SIZE) == kept and unit.read(rm.CAPS) == caps
+        assert raster.has_texture_mix(ModelLink(unit)) == (unit is model)
+
+    seen = {}
+    for has in (True, False):
+        mem, model, link, r = alpha_setup("indexed", 8, 8, texture_mix=has)
+        link.mem_write(0x4000, [0x7A53])
+        link.mem_write(0x8000, [0xB1C9])
+        r.texture(0x4000, 1, format="argb4444", filter=False)
+        for number, combine in enumerate(raster.TEXTURE_COMBINES):
+            r.texture2(0x8000, 1, format="argb4444", filter=False, combine=combine)
+            assert model.read(rm.TEX2_SIZE) >> 14 & 7 == number & (7 if has else 3)
+            assert raster.RAST_TEX2_SIZE - raster.RAST == rm.TEX2_SIZE and link.sent[-1][1] >> 14 & 7 == number
+        for number in range(8):
+            link.write(raster.RAST_TEX2_SIZE, 2 << 9 | number << 14)
+            r.triangle(*WHOLE, uvs=[(0, 0)] * 3, uvs2=[(0, 0)] * 3, colors=[(255, 255, 255, 60)] * 3)
+            seen[has, number] = mem[0]
+    assert len({seen[True, number] for number in range(6)}) == 6
+    assert seen[True, 6] == seen[True, 4] and seen[True, 7] == seen[True, 5]
+    assert all(seen[False, number] == seen[True, number & 3] for number in range(8))
+    kept = model.read(rm.TEX2_SIZE)
+    with pytest.raises(ValueError, match="combined by one of"):
+        r.texture2(0x8000, 1, combine="decal")
+    with pytest.raises(ValueError):
+        r.color_combine("mix_vertex_alpha")
+    assert model.read(rm.TEX2_SIZE) == kept
+
+    levels = []
+    for combine in raster.TEXTURE_COMBINES:
+        mem, model, link, r = alpha_setup("indexed")
+        texture = raster.Textures(r, 0x4000).room(8)
+        link.mem_write(texture.base, range(0, 64 * 999, 999))
+        r.texture2(0x8000, 8, combine=combine)
+        r.make_levels(texture)
         levels.append([mem[texture.base + at] for at in range(64 + 16 + 4 + 1)])
     assert all(those == levels[0] for those in levels)
