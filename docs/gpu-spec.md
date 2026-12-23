@@ -65,7 +65,7 @@ does triangle setup itself and has a small vertex buffer with indexed lists, str
 | --- | --- |
 | Device | ULX3S, Lattice ECP5 LFE5U-85F; 32 MB SDRAM (16 M words of 16 bits) |
 | System clock | 83.33 MHz |
-| Size | about 27,300 LUTs placed, carries and small memories among them (17,400 as synthesised), 15,900 flip-flops, 157 of 208 block RAMs, 38 of 156 multipliers. As of 2026-12-22, vertex alpha; the numbers here before were several features old |
+| Size | about 27,300 LUTs placed, carries and small memories among them (17,500 as synthesised), 16,000 flip-flops, 157 of 208 block RAMs, 38 of 156 multipliers. As of 2026-12-22, the colour combine mode; the numbers here before were several features old |
 | Host interface | registers over USB serial at 3 Mbaud (`command-stream.md`) |
 | Display | 640x480 at 60 Hz, DVI |
 
@@ -244,9 +244,9 @@ Perspective has an effect only with texture.
 | TEX-21 | LOD kept within the levels there are | **Done** | |
 | TEX-22 | Anisotropic filter | **No?** | |
 | TEX-23 | Perspective correction per pixel | **Done** | `RAST_MODE` bit 6; one division a pixel, within 1/16 texel |
-| TEX-24 | Colour combine: texture times colour (modulate) | **Done** | The only one. With a white colour it is "replace" |
+| TEX-24 | Colour combine: texture times colour (modulate) | **Done** | What it is after a reset. With a white colour it is "replace". The others: TEX-26 |
 | TEX-25 | Alpha combine: constant alpha times the texture's | **Done** | |
-| TEX-26 | Other combines of the texture with the colour: modulate 2x, add, add signed, decal by the texture's alpha | **Planned**, begun: in the model and the library since 2026-12-22, not in the FPGA yet | The colour combine mode, a new register `RAST_COMBINE`, part 2 of `vertex-alpha.md` |
+| TEX-26 | Other combines of the texture with the colour: modulate 2x, add, add signed, decal by the texture's alpha | **Done** | On the board 2026-12-22: the colour combine mode, a new register `RAST_COMBINE`, part 2 of `vertex-alpha.md` |
 | TEX-27 | Colour key on a texture | **No?** | ARGB1555 with the alpha test does it |
 | TEX-28 | Textures in the SDRAM, in Morton order, mip levels behind | **Done** | |
 | TEX-29 | Upload | **Done** | Block write to `MEM_DATA`, 150,000 words a second |
@@ -309,7 +309,7 @@ alpha test and depth test; depth write; blend; dither; write.
 | CMD-02 | Commands sent back to back without polling | **Done** | A write waits while the unit is busy |
 | CMD-03 | Busy bit | **Done** | `RAST_CTRL` bit 0 |
 | CMD-04 | Counters: triangles, pixels, pixels written, texture blocks fetched, busy clocks, cache clocks | **Done** | `RAST_TRIANGLES` and on |
-| CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (2, since `RAST_MODE` bit 11 alone is triangle setup, and no triangle LOD is sent with triangle setup or after an index) and a bit for each capability a design might lack (twelve so far); `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
+| CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (2, since `RAST_MODE` bit 11 alone is triangle setup, and no triangle LOD is sent with triangle setup or after an index) and a bit for each capability a design might lack (thirteen so far); `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
 | CMD-06 | Several state items in one command | **Missing** | 7 bytes an item (`command-stream.md`, rough edge 5) |
 | CMD-07 | Packets, a command FIFO, display lists in the SDRAM | **Missing** | Notes in `command-stream.md`; nothing decided |
 | CMD-08 | A faster link than 3 Mbaud | **Planned** | `plan.md` phase 7. The link is what limits the triangle rate today: the FPGA is busy 9 % of the time at 17,200 triangles a second |
@@ -342,10 +342,10 @@ eight functions, write switch, clear value, depth only; indexed lists, strips an
 restart, culling in every submission format, single triangles, setup in the FPGA, sub-pixel
 positions, guard band; Gouraud and constant colour, alpha at the vertices; one texture of up to 256x256 in three
 formats, repeat, nearest, bilinear, mip levels, trilinear, perspective correction; table fog;
-alpha test; a second texture with mip levels of its own; four blend modes (alpha, additive, multiplying, premultiplied alpha); dithering; 2D fill, box and copy; counters; a
+alpha test; a second texture with mip levels of its own; five ways to combine a texture with the vertex colour; four blend modes (alpha, additive, multiplying, premultiplied alpha); dithering; 2D fill, box and copy; counters; a
 scissor rectangle; clamp addressing for each of u and v; a capability and version register.
 
-**Planned:** the colour combine mode (TEX-26), two textures mixed by
+**Planned:** two textures mixed by
 an alpha (TEX-37), then perspective-correct colour and alpha (ATT-07);
 640x480 with its depth buffer (TGT-04, DEP-07); a faster link (CMD-08); 10,000 triangles a
 frame with overlapping setup (SPD-08, SPD-09, SPD-12); more pixels a clock (SPD-10).
@@ -354,7 +354,7 @@ frame with overlapping setup (SPD-08, SPD-09, SPD-12); more pixels a clock (SPD-
 
 1. BLD-11: configurable blend factors, only if something needs a combination that none of
    the four blend modes gives.
-2. (TEX-26, the colour combine mode, is planned since 2026-12-22.)
+2. (TEX-26, the colour combine mode, is done since 2026-12-22.)
 3. DEP-08, DEP-12: depth bias, its constant and its slope-scaled term (the choices are in
    section 4).
 4. TEX-17: separate filters for enlarging and reducing.

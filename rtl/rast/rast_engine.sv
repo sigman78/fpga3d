@@ -74,31 +74,50 @@
 //   34      with two textures (see below): the first one's colour times the
 //           second one's, and their sum
 //   35      of these the one that the combine mode says, stopped at white
-//   36, 37  the pixel's colour times the texture's; the pixel's alpha: the
-//           constant alpha times the texture's. (With vertex alpha the
-//           constant one has been multiplied by the vertices' in stages 34
-//           and 35)
-//   38      how far it is from the fog's colour, and how much fog there is
+//   36..38  the texture's colour combined with the pixel's own, by the colour
+//           combine mode (see below): what is multiplied, the product, and
+//           the sum with what is added to it. Beside it the pixel's alpha:
+//           its own times the texture's. (Its own is the constant alpha,
+//           with vertex alpha times the vertices', in stages 34 and 35)
+//   39      how far it is from the fog's colour, and how much fog there is
 //           at the pixel's depth (rtl/rast/rast_fog.sv, which was given the
-//           depth in stage 34). The depth buffer is asked for its value
+//           depth in stage 35). The depth buffer is asked for its value
 //           (rtl/rast/rast_depth.sv, three clocks). Does the alpha pass the
 //           alpha test?
-//   39      the colour moved that much towards the fog's
-//   40      (waits for the depth)
-//   41      the depth is there: does the pixel pass the depth test?
-//   42      if so, and if it passed the alpha test, the new depth is written
+//   40      the colour moved that much towards the fog's
+//   41      (waits for the depth)
+//   42      the depth is there: does the pixel pass the depth test?
+//   43      if so, and if it passed the alpha test, the new depth is written
 //           to the depth buffer, and the pixel goes into a FIFO: memory
 //           address, colour (still 8 bits a part), alpha, and the dithering
 //           pattern's number for its place.
 //
 // A pixel without texture goes the same way: it asks the cache for nothing,
-// and stage 37 passes its colour on as it is, and the constant alpha. Without fog the amount of fog
-// is 0, and stage 39 passes the colour on as it is. Without bilinear
+// and stages 36 to 38 pass its colour on as it is, and its own alpha. Without fog the amount of fog
+// is 0, and stage 40 passes the colour on as it is. Without bilinear
 // filtering only the upper left texel is asked for, the fractions are zero,
 // and the result is that texel. Without perspective Q is set to 2**28 for
 // every pixel: the division is then by 1, and what comes out is the u and v
 // that were interpolated. Without mip levels, or with a texture that has
 // none, the level is 0: the texture itself.
+//
+// The colour combine mode (`color_combine`, RAST_COMBINE). With t a part of the
+// texture's colour, c the same of the pixel's own and a the texture's
+// alpha, 0 to 256, every mode is one sum, base + term * weight / 256, stopped
+// at 0 and 255:
+//
+//                    term    weight   base
+//   modulate         t       c + 1    0
+//   modulate 2x      t       c + 1    0         and twice the product
+//   add              t       256      c
+//   add signed       t       256      c - 128
+//   decal            t - c   a        c
+//   without texture  (any)   0        c
+//
+// So everything that is chosen is chosen in front of the multiplier (stage
+// 36), and behind it there is a sum and nothing else to decide but the
+// factor 2. The same for the alpha: one that is left out is 255 in front of
+// the product.
 //
 // Trilinear filtering (mode bit 10, with mip levels on and a texture that
 // has them). A pixel's texture colour is then the weighted mean of two MIP
@@ -148,7 +167,7 @@
 // while that count is below the FIFO's size. The queue is as large, so it
 // has room too, whatever waits in it. And the FIFO must be larger than the
 // pipeline is long, or the walk would stop with the FIFO empty: 64 places
-// for the 43 stages.
+// for the 44 stages.
 //
 // Two pixels of the same address are never in the pipeline together (a
 // triangle has every pixel once, and the next one starts after this one has
@@ -228,6 +247,9 @@ module rast_engine #(
     input  logic [15:0]          second_lod,  // its triangle LOD (the first one's is in `params`)
     input  logic [1:0]           tex2_combine, // how the two make one colour: 0 their product, 1 twice that, 2 their
                                                //   sum, 3 that less 128
+    input  logic [2:0]           color_combine, // the colour combine mode: 0 modulate, 1 modulate 2x, 2 add, 3 add signed, 4 to 7 decal
+    input  logic                 no_tex_alpha,  // the texture's alpha is not a factor of the pixel's alpha,
+    input  logic                 no_vtx_alpha,  //   nor is the vertices'
     output logic                 working,
     output logic                 pixel_in,   // one clock: a pixel has left the walk, for the counters
     output logic                 pixel_out,  // one clock: a pixel goes on to the memory
@@ -643,9 +665,8 @@ module rast_engine #(
     localparam int unsigned MIX = HIT + 3;    // 32: has the texture's colour, from one level
     localparam int unsigned TEX = MIX + 1;    // 33: has it from both
     localparam int unsigned CMB = TEX + 2;    // 35: has the two textures' as one
-    localparam int unsigned LIT = CMB + 1;    // 36: has the products of that and the pixel's own colour
-    localparam int unsigned ASK = LIT + 2;    // 38: asks for the depth
-    localparam int unsigned CMP = ASK + 3;    // 41: the depth comparison
+    localparam int unsigned ASK = CMB + 4;    // 39: has that combined with the pixel's own colour, and asks for the depth
+    localparam int unsigned CMP = ASK + 3;    // 42: the depth comparison
 
     // Up to the queue. What a pixel has from the walk and needs again after
     // the division waits in a delay line (rtl/common/delay_line.sv): given to
@@ -719,7 +740,7 @@ module rast_engine #(
     logic           sv [QO+1:CMP];     // there is a pixel in the stage
     logic [15:0]    sz [QO+1:CMP];     // its depth
     logic [20:0]    sa [QO+1:ASK];     // its number on the surface
-    logic [31:0]    sc [QO+1:LIT];     // its own colour (the alpha on top is used up to stage 33)
+    logic [31:0]    sc [QO+1:CMB];     // its own colour (the alpha on top is used up to stage 33)
     logic           sh [QO+1:MIX];     // with trilinear filtering: it is here for its own level, and comes once more
     logic           sx [QO+1:TEX];     // it is here for the second texture
     logic [3:0]     fl [QO+1:MIX];     // sixteenths of the way to the next level
@@ -758,20 +779,29 @@ module rast_engine #(
     logic [7:0]     one_34 [4];        // the colour and alpha of the only texture; with two, the first one's
     logic [7:0]     tex_35 [4];        // the texture's or the two textures' colour and alpha
     logic [1:0]     ended;             // visits that have just ended and were not their pixel's last: 0 to 2
-    logic [23:0]       c_37, c_38;     // the pixel's colour, lit
-    logic [15:0]       lit_36 [4];     // the texture's parts times the pixel's own, and its own alpha times the texture's,
-    logic [7:0]        by_36 [4];      //   and what each still needs added once: see `whole`
-    logic [7:0]        alpha_near;     // the constant alpha and the mode's `texture`, as they were a clock ago
+    logic              scaled, summed, decal;  // which kind of colour combine mode it is (none of them: no texture),
+    logic              less_128, twice;        //   and which of the kind: copies near here
+    logic signed [8:0]  term_36 [3];   // what is multiplied: -255 .. 255,
+    logic [8:0]         weight_36 [3]; //   by what: 0 .. 256,
+    logic signed [8:0]  base_36 [3];   //   and what is added after that: -128 .. 255
+    logic signed [18:0] times_37 [3];
+    logic signed [8:0]  base_37 [3];
+    logic [23:0]       c_38, c_39;     // the pixel's colour, combined with the texture's
+    logic [7:0]        alpha_near;     // the constant alpha, as it was a clock ago
+    logic              vtx_alpha_out;  // copies near here of `no_vtx_alpha`,
+    logic              tex_alpha_out;  //   and of `no_tex_alpha`, or there is no texture
     logic [15:0]       own_34;         // the constant alpha times the vertices', but for what `whole` adds,
     logic [7:0]        own_35;         //   and with it: the pixel's own alpha
-    logic              texture_36;
-    logic [7:0]        a_37;           // the pixel's alpha,
+    logic [7:0]        own_36, own_37; //   (or without the vertices': the constant alpha)
+    logic [7:0]        tex_a_36;       // the texture's alpha, or 255
+    logic [15:0]       alpha_37;       // those two multiplied, but for what `whole` adds
+    logic [7:0]        a_38;           // the pixel's alpha,
     logic [7:0]        al [ASK:CMP];   //   on its way to the FIFO,
     logic              ak [ASK:CMP];   //   and whether it passed the alpha test
-    logic signed [8:0] step_38 [3];    // from it to the fog's colour, for each part
-    logic [8:0]        fog_38;         // how much of that way it goes: 0..256
-    logic [23:0]       c_39;           // in the fog
-    logic [23:0]       c_40, c_41;     //   (while the depth is on its way)
+    logic signed [8:0] step_39 [3];    // from it to the fog's colour, for each part
+    logic [8:0]        fog_39;         // how much of that way it goes: 0..256
+    logic [23:0]       c_40;           // in the fog
+    logic [23:0]       c_41, c_42;     //   (while the depth is on its way)
 
     wire [23:0]        fog_wide = wide(fog_color);
 
@@ -782,7 +812,7 @@ module rast_engine #(
         .value (fog_value),
         .on    (fog),
         .depth (sz[ASK-4]),
-        .weight(fog_38)
+        .weight(fog_39)
     );
 
     rast_queue #(.WIDTH(QW), .DEPTH(FIFO_DEPTH)) u_queue (
@@ -908,8 +938,8 @@ module rast_engine #(
     wire pass    = ak[CMP] && (!depth_test || (pk[CMP] && z_pass));
 
     // The alpha compare function, the same way, a stage after the alpha is there.
-    wire a_less  = a_37 < alpha_ref;
-    wire a_equal = a_37 == alpha_ref;
+    wire a_less  = a_38 < alpha_ref;
+    wire a_equal = a_38 == alpha_ref;
     wire a_pass  = (alpha_func[0] && a_less) || (alpha_func[1] && a_equal) || (alpha_func[2] && !a_less && !a_equal);
 
     // Stage 26's block numbers, from which the top bit of a block's place in
@@ -935,7 +965,18 @@ module rast_engine #(
     endfunction
     /* verilator lint_on UNUSEDSIGNAL */
 
-    // Stage 42.
+    // Stage 38, a colour's part: base + term * weight / 256, or / 128, stopped
+    // at 0 and 255. The sum is -128 .. 510, so its upper two bits say all:
+    // below 0, or else above 255.
+    /* verilator lint_off UNUSEDSIGNAL */
+    function automatic logic [7:0] stopped(input logic signed [18:0] scaled_term, input logic signed [8:0] base, input logic by_two);
+        logic signed [9:0] sum;
+        sum = 10'(base) + (by_two ? 10'(scaled_term >>> 7) : 10'(scaled_term >>> 8));
+        return sum[9] ? 8'h00 : sum[8] ? 8'hFF : sum[7:0];
+    endfunction
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    // Stage 43.
     logic          fifo_in_valid;
     logic [AW-1:0] fifo_in_addr;
     logic [23:0]   fifo_in_color;
@@ -1003,7 +1044,7 @@ module rast_engine #(
             sz[i] <= sz[i-1];
         end
         for (int i = QO + 2; i <= ASK; i++) sa[i] <= sa[i-1];
-        for (int i = QO + 2; i <= LIT; i++) sc[i] <= sc[i-1];
+        for (int i = QO + 2; i <= CMB; i++) sc[i] <= sc[i-1];
         for (int i = QO + 2; i <= MIX; i++) begin
             sh[i] <= sh[i-1];
             fl[i] <= fl[i-1];
@@ -1081,7 +1122,7 @@ module rast_engine #(
         // The alpha is the first one's. (The second one's visit is kept too,
         // when the first one's has been used: that does no harm.) In two clocks, with nothing behind
         // the multiplication in the first: a product with a choice behind it
-        // was among the design's slowest paths (see stage 36).
+        // was among the design's slowest paths.
         duo_33     <= duo;
         duo_34     <= duo;
         combine_34 <= tex2_combine;
@@ -1101,54 +1142,71 @@ module rast_engine #(
         // for its own level.
         ended <= rst ? 2'd0 : 2'(sv[MIX] && sh[MIX]) + 2'(sv[TEX] && duo_33 && !sx[TEX]);
 
-        // 36, 37. The constant alpha and "there is a texture" come from the
-        // register block, which is not near: copies of them are taken here
-        // in every clock (neither changes while a pixel is on its way), and
-        // the texture's alpha is chosen after the product, not before it
-        // (a part times 255 is the part). In two clocks: with the sum in
-        // front of the multiplication and the choice behind it in one, this
-        // was the slowest path of 5 placements in 16, and of both that failed.
+        // 34, 35: the pixel's own alpha, a product with a register on either
+        // side. (Without vertex alpha that is 255 there, and this the
+        // constant alpha.)
         alpha_near <= alpha;
-        texture_36 <= texture;
-        for (int part = 0; part < 3; part++) begin
-            lit_36[part] <= tex_35[part] * sc[CMB][8*part +: 8];
-            by_36[part]  <= tex_35[part];
-            c_37[8*part +: 8] <= texture_36 ? whole(lit_36[part], by_36[part]) : sc[LIT][8*part +: 8];
-        end
-        // (34, 35: its own alpha, a product with a register on either side.
-        // Without vertex alpha that is 255 there, and this the constant alpha.)
-        own_34    <= alpha_near * sc[TEX][31:24];
-        own_35    <= whole(own_34, alpha_near);
-        lit_36[3] <= own_35 * tex_35[3];
-        by_36[3]  <= own_35;
-        a_37      <= texture_36 ? whole(lit_36[3], by_36[3]) : by_36[3];
+        own_34     <= alpha_near * sc[TEX][31:24];
+        own_35     <= whole(own_34, alpha_near);
 
-        // 38 .. 41: the alpha test's result and the alpha, alongside.
-        al[ASK] <= a_37;
+        // 36 .. 38: the colours combined, and the alphas multiplied: what
+        // goes in, the products, the sums. (See the top. A choice in the same
+        // clock as the product, before it or behind it, was the design's
+        // slowest path twice.) What the choice goes by comes from the
+        // register block, which is not near: copies are made here in every
+        // clock. None of it changes while a pixel is on its way.
+        scaled        <= texture && color_combine[2:1] == 2'b00;
+        summed        <= texture && color_combine[2:1] == 2'b01;
+        decal         <= texture && color_combine[2];
+        less_128      <= texture && color_combine[2:0] == 3'd3;
+        twice         <= texture && color_combine[2:0] == 3'd1;
+        vtx_alpha_out <= no_vtx_alpha;
+        tex_alpha_out <= no_tex_alpha || !texture;
+        for (int part = 0; part < 3; part++) begin
+            term_36[part]   <= $signed({1'b0, tex_35[part]}) - $signed({1'b0, decal ? sc[CMB][8*part +: 8] : 8'd0});
+            weight_36[part] <= scaled ? {1'b0, sc[CMB][8*part +: 8]} + 9'd1
+                             : decal  ? {1'b0, tex_35[3]} + {8'd0, tex_35[3][7]}
+                             :          {summed, 8'd0};
+            // (Less 128: bit 7 turned over, and below 0 if it was 0.)
+            base_36[part]   <= scaled   ? 9'sd0
+                             : less_128 ? {{2{!sc[CMB][8*part+7]}}, sc[CMB][8*part +: 7]}
+                             :            {1'b0, sc[CMB][8*part +: 8]};
+            times_37[part]  <= term_36[part] * $signed({1'b0, weight_36[part]});
+            base_37[part]   <= base_36[part];
+            c_38[8*part +: 8] <= stopped(times_37[part], base_37[part], twice);
+        end
+        own_36   <= vtx_alpha_out ? alpha_near : own_35;
+        tex_a_36 <= tex_alpha_out ? 8'hFF : tex_35[3];
+        alpha_37 <= own_36 * tex_a_36;
+        own_37   <= own_36;
+        a_38     <= whole(alpha_37, own_37);
+
+        // 39 .. 42: the alpha test's result and the alpha, alongside.
+        al[ASK] <= a_38;
         ak[ASK] <= a_pass;
         for (int i = ASK + 1; i <= CMP; i++) begin
             al[i] <= al[i-1];
             ak[i] <= ak[i-1];
         end
 
-        // 38, 39: the fog
-        c_38 <= c_37;
+        // 39, 40: the fog
+        c_39 <= c_38;
         for (int part = 0; part < 3; part++) begin
-            step_38[part]      <= $signed({1'b0, fog_wide[8*part +: 8]}) - $signed({1'b0, c_37[8*part +: 8]});
-            c_39[8*part +: 8]  <= towards(c_38[8*part +: 8], step_38[part], fog_38);
+            step_39[part]      <= $signed({1'b0, fog_wide[8*part +: 8]}) - $signed({1'b0, c_38[8*part +: 8]});
+            c_40[8*part +: 8]  <= towards(c_39[8*part +: 8], step_39[part], fog_39);
         end
 
-        // 40, 41
-        c_40 <= c_39;
+        // 41, 42
         c_41 <= c_40;
+        c_42 <= c_41;
 
-        // 42
+        // 43
         depth_wr      <= sv[CMP] && pass && depth_write && pk[CMP] && !rst;
         depth_waddr   <= pd[CMP];
         depth_wdata   <= sz[CMP];
         fifo_in_valid <= sv[CMP] && pass && !depth_only && !rst;
         fifo_in_addr  <= sm[CMP];
-        fifo_in_color  <= c_41;
+        fifo_in_color  <= c_42;
         fifo_in_alpha  <= al[CMP];
         fifo_in_dither <= st[CMP];
         rejected      <= sv[CMP] && (!pass || depth_only) && !rst;
@@ -1197,7 +1255,7 @@ module rast_engine #(
     wire f_asks = sv[ASK] && depth_test && (sa[ASK] < 21'(DEPTH_WORDS));
 
     // Where a write to that place could be: in the pixels of the three
-    // stages after this one, in stage 42 (the write itself), and in the two
+    // stages after this one, in stage 43 (the write itself), and in the two
     // clocks after the write, in which the depth buffer does not yet promise
     // the new word (rtl/rast/rast_depth.sv).
     logic           f_wrote [2];

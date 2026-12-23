@@ -496,7 +496,7 @@ pixels have to be in the memory before the next triangle starts. (Batches of 504
 2.13 clocks a blended pixel, for 3.7 MHz of timing margin. Not taken.)
 
 **Inside** (`rtl/rast/rast_engine.sv`). Per row, four clocks of preparation, in which the edges
-step on. Then one pixel per clock goes into a pipeline of 43 stages
+step on. Then one pixel per clock goes into a pipeline of 44 stages
 (once more for each further mip level or texture that a pixel takes its colour from): divide for u and v and
 choose the mip level (20 clocks), split them into texel numbers and fractions, work out where the
 four texels are in the memory, ask the cache (three clocks), mix the four texels (bilinear

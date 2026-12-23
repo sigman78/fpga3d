@@ -1,8 +1,7 @@
 # Vertex alpha, and how the vertex colour and the textures are combined: design
 
 *2026-12-22. ATT-06, BLD-09 (part 1), TEX-26 (part 2), TEX-37 (part 3). Agreed with the user the same day. Part 1 is
-built and on the board since that day; part 2 is in the reference model and the library, not in the FPGA yet; part 3 is not begun. The counts of
-clocks and of hardware of parts 2 and 3 are estimates.*
+built and on the board since that day, and so is part 2; part 3 is not begun, and its counts of clocks and of hardware are estimates.*
 
 ## What there is today
 
@@ -121,6 +120,27 @@ textured strip that fades out to the right. Every pixel is the model's.
 - **One or two stages more** in the pixel pipeline: the choice of the operands, with the subtraction, gets a stage of its own. A pixel costs no
   more clocks; a triangle one or two.
 
+Part 2, as built on 2026-12-22: every mode is one sum, `base + term * weight / 256`, stopped at 0 and 255.
+
+| | Term | Weight | Base |
+| --- | --- | --- | --- |
+| modulate; modulate 2x (twice the product) | t | c + 1 | 0 |
+| add | t | 256 | c |
+| add signed | t | 256 | c - 128 |
+| decal | t - c | a, 0 to 256 | c |
+| without texture | any | 0 | c |
+
+One stage more (44), for the choice of the three; behind the product there is the sum and nothing to choose but the factor 2. No multiplier and no
+block RAM more; about 100 LUTs and 110 flip-flops. 16 of 16 placements meet 83.33 MHz (84.18 to 92.61, middle 88.9), where 14 did before, and no
+register of the three stages is among the 20 slowest in any of them. No mode costs a clock a pixel more. The light map corridor takes 250,228 clocks
+on the board; with part 1's design it took 249,889.
+
+![The colour combine modes on the board](hist/2026-12-22-colour-combine-modes.png)
+
+On the board: bricks with a vertex colour from black at the left to white at the right. Above: modulate, modulate 2x. In the middle: add, add signed. Below: a
+logo with alpha on blue paint, as decal and as modulate; and on red paint as decal, fading out by the vertices' alpha, which the last one leaves out. Every
+pixel is the model's.
+
 ### The risk
 
 **Timing.** The colour's product was the design's slowest path twice, each time because something was chosen in the same clock (stage 36,
@@ -144,6 +164,6 @@ Not asked, chosen here: the mode bit; the constant alpha as a factor beside the 
 1. This design. Done.
 2. Part 1 in the reference model and the library. Done.
 3. Part 1 in the FPGA against the model, 16 placements, the board. Done.
-4. Part 2 the same way: model and library (done), FPGA, board.
+4. Part 2 the same way: model and library, FPGA, board. Done.
 5. Part 3 the same way.
 6. Then ATT-07.

@@ -76,6 +76,10 @@ alpha (the pixel, plus the rest of its alpha of what is there; such a pixel is n
 pixel's alpha is the constant alpha times the vertices', with vertex alpha, times its texture's, if the
 texture has one.
 
+**Colour combine mode:** `RAST_COMBINE` (+0x84): bits 2:0 how the texture's colour is combined with the vertex
+colour (0 modulate, 1 modulate 2x, 2 add, 3 add signed, 4 to 7 decal by the texture's alpha); bit 4 leaves the
+texture's alpha out of the pixel's alpha, bit 5 the vertices' (`vertex-alpha.md`).
+
 **Alpha test:** `RAST_ALPHA_TEST` (+0x5C): bits 7:0 the alpha reference value, bits 10:8 the alpha
 compare function (a bit each for less, equal, greater, as for the depth; 7, always, after reset). A
 pixel whose alpha fails writes nothing, no depth either.
@@ -105,7 +109,7 @@ added), bits 23:0 a bit for each capability that a design
 might lack: 0 edge setup and 1 attribute setup (together triangle setup), 2 the vertex buffer with indexed triangles and
 culling, 3 `RAST_DEPTH`, 4 `RAST_BLEND`, 5 `RAST_ALPHA_TEST` and texel formats with alpha, 6
 the scissor rectangle, 7 clamped texture coordinates, 8 the multiplying and premultiplied
-blend modes, 9 a second texture, 10 mip levels and trilinear filtering for that one, 11 vertex alpha. `RAST_LIMITS` (+0x6C): sizes as powers
+blend modes, 9 a second texture, 10 mip levels and trilinear filtering for that one, 11 vertex alpha, 12 `RAST_COMBINE`. `RAST_LIMITS` (+0x6C): sizes as powers
 of two: bits 3:0 the largest texture's side, 7:4 the texture cache's blocks, 11:8 the vertex
 buffer's vertices, 15:12 the multiple a texture's address is. `RAST_DEPTH_WORDS` (+0x70): the
 words of the depth buffer. A design from before them reads 0 in all three.

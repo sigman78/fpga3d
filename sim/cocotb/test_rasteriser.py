@@ -57,7 +57,6 @@ BLOCK = rm.TEX_BLOCK
 # make that list of. (A test that sends a list's words itself sends the list
 # of three vertices then.)
 FORMAT = os.environ.get("RAST_FORMAT", "pc_setup")
-COLOR_COMBINE = False     # the hardware does not have it yet (docs/vertex-alpha.md, part 2): the model is made without
 FPGA_SETUP, INDEXED = FORMAT != "pc_setup", FORMAT == "indexed"
 SET_UP = {"pc_setup": 0, "unindexed": 160 + 70, "indexed": 120 + 160 + 70}[FORMAT]     # clocks a triangle's setup may take
 
@@ -75,7 +74,7 @@ def random_colours(rng):
 
 def setup(width, height, base):
     mem = CountingMemory()
-    model = rm.CachedRasterModel(mem, DEPTH_WORDS, TEX_BITS, sets=CACHE_SETS, color_combine=COLOR_COMBINE)
+    model = rm.CachedRasterModel(mem, DEPTH_WORDS, TEX_BITS, sets=CACHE_SETS)
     link = ModelLink(model)
     r = raster.Raster(link, base, width, height)
     r.send_as(FORMAT)
@@ -341,18 +340,18 @@ TEXTURE_SIZES = {TEX_A: [16, 8, 4, 2, 1, (16, 4), (2, 8)], TEX_B: [128, 64, 32, 
 async def registers(dut):
     bench = Bench(dut)
     await bench.start()
-    model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS, color_combine=COLOR_COMBINE)
+    model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS)
     for addr in [*range(0, 0x34, 4), rm.FOG_COLOR, rm.DEPTH, rm.BLEND, rm.ALPHA_TEST, rm.SCISSOR_MIN, rm.SCISSOR_MAX, rm.TEX2_BASE,
-                 rm.TEX2_SIZE, rm.TEX_LOD]:
+                 rm.TEX2_SIZE, rm.TEX_LOD, rm.COMBINE]:
         assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after reset"
     assert await bench.read(rm.SCISSOR_MIN) == 0 and await bench.read(rm.SCISSOR_MAX) == 0x04000400   # everything
 
-    # What the design is and has: version 2, the twelve capabilities, and the
+    # What the design is and has: version 2, the thirteen capabilities, and the
     # sizes that this build was given. Read only: a write changes nothing,
     # here or anywhere else.
-    constants = {rm.CAPS: 0x02000FFF, rm.LIMITS: TEX_BITS | CACHE_SETS << 4 | 8 << 8 | 6 << 12, rm.DEPTH_WORDS_REG: DEPTH_WORDS}
+    constants = {rm.CAPS: 0x02001FFF, rm.LIMITS: TEX_BITS | CACHE_SETS << 4 | 8 << 8 | 6 << 12, rm.DEPTH_WORDS_REG: DEPTH_WORDS}
     others = [*range(0, 0x34, 4), rm.FOG_COLOR, rm.DEPTH, rm.BLEND, rm.ALPHA_TEST, rm.SCISSOR_MIN, rm.SCISSOR_MAX, rm.PRIM,
-              rm.VTX_ADDR, rm.TEX2_BASE, rm.TEX2_SIZE, rm.TEX_LOD]
+              rm.VTX_ADDR, rm.TEX2_BASE, rm.TEX2_SIZE, rm.TEX_LOD, rm.COMBINE]
     before = [await bench.read(addr) for addr in others]
     for value in (0, 0xFFFFFFFF, 0x12345678):
         for addr, constant in constants.items():
@@ -361,7 +360,7 @@ async def registers(dut):
             assert await bench.read(addr) == constant, f"register {addr:#x} after writing {value:#x}"
     assert [await bench.read(addr) for addr in others] == before
     assert await bench.read(rm.DEPTH_WORDS_REG + 4) == 0
-    cached = rm.CachedRasterModel({}, DEPTH_WORDS, TEX_BITS, CACHE_SETS, color_combine=COLOR_COMBINE)
+    cached = rm.CachedRasterModel({}, DEPTH_WORDS, TEX_BITS, CACHE_SETS)
     assert all(cached.read(addr) == constant for addr, constant in constants.items())       # the model says the same
     assert await bench.read(rm.DEPTH) == 0x1FFFF      # less; a clear writes the farthest depth
     assert await bench.read(rm.BLEND) == 0xFF         # blending off; alpha 255
@@ -372,10 +371,10 @@ async def registers(dut):
               + [rng.getrandbits(32) for _ in range(6)])
     for value in values:
         for addr in (rm.DST_BASE, rm.DST_SIZE, rm.MODE, rm.COLOR, rm.TEX_BASE, rm.TEX_SIZE, rm.FOG_COLOR, rm.FOG_TABLE, rm.DEPTH,
-                     rm.BLEND, rm.ALPHA_TEST, rm.SCISSOR_MIN, rm.SCISSOR_MAX, rm.TEX2_BASE, rm.TEX2_SIZE, rm.TEX_LOD):
+                     rm.BLEND, rm.ALPHA_TEST, rm.SCISSOR_MIN, rm.SCISSOR_MAX, rm.TEX2_BASE, rm.TEX2_SIZE, rm.TEX_LOD, rm.COMBINE):
             word = {rm.FOG_COLOR: value ^ 0x5A5A, rm.BLEND: value ^ 0x33, rm.ALPHA_TEST: value ^ 0x2C6,
                     rm.SCISSOR_MIN: value ^ 0x01230456, rm.SCISSOR_MAX: value ^ 0x06540321, rm.TEX2_BASE: value ^ 0x00F1E2C0,
-                    rm.TEX2_SIZE: value ^ 0x9A35, rm.TEX_LOD: value ^ 0x1A5C}.get(addr, value)   # each its own
+                    rm.TEX2_SIZE: value ^ 0x9A35, rm.TEX_LOD: value ^ 0x1A5C, rm.COMBINE: value ^ 0x15}.get(addr, value)   # each its own
             await bench.write(addr, word)
             model.write(addr, word)
         for addr in [*range(0, 0x34, 4), rm.FOG_COLOR, rm.FOG_TABLE, rm.FOG_TABLE + 4, rm.DEPTH, rm.BLEND, rm.ALPHA_TEST,
@@ -385,8 +384,8 @@ async def registers(dut):
 
     # A reset puts every one of them back, whatever it was.
     settings = (rm.DST_BASE, rm.DST_SIZE, rm.MODE, rm.COLOR, rm.TEX_BASE, rm.TEX_SIZE, rm.FOG_COLOR, rm.DEPTH, rm.BLEND, rm.ALPHA_TEST,
-                rm.SCISSOR_MIN, rm.SCISSOR_MAX, rm.PRIM, rm.TEX2_BASE, rm.TEX2_SIZE, rm.TEX_LOD)
-    model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS, color_combine=COLOR_COMBINE)
+                rm.SCISSOR_MIN, rm.SCISSOR_MAX, rm.PRIM, rm.TEX2_BASE, rm.TEX2_SIZE, rm.TEX_LOD, rm.COMBINE)
+    model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS)
     for value in (0xFFFFFFFF, 0x5A5A5A5A):
         for addr in settings:
             await bench.write(addr, value)
@@ -564,6 +563,8 @@ async def any_parameters(dut, stall):
                         (shade, texture, rng.random() < 0.5, persp, mip, rng.random() < 0.25, rng.random() < 0.5,
                          rng.random() < 0.5, two))
             r._set_mode((raster.MODE_VERTEX_ALPHA,), (third.random() < 0.5,))
+            if third.random() < 0.4:   # the colour combine mode: any word
+                r._set(raster.RAST_COMBINE, third.getrandbits(32))
             r._set(raster.RAST_COLOR, word())
 
             def edge():
@@ -1623,7 +1624,7 @@ async def lists_with_two_textures(dut):
         rule.value = 1
     bench = Bench(dut, seed=9)
     await bench.start()
-    model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS, color_combine=COLOR_COMBINE)
+    model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS)
     rng = random.Random(91)
     word = lambda: rng.getrandbits(16)  # noqa: E731
     width, height = 40, 30
@@ -2196,6 +2197,52 @@ async def cut_out(dut):
         assert sorted(bench.dst_reads) == list(range(base + 64, base + 128))
 
 
+@cocotb.test()
+async def colour_combine(dut):
+    """Every colour combine mode with no, one and two textures, these in each
+    of their four modes; texture parts from black to white against colours
+    from black to white (the texture goes one way across a square, the
+    colour the other), with every alpha a texel can have; and what is behind
+    it, one after the other: fog, blending, the alpha test, trilinear filtering.
+    The mode changes between triangles that follow each other at once."""
+    greys = [[a << 12 | x << 8 | (15 - x) << 4 | (x ^ 5) for x in range(16)] for a in range(16)]
+    seen = collections.Counter()
+
+    def draw(r, rng):
+        r.clear_depth()
+        r.depth(test=False, write=False)
+        r.dither(False)
+        r.fog(False, 0x3A97, [4 * n for n in range(64)])
+        ways = [(mode, combine, more) for mode in raster.COLOR_COMBINES for combine in (None, *raster.COMBINES)
+                for more in ("plain", "fog", "blend", "cut out", "trilinear")] + [(mode, "none", "plain") for mode in raster.COLOR_COMBINES]
+        rng.shuffle(ways)
+        for mode, combine, more in ways:
+            r.color_combine(mode, rng.choice([None, True, False]), rng.random() < 0.7)
+            if mode == "decal":        # 4 to 7 are all of them decal
+                r._set(raster.RAST_COMBINE, r._combine | rng.randrange(4))
+            r.fog(more == "fog")
+            r.blend(more == "blend", 230)
+            r.alpha_test("gequal" if more == "cut out" else "always", 120)
+            r.trilinear(more == "trilinear")
+            r.texture(TEX_A, 16, filter=more == "trilinear", levels=more == "trilinear", format=rng.choice(("argb4444", "argb4444", "rgb565")))
+            r.texture2(None) if combine in (None, "none") else r.texture2(TEX_A, 16, filter=False, combine=combine, format="argb4444")
+            low, high = rng.choice([(0, 255), (0, 255), (100, 160), (255, 255), (0, 0), (128, 128)])
+            alphas = [rng.randrange(256) for _ in range(4)] if FPGA_SETUP and rng.random() < 0.5 else None
+            corners = [(0, 0), (16, 0), (0, 16), (16, 16)]
+            colours = [(low, high, low), (low, low, high), (high, low, low), (high, high, high)]
+            if alphas:
+                colours = [(*colour, alpha) for colour, alpha in zip(colours, alphas)]
+            for three in ((0, 1, 2), (1, 3, 2)):
+                r.triangle(*[(*corners[n], 30000) for n in three], colors=[colours[n] for n in three],
+                           **({} if combine == "none" else {"uvs": [corners[n] for n in three], "uvs2": [corners[n][::-1] for n in three]}))
+            seen[mode, combine] += 1
+
+    bench = Bench(dut, seed=16)
+    await bench.start()
+    assert await compare(bench, draw, 0x1000, 16, 16, textures={TEX_A: [greys, *random_levels(random.Random(2), 16)[1:]]}) > 25000
+    assert len(seen) == 30, seen
+
+
 @cocotb.test(skip=not FPGA_SETUP)
 @cocotb.parametrize(stall=[0.0, 0.4])
 async def vertex_alpha(dut, stall):
@@ -2225,6 +2272,7 @@ async def vertex_alpha(dut, stall):
             r.depth(test=rng.random() < 0.5, write=rng.random() < 0.5)
             r.alpha_test(rng.choice(("always", "gequal", "less", "greater", "equal")), rng.choice([0, 1, 128, 254, 255, rng.randrange(256)]))
             r.blend(rng.random() < 0.6, rng.choice([255, 255, 254, 128, 1, 0, rng.randrange(256)]), mode=rng.choice(raster.BLEND_MODES))
+            r.color_combine(rng.choice(raster.COLOR_COMBINES), rng.choice([None, True, False]), rng.random() < 0.7)
             kind = rng.choice(["alpha"] * 4 + ["none", "colour", "gradients"])
             tri, colours = random_triangle(rng, r.width, r.height), three_colours(rng)
             more = {}
@@ -2560,6 +2608,14 @@ async def speed(dut):
 
     assert await fetching(textured, "textured and filtered") == 4
 
+    # In every colour combine mode: not a clock a pixel more.
+    for mode in raster.COLOR_COMBINES[1:]:
+        def combined(r, rng, mode=mode):
+            r.color_combine(mode)
+            textured(r, rng)
+
+        assert await fetching(combined, f"combined as {mode}") == 4
+
     # Drawn twice: the second time costs nothing.
     def twice(r, rng):
         textured(r, rng)
@@ -2712,11 +2768,11 @@ def test_rasteriser_indexed():
 def test_rasteriser_smallest_cache():
     """Also with the smallest FIFOs in rast_blend: blended pixels are then
     read and written in batches of 8, and the unit is full most of the time."""
-    run(5, 3, blend_fifo=16, only="textured_triangles|clamped_textures|texture_sizes|texture_levels|any_parameters|what_is_cached|flushing|drawn_textures|fog|two_levels|[.]two_textures|combined|not_square|blended|pixel_alpha|cut_out")
+    run(5, 3, blend_fifo=16, only="textured_triangles|clamped_textures|texture_sizes|texture_levels|any_parameters|what_is_cached|flushing|drawn_textures|fog|two_levels|[.]two_textures|combined|colour_combine|not_square|blended|pixel_alpha|cut_out")
 
 
 def test_rasteriser_as_on_the_board():
     """The sizes that rtl/vgafpga_core.sv builds: textures up to 256 a side,
     1024 blocks kept (the cache's memories are then 16 block RAMs each, and
     which one a word is in is a choice that the smaller builds do not have)."""
-    run(8, 10, only="textured_triangles|clamped_textures|scissored|texture_sizes|texture_levels|two_levels|[.]two_textures|combined|drawn_textures|not_square|what_is_cached")
+    run(8, 10, only="textured_triangles|clamped_textures|scissored|texture_sizes|texture_levels|two_levels|[.]two_textures|combined|colour_combine|drawn_textures|not_square|what_is_cached")

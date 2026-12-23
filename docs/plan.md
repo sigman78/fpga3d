@@ -513,5 +513,5 @@ Done, designed on 2026-12-21 and on the board on 2026-12-22: **two textures on a
 has half of the texture cache. The first step needs no hardware: a reference picture in two passes
 with the multiplying blend mode.
 
-In work since 2026-12-22 (`docs/vertex-alpha.md`): **vertex alpha** (ATT-06, BLD-09), on the board that day; then **the colour combine mode** (TEX-26) and
+In work since 2026-12-22 (`docs/vertex-alpha.md`): **vertex alpha** (ATT-06, BLD-09), and **the colour combine mode** (TEX-26), on the board that day; then
 **two textures mixed by an alpha** (TEX-37), then perspective-correct colour and alpha (ATT-07).

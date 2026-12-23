@@ -221,6 +221,7 @@
 //                                    the second texture (+0x7C bits 8 and 17,
 //                                    +0x80 bits 28 to 16)
 //                                [11] vertex alpha (RAST_MODE bit 12)
+//                                [12] RAST_COMBINE (+0x84)
 //   +0x6C RAST_LIMITS    sizes, each the power of two it is:
 //                        [3:0]   the largest texture's side
 //                        [7:4]   the blocks the texture cache keeps
@@ -263,6 +264,14 @@
 //                              a list without triangle setup there is no
 //                              triangle LOD for it: it is drawn from level
 //                              0, or from the fixed level)
+//   +0x84 RAST_COMBINE   [2:0] the colour combine mode: how a pixel's texture
+//                              colour (the two textures' together) and its
+//                              own colour make one: 0 modulate, 1 modulate
+//                              2x, 2 add, 3 add signed, 4 to 7 decal (by
+//                              the first texture's alpha). Only with texture
+//                        [4]   the texture's alpha is not a factor of the
+//                              pixel's alpha
+//                        [5]   the vertices' alpha is not
 //
 // The parameter words, in order (sim/models/raster_model.py says what the
 // rasteriser does with them, and has the same list as P_ names):
@@ -428,6 +437,9 @@ module rast_regs #(
     output logic                   tex_levels, //   and its mip levels follow it
     output logic [1:0]             tex_format, // its texels: 0 RGB565, 1 ARGB1555, 2 or 3 ARGB4444
     output logic [1:0]             tex_clamp,  // RAST_TEX_SIZE [12:11]: u, v clamped at the texture's edges
+    output logic [2:0]             color_combine,  // RAST_COMBINE [2:0]: how the texture is combined with the pixel's own colour,
+    output logic                   no_tex_alpha,   //   [4]: the texture's alpha is left out of the pixel's,
+    output logic                   no_vtx_alpha,   //   [5]: the vertices' is
     output logic                   two_tex,    // with `texture`: there is a second texture too,
     output logic [AW-1:0]          tex2_base,  //   and this is said of it:
     output logic [3:0]             tex2_nu,    //   as of the first,
@@ -469,8 +481,9 @@ module rast_regs #(
     localparam logic [7:0] A_TEX2_BASE   = 8'h78;
     localparam logic [7:0] A_TEX2_SIZE   = 8'h7C;
     localparam logic [7:0] A_TEX_LOD     = 8'h80;
+    localparam logic [7:0] A_COMBINE     = 8'h84;
     localparam logic [7:0]  VERSION = 8'd2;            // see RAST_CAPS at the top
-    localparam logic [23:0] CAPS    = 24'h000FFF;      // all twelve: none of them can be left out of a build
+    localparam logic [23:0] CAPS    = 24'h001FFF;      // all thirteen: none of them can be left out of a build
     localparam int unsigned COUNTERS  = 6;
 
     // The last word of the depth, of the colours, of the texture
@@ -974,6 +987,7 @@ module rast_regs #(
             tex2_clamp   <= '0;
             tex2_filter  <= 1'b0;
             tex2_combine <= '0;
+            {no_vtx_alpha, no_tex_alpha, color_combine} <= '0;
             {sc_y0, sc_x0} <= '0;
             {sc_y1, sc_x1} <= {11'd1024, 11'd1024};
         end else if (bus_valid && bus_write && !busy) begin
@@ -1015,6 +1029,7 @@ module rast_regs #(
                     tex_clamp  <= bus_wdata[12:11];
                 end
                 A_TEX_LOD: {lod2_fixed, tex2_lod, lod_fixed, tex_lod} <= {bus_wdata[28:16], bus_wdata[12:0]};
+                A_COMBINE: {no_vtx_alpha, no_tex_alpha, color_combine} <= {bus_wdata[5:4], bus_wdata[2:0]};
                 A_TEX2_BASE: tex2_base <= {bus_wdata[AW-1:BLOCK], BLOCK'(0)};
                 A_TEX2_SIZE: begin
                     tex2_nu     <= side(bus_wdata[3:0]);
@@ -1099,6 +1114,7 @@ module rast_regs #(
             A_TEX2_BASE: bus_rdata = 32'(tex2_base);
             A_TEX2_SIZE: bus_rdata = {14'd0, tex2_trilin, 1'b0, tex2_combine, tex2_filter, tex2_clamp, tex2_format, tex2_levels,
                                       tex2_nv, tex2_nu};
+            A_COMBINE:  bus_rdata = {26'd0, no_vtx_alpha, no_tex_alpha, 1'b0, color_combine};
             A_TEX_LOD:  bus_rdata = {3'd0, lod2_fixed, tex2_lod, 3'd0, lod_fixed, tex_lod};
             A_FETCHES:  bus_rdata = fetches;
             default:    bus_rdata = '0;
