@@ -185,7 +185,7 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | ATT-04 | Texture coordinates u, v | signed 16.16 texels | perspective correct with 1/w, else linear on the screen | **Done** |
 | ATT-05 | 1/w | 32 bits | linear on the screen; divides u and v per pixel | **Done** |
 | ATT-06 | Alpha | | | **Done**, on the board 2026-12-22. `RAST_MODE` bit 12, not in `pc_setup`. 8 bits, linear on the screen, with shading only; no word more in a vertex. `vertex-alpha.md` |
-| ATT-07 | Perspective-correct colour | | | **Planned**, right after vertex alpha and the combine modes of `vertex-alpha.md` (decided 2026-12-22), and for the alpha too: colour through the per-pixel division like u and v. Three more multiplier blocks, no clocks a pixel, 30 to 55 clocks of setup more; 1/w then goes with perspective, not with texture, a seventh vertex combination |
+| ATT-07 | Perspective-correct colour | | | **Planned**, right after vertex alpha and the combine modes of `vertex-alpha.md` (decided 2026-12-22), and for the alpha too: colour through the per-pixel division like u and v. Designed 2026-12-22: `perspective-colour.md`; an option, off at first. Four more multiplier blocks (alpha too), no clocks a pixel, about 22 clocks of setup more (66 with primitive assembly's step as it is); 1/w then goes with perspective, not with texture, one more vertex combination |
 | ATT-08 | Specular colour (added after the texture) | | | **No?** |
 | ATT-09 | Fog amount per vertex | | | **No?** Fog is by depth, per pixel |
 | ATT-10 | Second set of texture coordinates u2, v2 | signed 16.16 texels | as u and v, with the same 1/w | **Done** (2026-12-22): for light maps and other mixes, `two-textures.md` |
