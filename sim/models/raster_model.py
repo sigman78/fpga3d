@@ -70,10 +70,10 @@ They are read only, and a write to one does nothing.
                  triangle setup makes the triangle LOD, which was a word
                  sent with each triangle before.)
                  [23:0] a bit for each capability that a design might not
-                 have (CAP_...): this model has the first ten, or the
-                 first nine if it is made without the second texture
-                 (`two_textures`), as the hardware once was. What every
-                 design with this register has is not listed.
+                 have (CAP_...): this model has all of them, unless it is
+                 made without the second texture (`two_textures`) or
+                 without vertex alpha (`vertex_alpha`), as the hardware once
+                 was. What every design with this register has is not listed.
     LIMITS       sizes, each the power of two it is: [3:0] the largest
                  texture's side (8: 256 texels), [7:4] the blocks that the
                  texture cache keeps (10: 1024), [11:8] the vertices of the
@@ -100,6 +100,17 @@ there (see "The texture"), where the texture's 255 stands for 1:
 (constant * (texture's + 1)) >> 8. So it is the constant alpha where the
 texture is opaque or has no alpha, and the texture's alpha when the constant
 is 255. Two things look at it: the alpha test, and blending.
+
+With vertex alpha on (mode bit 12, with shading) the constant alpha is first
+multiplied by the alpha interpolated for the pixel from the three vertices,
+in the same way, 255 again standing for 1:
+
+    own   = (constant * (vertices' + 1)) >> 8
+    alpha = (own * (texture's + 1)) >> 8           without texture: own
+
+It needs triangle setup: a list of edge parameters and gradients (mode bit 11
+off) has no words for it, and its pixels have 255 there. Without shading the
+mode bit does nothing. (docs/vertex-alpha.md)
 
 The alpha test comes with the depth test, before anything is written. The
 pixel's alpha is compared with the ALPHA_TEST register's reference value
@@ -443,8 +454,7 @@ rtl/rast/rast_attr_setup.sv.)
 With mode bit 11 (triangle setup) the list has the triangle's three vertices,
 and the hardware works out the words that the drawing goes by. The list
 begins with the three positions, in place of words 0 to 18; after them comes
-each interpolated attribute as it is at the three vertices. (Bit 12 is not
-kept.)
+each interpolated attribute as it is at the three vertices.
 
     0, 1     x and y of the top vertex, in sixteenths of a pixel (signed)
     2, 3     of the middle vertex
@@ -452,7 +462,8 @@ kept.)
     19..21   depth at the top, the middle, the bottom vertex: 0 to 65535
     25..30   with shading: for each vertex a word with red in its upper
              half and green in its lower, and a word with blue in its lower
-             half (the upper is not looked at); 0 to 255 each
+             half and, with vertex alpha, alpha in its upper (without, that
+             is not looked at); 0 to 255 each
     43..48   with texture: S at the top, the middle, the bottom vertex,
              32 bits each, low half first: what the interpolated S is to be
              there, signed, 16.16 (without perspective: u)
@@ -479,7 +490,9 @@ and 43 to 60, and is word 61 (`triangle_lod_word`).
 Attribute setup follows (`attr_setup_words` below). It makes for each
 attribute the six words in its usual place (19 to 24 for depth, and so on),
 which takes the place of what the PC sent there: all per-vertex values are
-read before any of those is written. Then the triangle is drawn as ever.
+read before any of those is written. Alpha, which comes with blue, has its six
+words in places 74 to 79: no list ever sends those. Then the triangle is
+drawn as ever.
 
 An attribute's six words are within the rule of sw/host/raster.py ("How
 precise") for the plane through the three per-vertex values as they were
@@ -499,7 +512,8 @@ The rasteriser has a vertex buffer of 256 vertices, 16 words each:
     0, 1     x and y, in sixteenths of a pixel (signed)
     2        depth: 0 to 65535
     3, 4     red in the upper half and green in the lower; blue in the lower
-             half of the next (the upper is not looked at)
+             half of the next, and alpha in its upper (looked at only with
+             vertex alpha on, when the triangle is drawn)
     5..8     u and v in texels: 32 bits each, low half first, signed, 16.16
     9, 10    1/w: 32 bits, not signed; 2**31 at the nearest distance there
              is, half of that twice as far
@@ -581,7 +595,8 @@ LOD_FIXED = 1 << 12
 TEX_LOD_MASK = 0x1FFF1FFF
 LOWEST_LOD = 0x8000      # the triangle LOD where there is none to be had: level 0
 CAP_SECOND_LEVELS = 1 << 10  # TEX2_SIZE bits 8 and 17, TEX_LOD bits 28 to 16: mip levels for the second texture
-CAPS_ALL = 0x7FF         # this model has all of them, unless it is made without the last two
+CAP_VERTEX_ALPHA = 1 << 11   # MODE bit 12: an alpha at each vertex
+CAPS_ALL = 0xFFF         # this model has all of them, unless it is made without some of the last three
 SCISSOR_MIN = 0x60       # the scissor rectangle: [10:0] its left column, [26:16] its top row
 SCISSOR_MAX = 0x64       #   [10:0] the first column right of it, [26:16] the first row below it
 SCISSOR_MASK = 0x07FF07FF
@@ -643,9 +658,10 @@ MODE_MIP = 128
 MODE_MORTON = 256        # the surface is in Morton order, like a texture
 MODE_FOG = 512
 MODE_TRILINEAR = 1024    # with mip levels: trilinear filtering
-MODE_SETUP = 2048        # triangle setup: the list has the three vertices (bit 12 is free)
+MODE_SETUP = 2048        # triangle setup: the list has the three vertices
+MODE_VERTEX_ALPHA = 4096      # with shading and triangle setup: the vertices have an alpha
 MODE_TWO_TEXTURES = 8192      # with texture: a second one
-MODE_MASK = 0x2FFF       # the bits that are kept (without a second texture: all but the last)
+MODE_MASK = 0x3FFF       # the bits that are kept (without a second texture, or vertex alpha: all but its bit)
 TEX_BITS = 8             # the largest texture is 256 x 256
 
 # The parameter words of a triangle, in the order they are written.
@@ -659,6 +675,8 @@ P_LOD = 61                                  # only with texture and mip levels o
 PARAMS = 62                                 # places in the list with one texture
 P_U2, P_V2 = 62, 68                         # only with a second texture: S2 and T2
 PARAMS_TWO = 74                             # places in the list with two
+P_A = 74                                    # alpha's six words: made by attribute setup, never sent
+PLACES = 80                                 # all there are
 Q_ONE = 1 << 28                             # the Q of a triangle without perspective
 FLAG_DIR = 1                                # the major edge is the right one: walk to the left
 
@@ -737,6 +755,12 @@ def fog_weight(table, depth):
 def two_textures_on(mode):
     """Whether pixels have a second texture."""
     return bool(mode & MODE_TEXTURE and mode & MODE_TWO_TEXTURES)
+
+
+def vertex_alpha_on(mode):
+    """Whether vertices have an alpha, for a triangle that goes through
+    triangle setup."""
+    return bool(mode & MODE_SHADE and mode & MODE_VERTEX_ALPHA)
 
 
 def last_word(mode):
@@ -834,6 +858,8 @@ def vertex_attrs(params, mode):
         out.append((P_R, [(word >> 8) << 16 for word in words[0::2]], True))
         out.append((P_G, [(word & 0xFF) << 16 for word in words[0::2]], True))
         out.append((P_B, [(word & 0xFF) << 16 for word in words[1::2]], True))
+        if vertex_alpha_on(mode):
+            out.append((P_A, [(word >> 8) << 16 for word in words[1::2]], True))
     if mode & MODE_TEXTURE:
         for place in ((P_U, P_V) + ((P_Q,) if mode & MODE_PERSP else ()) + ((P_U2, P_V2) if two_textures_on(mode) else ())):
             whole = [params[at] | params[at + 1] << 16 for at in range(place, place + 6, 2)]
@@ -1191,11 +1217,15 @@ class TextureState:
 
 
 class RasterModel:
-    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, two_textures=True):
+    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, two_textures=True, vertex_alpha=True):
         """`mem` is indexed by word address, for writing pixels and for
         reading textures (a word that is not there reads as 0).
-        `two_textures`: whether the design has a second texture on a pixel."""
+        `two_textures`: whether the design has a second texture on a pixel;
+        `vertex_alpha`: whether its vertices can have an alpha."""
         self.has_two = two_textures
+        self.mode_mask = MODE_MASK & ~(0 if two_textures else MODE_TWO_TEXTURES) & ~(0 if vertex_alpha else MODE_VERTEX_ALPHA)
+        self.caps = CAPS_ALL & ~(0 if two_textures else CAP_TWO_TEXTURES | CAP_SECOND_LEVELS) & ~(0 if vertex_alpha else CAP_VERTEX_ALPHA)
+        self.with_alpha = False          # the triangle being drawn has an alpha interpolated from its vertices
         self.tex1, self.tex2 = TextureState(), TextureState()      # the texture, and the second one
         self.tex2_bits = 0               # TEX2_FILTER, TEX2_TRILINEAR, and the combine mode
         self.second_lod = LOWEST_LOD     # the triangle LOD for the second texture (it is not in the list)
@@ -1220,7 +1250,7 @@ class RasterModel:
         self.scissor_min, self.scissor_max = 0, SCISSOR_ALL
         self.dst_reads = []              # addresses read for blending, in order
         self.color = 0
-        self.params = [0] * PARAMS_TWO
+        self.params = [0] * PLACES
         self.count = 0                   # parameter words received
         self.counters = {TRIANGLES: 0, PIXELS: 0, WRITTEN: 0, FETCHED: 0}
         self.fog_color = 0
@@ -1257,6 +1287,7 @@ class RasterModel:
                                                     self.tex_lod >> 16)
         for place, per_vertex, half in vertex_attrs(self.params, self.mode):
             self.params[place:place + 6] = attr_setup_words(verts, head, per_vertex, half)
+        self.with_alpha = vertex_alpha_on(self.mode)
         self._triangle()
 
     def _draw_indexed(self, indices, odd):
@@ -1282,7 +1313,7 @@ class RasterModel:
         elif addr == DST_SIZE:
             self.dst_w, self.dst_h = size(value), size(value >> 16)
         elif addr == MODE:
-            self.mode = value & (MODE_MASK if self.has_two else MODE_MASK & ~MODE_TWO_TEXTURES)
+            self.mode = value & self.mode_mask
         elif addr == DEPTH:
             self.depth_state = value & DEPTH_MASK
         elif addr == BLEND:
@@ -1318,7 +1349,8 @@ class RasterModel:
                 if self.mode & MODE_SETUP:
                     self._setup()
                 else:
-                    self.second_lod = LOWEST_LOD          # (this list has no word for it)
+                    self.second_lod = LOWEST_LOD          # (this list has no word for it,
+                    self.with_alpha = False               #  and none for alpha)
                     self._triangle()
             else:
                 self.count = next_place(self.count, self.mode)
@@ -1377,7 +1409,7 @@ class RasterModel:
             TEX_LOD: self.tex_lod,
             SCISSOR_MIN: self.scissor_min,
             SCISSOR_MAX: self.scissor_max,
-            CAPS: VERSION << 24 | (CAPS_ALL if self.has_two else CAPS_ALL & ~(CAP_TWO_TEXTURES | CAP_SECOND_LEVELS)),
+            CAPS: VERSION << 24 | self.caps,
             LIMITS: self.tex_bits | self.cache_sets << 4 | (VTX_COUNT.bit_length() - 1) << 8
                     | (TEX_BLOCK.bit_length() - 1) << 12,
             DEPTH_WORDS_REG: len(self.depth),
@@ -1395,13 +1427,14 @@ class RasterModel:
         x_minor, e_minor = p[P_MINOR1], p[P_MINOR1 + 2]
         minor = P_MINOR1
 
-        # The interpolants: depth; with shading red, green, blue; with
-        # texture S, T and Q. (Those that the mode leaves out are not looked
+        # The interpolants: depth; with shading red, green, blue, and with
+        # vertex alpha that; with texture S, T and Q. (Those that the mode leaves out are not looked
         # at; without perspective Q is in the list's place 55 all the same,
         # and is not used.) S2 and T2 come before those, so that S, T and Q
         # are always the last three.
         texture = bool(self.mode & MODE_TEXTURE)
-        places = ([P_Z] + ([P_R, P_G, P_B] if shade else []) + ([P_U2, P_V2] if two_textures_on(self.mode) else [])
+        places = ([P_Z] + ([P_R, P_G, P_B] if shade else []) + ([P_A] if self.with_alpha else [])
+                  + ([P_U2, P_V2] if two_textures_on(self.mode) else [])
                   + ([P_U, P_V, P_Q] if texture else []))
         value = [p[at] | p[at + 1] << 16 for at in places]          # at the row's first pixel
         per_row = [p[at + 2] | p[at + 3] << 16 for at in places]
@@ -1456,6 +1489,8 @@ class RasterModel:
         # The pixel's alpha, and the alpha test: the same three bits, for
         # the alpha against the reference value.
         alpha, ref = self.blend_state & 0xFF, self.alpha_state & 0xFF
+        if self.with_alpha:
+            alpha = (alpha * (((here[4] >> 16) & 0xFF) + 1)) >> 8
         if texel:
             alpha = (alpha * (texel[3] + 1)) >> 8
         if not self.alpha_state >> ALPHA_FUNC_SHIFT >> (0 if alpha < ref else 1 if alpha == ref else 2) & 1:
@@ -1635,8 +1670,9 @@ class CachedRasterModel(RasterModel):
     cache looks for them in the order of their addresses' lowest two bits.
     With a second texture it asks for that one's after its own."""
 
-    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, sets=CACHE_SETS, ways=1, two_textures=True):
-        super().__init__(mem, depth_words, tex_bits, two_textures)
+    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, sets=CACHE_SETS, ways=1, two_textures=True,
+                 vertex_alpha=True):
+        super().__init__(mem, depth_words, tex_bits, two_textures, vertex_alpha)
         self.cache_sets = sets
         self.cache = BlockCache(sets, ways)
         self.fetched = []        # numbers of the blocks fetched, in order

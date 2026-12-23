@@ -26,7 +26,8 @@ import raster  # noqa: E402
 import raster_model as rm  # noqa: E402
 
 SUB, HALF = raster.SUB, raster.HALF
-FEATURES = rm.MODE_MASK & ~(rm.MODE_SETUP | rm.MODE_TWO_TEXTURES)      # every mode bit that is about what is drawn with one texture
+# Every mode bit that is about what is drawn with one texture and in every submission format.
+FEATURES = rm.MODE_MASK & ~(rm.MODE_SETUP | rm.MODE_TWO_TEXTURES | rm.MODE_VERTEX_ALPHA)
 
 # Every test here runs three times, once in each submission format: with a
 # triangle sent as its edge parameters and its attributes' gradients, all
@@ -1029,7 +1030,7 @@ def test_the_list_of_vertices():
         r.clear_depth()
         return mem, model, r
 
-    # The mode register keeps bit 11, and not bit 12.
+    # The mode register keeps bit 11.
     (_, plain, _), (mem, model, r) = made("pc_setup"), made("unindexed")
     assert not plain.read(rm.MODE) & rm.MODE_SETUP and model.read(rm.MODE) & rm.MODE_SETUP
     r.send_as("pc_setup")
@@ -1039,7 +1040,7 @@ def test_the_list_of_vertices():
     with pytest.raises(ValueError):
         r.send_as("positions")
     model.write(rm.MODE, 0xFFFFFFFF)
-    assert model.read(rm.MODE) == rm.MODE_MASK == 0x2FFF
+    assert model.read(rm.MODE) == rm.MODE_MASK == 0x3FFF
 
     # The count, in each kind of list.
     tri = ((16, 16, 5), (16 * 30, 16 * 2, 7), (16 * 3, 16 * 40, 9))
@@ -1151,7 +1152,8 @@ def test_the_list_of_vertices():
 @once
 def test_mode_bit_11_alone_is_triangle_setup():
     """What version 2 of the registers changed: bit 11 turns on all of the
-    triangle setup, and bit 12 is not kept and does nothing, with bit 11 or
+    triangle setup, and bit 12 has nothing to do with it: a design without
+    vertex alpha does not keep it, and it does nothing, with bit 11 or
     without."""
     assert (rm.MODE_SETUP, raster.MODE_SETUP, raster.VERSION, rm.VERSION) == (2048, 2048, 2, 2)
     tri = ((16, 16, 5), (16 * 30, 16 * 2, 7), (16 * 3, 16 * 40, 9))
@@ -1159,7 +1161,7 @@ def test_mode_bit_11_alone_is_triangle_setup():
     drawn = {}
     for bits in (0, 4096, 2048, 2048 | 4096):
         mem = CountingMemory()
-        model = rm.RasterModel(mem)
+        model = rm.RasterModel(mem, vertex_alpha=False)
         model.write(rm.MODE, bits | rm.MODE_SHADE)
         assert model.read(rm.MODE) == bits & 2048 | rm.MODE_SHADE
         for word in raster.triangle_words(*tri, colors=colors, fpga_setup=bool(bits & 2048)):
@@ -2024,7 +2026,7 @@ def test_capabilities():
     caps = raster.capabilities(link)
     assert link.sent == []                                          # nothing was written
     assert caps == raster.Capabilities(2, frozenset(raster.CAPABILITIES), 256, 1024, 256, 64, rm.DEPTH_WORDS)
-    assert model.read(rm.CAPS) == 0x020007FF and model.read(rm.LIMITS) == 0x6808 | rm.CACHE_SETS << 4
+    assert model.read(rm.CAPS) == 0x02000FFF and model.read(rm.LIMITS) == 0x6808 | rm.CACHE_SETS << 4
     for addr in (rm.CAPS, rm.LIMITS, rm.DEPTH_WORDS_REG):          # read only
         before = model.read(addr)
         model.write(addr, 0x5A5A5A5A)
@@ -2034,9 +2036,9 @@ def test_capabilities():
     assert raster.format_of(link) == "indexed" and all(
         ask(link) for ask in (raster.has_depth_state, raster.has_blend, raster.has_alpha_test,
                               raster.has_scissor, raster.has_clamp, raster.has_blend_modes, raster.has_two_textures,
-                              raster.has_second_levels))
+                              raster.has_second_levels, raster.has_vertex_alpha))
     text = raster.capabilities_text(caps)
-    assert "version 2" in text and text.count("yes") == 11 and "76800 words" in text and "NOT" not in text
+    assert "version 2" in text and text.count("yes") == 12 and "76800 words" in text and "NOT" not in text
     assert all("NOT this library's" in raster.capabilities_text(caps._replace(version=other)) for other in (0, 1, 3))
 
 
@@ -4462,15 +4464,15 @@ def test_the_lists_words_with_two_textures():
 @once
 def test_the_second_textures_registers():
     """What they keep; and a design without a second texture, as the hardware
-    is today, has none of it."""
+    once was, has none of it."""
     model, today = rm.CachedRasterModel({}), rm.CachedRasterModel({}, two_textures=False)
     for addr, value in ((rm.TEX2_BASE, 0xFFFFFFFF), (rm.TEX2_SIZE, 0xFFFFFFFF), (rm.MODE, 0xFFFFFFFF)):
         assert model.read(addr) == 0 or addr == rm.MODE
         model.write(addr, value)
         today.write(addr, value)
-    assert model.read(rm.TEX2_BASE) == 0xFFFFC0 and model.read(rm.TEX2_SIZE) == 0x2FF88 and model.read(rm.MODE) == 0x2FFF
-    assert today.read(rm.TEX2_BASE) == today.read(rm.TEX2_SIZE) == 0 and today.read(rm.MODE) == 0x0FFF
-    assert today.read(rm.CAPS) == 2 << 24 | 0x1FF and not {"two_textures", "second_levels"} & raster.capabilities(ModelLink(today)).has
+    assert model.read(rm.TEX2_BASE) == 0xFFFFC0 and model.read(rm.TEX2_SIZE) == 0x2FF88 and model.read(rm.MODE) == 0x3FFF
+    assert today.read(rm.TEX2_BASE) == today.read(rm.TEX2_SIZE) == 0 and today.read(rm.MODE) == 0x1FFF
+    assert today.read(rm.CAPS) == 2 << 24 | 0x9FF and not {"two_textures", "second_levels"} & raster.capabilities(ModelLink(today)).has
     assert model.read(rm.TEX_SIZE) == model.read(rm.TEX_BASE) == 0 and model.read(0x74) == 0
     model.write(rm.TEX_SIZE, 0x166)
     assert model.read(rm.TEX2_SIZE) == 0x2FF88
@@ -4704,3 +4706,203 @@ def test_the_corridor_in_one_pass(fetches):
     assert len(said) == 1 and f"{corridor.W * corridor.H} pixels, {corridor.W * corridor.H} written" in said[0]
     apart = [abs((a >> at & top) - (b >> at & top)) for a, b in zip(one, two) for at, top in ((11, 31), (5, 63), (0, 31))]
     assert max(apart) <= 2 and 0 < sum(apart) < 0.5 * len(apart)
+
+
+# ---- vertex alpha (docs/vertex-alpha.md) ----------------------------------------
+# Not in the format "pc_setup", which has no words for it: these go through
+# the other two by themselves.
+SETUP_FORMATS = FORMATS[1:]
+
+
+def alpha_setup(fmt, width=48, height=40, **more):
+    mem = CountingMemory()
+    model = rm.RasterModel(mem, **more)
+    link = ModelLink(model)
+    r = raster.Raster(link, 0, width, height)
+    r.send_as(fmt)
+    r.depth(test=False, write=False)
+    return mem, model, link, r
+
+
+@once
+@pytest.mark.parametrize("fmt", SETUP_FORMATS)
+def test_vertex_alpha_follows_the_plane(fmt):
+    """Seen through the alpha test, which is all about the alpha: with the
+    reference value n and "gequal" those pixels are drawn at which the plane
+    through the three vertices' alphas, to the nearest whole number, is n or
+    more. The plane is worked out exactly here."""
+    rng = random.Random(601)
+    drawn = left_out = 0
+    for n in range(40):
+        mem, model, link, r = alpha_setup(fmt)
+        tri = [(rng.uniform(-10, 58), rng.uniform(-10, 50), 100) for _ in range(3)]
+        a, b, c = (sub(vertex) for vertex in tri)
+        longest = max(math.dist(p[:2], q[:2]) for p, q in ((a, b), (b, c), (c, a)))
+        if abs(area2(a, b, c)) < 4 * SUB * longest:              # (thinner than a few pixels: nothing is promised)
+            continue
+        alphas = [rng.choice([0, 255, rng.randrange(256)]) for _ in range(3)]
+        there = covered(a, b, c, 48, 40)
+        for ref in (1, 64, 128, 200, 255):
+            r.alpha_test("gequal", ref)
+            mem.clear()
+            r.triangle(*tri, colors=[(*random_colours(rng)[0], alpha) for alpha in alphas])
+            for x, y in there:
+                exact = plane_at(a, b, c, alphas, x, y)
+                if abs(exact - (ref - Fraction(1, 2))) > Fraction(1, 32):      # (the gradients are rounded)
+                    assert (y * 48 + x in mem) == (exact > ref - Fraction(1, 2)), (n, ref, x, y, float(exact))
+                    drawn, left_out = drawn + (y * 48 + x in mem), left_out + (y * 48 + x not in mem)
+            assert set(mem) <= {y * 48 + x for x, y in there}
+    assert drawn > 5000 and left_out > 5000
+
+
+@once
+@pytest.mark.parametrize("fmt", SETUP_FORMATS)
+def test_the_product_of_three_alphas(fmt):
+    """The constant alpha, the vertices' and the texture's: 255 of any of
+    them leaves the product of the others, 0 of any makes it 0, and it is at
+    most 2 below the exact product. The vertices' colour is not touched by it."""
+    mem, model, link, r = alpha_setup(fmt, 16, 2)
+    textures = raster.Textures(r, 0x4000)
+    row = [raster.argb4444(255, 255, 255, 17 * a) for a in range(16)]
+    texture = textures.add([row, row], levels=False, format="argb4444")
+    r.texture(texture, filter=False)
+    square = [(0, 0, 0), (32, 0, 0), (0, 4, 0)]
+    for constant in (255, 128, 1, 0, 200):
+        for vertex in (255, 254, 128, 127, 1, 0):
+            for textured in (True, False):
+                for at in range(32):
+                    dict.__setitem__(mem, at, 0x1234)
+                r.blend(True, constant)
+                r.triangle(*square, colors=[(250, 130, 60, vertex)] * 3, uvs=[(0, 0), (32, 0), (0, 4)] if textured else None)
+                for x in range(16):
+                    texel = 17 * x if textured else 255
+                    alpha = (constant * (vertex + 1) >> 8) * (texel + 1) >> 8
+                    known = [part for part in (constant, vertex, texel) if part != 255]
+                    if len(known) < 2:
+                        assert alpha == (known or [255])[0]
+                    assert Fraction(constant * vertex * texel, 255 * 255) - 2 < alpha <= min(constant, vertex, texel)
+                    weight = alpha + (alpha >> 7)
+                    want = [d + ((c - d) * weight >> 8) for c, d in zip((250, 130, 60), rm.expand565(0x1234))]
+                    assert mem[x] == rm.to565(*want, 0, 0, False), (constant, vertex, textured, x)
+
+
+@once
+@pytest.mark.parametrize("fmt", SETUP_FORMATS)
+@pytest.mark.parametrize("combine", (None,) + raster.COMBINES)
+def test_one_alpha_at_all_vertices_is_a_constant_alpha(fmt, combine):
+    """In every state there is, with none, one or two textures in each combine
+    mode: colour for colour and depth for depth. With 255 that is the
+    picture without vertex alpha."""
+    rng = random.Random(f"{fmt} {combine}")
+    drawn = 0
+    for n in range(40):
+        seed, ways, vertex = rng.getrandbits(32), [], rng.choice([255, 255, 0, rng.randrange(256)])
+        for at_vertices in (False, True):
+            again = random.Random(seed)
+            mem, model, link, r = alpha_setup(fmt, 40, 30)
+            put_random_texels(link.mem_write, again, 0x4000, 5, 4, levels=True)
+            link.mem_write(0, [again.getrandbits(16) for _ in range(40 * 30)])
+            r.clear_depth(0x8000)
+            r.texture(0x4000, (32, 16), filter=again.random() < 0.6, levels=again.random() < 0.7, format=again.choice(raster.TEX_FORMATS))
+            r.trilinear(again.random() < 0.5)
+            put_random_state(r, again)
+            constant = r._blend & 0xFF
+            if not at_vertices:
+                r._set(raster.RAST_BLEND, r._blend & ~0xFF | constant * (vertex + 1) >> 8)
+            if combine:
+                r.texture2(0x4000, (8, 8), combine=combine, levels=again.random() < 0.5, trilinear=again.random() < 0.5)
+            for _ in range(3):
+                points = [(again.uniform(-10, 50), again.uniform(-10, 40), again.randrange(65536)) for _ in range(3)]
+                colours, more = random_colours(again), {}
+                if combine or again.random() < 0.5:
+                    more["uvs"], more["uvs2"] = ([(again.uniform(-60, 60), again.uniform(-60, 60)) for _ in range(3)] for _ in range(2))
+                    if again.random() < 0.5:
+                        more["ws"] = [again.uniform(1, 9) for _ in range(3)]
+                r.triangle(*points, colors=[(*colour, vertex) for colour in colours] if at_vertices else colours, **more)
+            assert bool(model.mode & rm.MODE_VERTEX_ALPHA) == at_vertices or not r.triangles
+            ways.append((dict(mem), model.depth, model.counters))
+            drawn += at_vertices and model.counters[rm.WRITTEN]
+        assert ways[0] == ways[1], (n, vertex)
+    assert drawn > 5000
+
+
+@once
+def test_where_there_is_no_vertex_alpha():
+    """The mode bit alone does nothing: not without shading, not in a list
+    of gradients, also right after a triangle that had alpha; and not in a
+    design without it, which draws such vertices opaque."""
+    tri = [(0, 0, 0), (40, 0, 0), (0, 30, 0)]
+    clear, solid = [(9, 200, 30, 0)] * 3, [(9, 200, 30)] * 3
+    mem, model, link, r = alpha_setup("unindexed")
+    r.alpha_test("gequal", 255)
+
+    def pixels(draw):
+        mem.clear()
+        draw()
+        return len(mem)
+
+    whole = pixels(lambda: r.triangle(*tri, colors=solid))
+    assert whole > 500 and pixels(lambda: r.triangle(*tri, colors=clear)) == 0
+    assert model.mode & rm.MODE_VERTEX_ALPHA
+    # A list of gradients with the bit on, straight to the register.
+    words = raster.triangle_words(*(sub(vertex) for vertex in tri), colors=solid)
+
+    def gradients():
+        link.write(raster.RAST_MODE, rm.MODE_SHADE | rm.MODE_VERTEX_ALPHA)
+        link.write_block(raster.RAST_PARAM, words)
+    assert pixels(gradients) == whole
+
+    def unshaded():
+        link.write(raster.RAST_MODE, rm.MODE_SETUP | rm.MODE_VERTEX_ALPHA)
+        link.write_block(raster.RAST_PARAM, raster.triangle_words(*(sub(vertex) for vertex in tri), fpga_setup=True))
+    assert pixels(unshaded) == whole
+    # The design that is on the board today.
+    for fmt in SETUP_FORMATS:
+        mem, model, link, r = alpha_setup(fmt, vertex_alpha=False)
+        assert model.read(rm.CAPS) == 0x020007FF and not raster.has_vertex_alpha(link)
+        r.alpha_test("gequal", 255)
+        assert pixels(lambda: r.triangle(*tri, colors=clear)) == whole and not model.read(rm.MODE) & rm.MODE_VERTEX_ALPHA
+
+
+@once
+def test_vertex_alpha_and_the_library():
+    """The words, what is refused, what vertices of both kinds make, and that
+    mip levels are drawn as ever afterwards."""
+    vert = raster.make_vertex((1, 2, 3), (0x12, 0x34, 0x56, 0x78))
+    assert raster.vertex_words(vert)[3:] == [0x1234, 0x7856]
+    assert raster.vertex_words(raster.make_vertex((1, 2, 3), (0x12, 0x34, 0x56)))[3:] == [0x1234, 0x0056]
+    tri = [(0, 0, 0), (40, 0, 0), (0, 30, 0)]
+    with_alpha, without = [(9, 200, 30, 7)] * 3, [(9, 200, 30)] * 3
+    for fmt in FORMATS:
+        mem, model, link, r = alpha_setup(fmt)
+        for wrong in (with_alpha[:2] + without[:1], [(1, 2, 3, 256)] * 3, [(1, 2, 3, -1)] * 3, [(1, 2)] * 3):
+            with pytest.raises(ValueError):
+                r.triangle(*tri, colors=wrong)
+            with pytest.raises(ValueError):
+                r.load_vertices(0, tri, colors=wrong)
+        if fmt == "pc_setup":
+            with pytest.raises(ValueError, match="pc_setup"):
+                r.triangle(*tri, colors=with_alpha)
+            continue
+        assert r.triangle(*tri, colors=with_alpha) and model.mode & rm.MODE_VERTEX_ALPHA
+        assert r.triangle(*tri, colors=without) and not model.mode & rm.MODE_VERTEX_ALPHA
+        assert r.triangle(*tri, colors=with_alpha) and r.triangle(*tri) and not model.mode & (rm.MODE_VERTEX_ALPHA | rm.MODE_SHADE)
+    # Indexed: the alpha counts if every vertex that is used has one.
+    r.load_vertices(0, tri, colors=with_alpha)
+    r.load_vertices(3, tri, colors=without)
+    for indices, on in (((0, 1, 2), True), ((0, 1, 5), False), ((3, 4, 5), False)):
+        r.draw_indexed(indices)
+        assert bool(model.mode & rm.MODE_VERTEX_ALPHA) == on and model.mode & rm.MODE_SHADE
+    # A texture's mip levels, drawn right after vertices with an alpha of 0.
+    levels = []
+    for before in (None, [(9, 200, 30, 0)] * 3):
+        mem, model, link, r = alpha_setup("indexed")
+        texture = raster.Textures(r, 0x4000).room(8)
+        link.mem_write(texture.base, range(0, 64 * 999, 999))
+        if before:
+            r.blend(True, 9)
+            r.triangle(*tri, colors=before)
+        r.make_levels(texture)
+        levels.append([mem[texture.base + at] for at in range(64 + 16 + 4 + 1)])
+        assert bool(model.mode & rm.MODE_VERTEX_ALPHA) == bool(before)
+    assert levels[0] == levels[1]

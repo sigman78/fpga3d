@@ -315,6 +315,7 @@ MODE_MORTON = 256    # the surface is in Morton order, as textures are: see Rast
 MODE_FOG = 512
 MODE_TRILINEAR = 1024
 MODE_SETUP = 2048    # triangle setup in the FPGA: the parameter list has the three vertices
+MODE_VERTEX_ALPHA = 4096  # with MODE_SHADE and triangle setup: the vertices' colours have an alpha
 CACHE_BLOCKS = 1024  # blocks of TEX_BLOCK words that the FPGA's texture cache keeps
 TEX_BLOCK = 64       # the FPGA fetches a texture 64 words at a time; a texture's address is a multiple
 MODE_TWO_TEXTURES = 8192  # with MODE_TEXTURE: a second texture on every pixel
@@ -486,21 +487,37 @@ def perspective_values(uvs, ws, wrap=None):
 
 Vertex = collections.namedtuple("Vertex", "x y z colour u v w u2 v2", defaults=(None, None))
 Vertex.__doc__ = """A vertex as the FPGA's vertex buffer holds it: x and y in sub-pixels,
-depth; (red, green, blue) or None; u and v as whole numbers of 1/65536 of a
+depth; (red, green, blue), (red, green, blue, alpha) or None; u and v as whole numbers of 1/65536 of a
 texel, or None; w, its 1/w, a whole number that is 2**31 at the near plane,
 or None; u2 and v2, for a second texture, as u and v, or None."""
 
 
+def check_colours(colours):
+    """Vertex colours: (red, green, blue), or (red, green, blue, alpha), all
+    of them the same, 0..255 each."""
+    if not all(0 <= part <= 255 for colour in colours for part in colour):
+        raise ValueError(f"colours {colours} are out of range")
+    if {len(colour) for colour in colours} not in ({3}, {4}, set()):
+        raise ValueError("vertex colours are (red, green, blue), or all of them (red, green, blue, alpha)")
+
+
+def colour_words(colour):
+    """A vertex colour's two words: red and green; alpha, if it has one, and blue."""
+    red, green, blue, alpha = (*(round(part) for part in colour), 0)[:4]
+    return [red << 8 | green, alpha << 8 | blue]
+
+
 def make_vertex(point, colour=None, uv=None, near=None, uv2=None):
     """A Vertex from a `point` (x, y, z) in sub-pixels, with its attributes:
-    `colour`, (red, green, blue), 0..255 each; `uv`, (u, v) in texels; and
+    `colour`, (red, green, blue) or (red, green, blue, alpha), 0..255 each;
+    `uv`, (u, v) in texels; and
     `near`, its 1/w, a whole number, 2**31 at most; `uv2`, with `uv`: (u, v)
     in the second texture."""
     x, y, z = point
     if not (abs(x) <= MAX_COORD and abs(y) <= MAX_COORD and 0 <= z <= 65535):
         raise ValueError(f"vertex {point} is out of range")
-    if colour is not None and not all(0 <= part <= 255 for part in colour):
-        raise ValueError(f"colour {colour} is out of range")
+    if colour is not None:
+        check_colours([colour])
     for pair in (uv, uv2):
         if pair is not None and max(abs(part) for part in pair) > (MAX_UV if near is None else MAX_UV_PERSP):
             raise ValueError(f"texture coordinates {pair} are out of range")
@@ -516,7 +533,7 @@ def vertex_words(vert):
     that has what it has."""
     words = [vert.x & M16, vert.y & M16, vert.z]
     if vert.colour is not None:
-        words += [vert.colour[0] << 8 | vert.colour[1], vert.colour[2]]
+        words += colour_words(vert.colour)
     if vert.u is not None:
         words += [vert.u & M16, (vert.u >> 16) & M16, vert.v & M16, (vert.v >> 16) & M16]
     if vert.w is not None:
@@ -722,7 +739,8 @@ def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=No
                    uvs2=None, wrap2=None):
     """The parameter words for a triangle, or None if it has no pixels.
     Vertices are (x, y, z) with x and y in sub-pixels; `colors` are three
-    (red, green, blue), 0..255 each, for a colour per vertex; `uvs` are three
+    (red, green, blue), 0..255 each, for a colour per vertex, or with
+    `fpga_setup` (red, green, blue, alpha); `uvs` are three
     (u, v) in texels, for a textured triangle; `ws` with them are the three
     distances from the eye, for perspective (`wrap`: see perspective_values);
     `mip` with them is a number for a triangle drawn with the texture's
@@ -738,7 +756,7 @@ def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=No
     does the triangle setup: the three vertices' x and y, top to bottom,
     then each attribute as it is at the top, the middle and the bottom
     vertex. Depth, one word a vertex; colour, two words a vertex (red and
-    green, then blue; depth and colour to the nearest whole number); u and
+    green, then alpha and blue; all to the nearest whole number); u and
     v, or S, T and Q, each rounded to 2**-16, two words a vertex, low half
     first. There is no word for the triangle LOD: the FPGA makes it.
 
@@ -748,8 +766,10 @@ def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=No
     for v in (a, b, c):
         if not (abs(v[0]) <= MAX_COORD and abs(v[1]) <= MAX_COORD and 0 <= v[2] <= 65535):
             raise ValueError(f"vertex {v} is out of range")
-    if colors and not all(0 <= part <= 255 for colour in colors for part in colour):
-        raise ValueError(f"colours {colors} are out of range")
+    if colors:
+        check_colours(colors)
+        if len(colors[0]) == 4 and not fpga_setup:
+            raise ValueError('a list of gradients ("pc_setup") has no words for an alpha at each vertex')
     uvs2 = uvs2 if uvs else None
     for given in (uvs, uvs2):
         if given and not all(abs(part) <= MAX_UV for uv in given for part in uv):
@@ -785,8 +805,8 @@ def triangle_words(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=No
         words = [part & M16 for vert in (a, b, c) for part in vert[:2]]
         words += [round(vert[2]) for vert in (a, b, c)]
         if colour_a:
-            for red, green, blue in (colour_a, colour_b, colour_c):
-                words += [round(red) << 8 | round(green), round(blue)]
+            for colour in (colour_a, colour_b, colour_c):
+                words += colour_words(colour)
 
         def at_vertices(one, two, three):                                                      # u, v; or S, T, Q
             for values in zip(one, two, three):
@@ -916,7 +936,7 @@ SENT_AS = {"pc_setup": "edge parameters and gradients", "unindexed": "vertices w
 
 # The capabilities that a design might not have: the name of RAST_CAPS bit n is CAPABILITIES[n].
 CAPABILITIES = ("edge_setup", "attr_setup", "indexed", "depth_state", "blend", "alpha_test", "scissor", "clamp",
-                "blend_modes", "two_textures", "second_levels")
+                "blend_modes", "two_textures", "second_levels", "vertex_alpha")
 
 Capabilities = collections.namedtuple("Capabilities", "version has max_texture cache_blocks vertices tex_block depth_words")
 Capabilities.__doc__ = """What the design on the board is and has, as capabilities(link) reads it.
@@ -1006,6 +1026,16 @@ def has_second_levels(link):
     """Whether the design on the board can draw the second texture with mip
     levels, and with trilinear filtering."""
     return "second_levels" in capabilities(link).has
+
+
+def has_vertex_alpha(link):
+    """Whether the design on the board takes an alpha at each vertex."""
+    return "vertex_alpha" in capabilities(link).has
+
+
+def has_alpha(colours):
+    """Whether these vertex colours (None: there are none) have an alpha, all of them."""
+    return bool(colours) and all(colour is not None and len(colour) == 4 for colour in colours)
 
 
 def capabilities_text(caps):
@@ -1193,8 +1223,8 @@ class Raster:
         if not verts:
             return
         has = verts[0]
-        self._set_mode((MODE_SHADE, MODE_TEXTURE, MODE_PERSP, MODE_TWO_TEXTURES),
-                       (has.colour is not None, has.u is not None, has.w is not None, has.u2 is not None))
+        self._set_mode((MODE_SHADE, MODE_TEXTURE, MODE_PERSP, MODE_TWO_TEXTURES, MODE_VERTEX_ALPHA),
+                       (has.colour is not None, has.u is not None, has.w is not None, has.u2 is not None, has_alpha([has.colour])))
         first %= VTX_COUNT
         if self._vtx_addr != first:
             self.link.write(RAST_VTX_ADDR, first)
@@ -1206,7 +1236,8 @@ class Raster:
         """Write vertices into the FPGA's vertex buffer, at indices `first`,
         `first` + 1 and so on (after 255 comes 0). `points` are (x, y, z)
         as for triangle(); `colors`, `uvs` and `ws`, if given, have one
-        entry for each: (red, green, blue), 0..255; the texture
+        entry for each: (red, green, blue), 0..255, or for all of them
+        (red, green, blue, alpha), see blend(); the texture
         coordinates, (u, v) in texels; the distance from the eye, not nearer
         than near_plane() says. A vertex stays as it is until it is written
         again, and draw_indexed() draws triangles of them. `uvs2`, with
@@ -1221,6 +1252,8 @@ class Raster:
             raise ValueError("one entry for each vertex")
         if uvs is None:
             ws = uvs2 = None
+        if colors is not None:
+            check_colours(colors)
         verts = []
         for i, (x, y, z) in enumerate(points):
             near = None
@@ -1242,8 +1275,8 @@ class Raster:
 
         What is drawn goes by the attributes that the vertices were loaded
         with: colours, the texture, perspective, the second texture (if there
-        is one: see texture2()), each if all of them have it. Without colours
-        every triangle has `color`, 16 bits.
+        is one: see texture2()), each if all of them have it, and the
+        colours' alpha too. Without colours every triangle has `color`, 16 bits.
 
         `cull`: "cw" or "ccw", for back-face culling: triangles with that
         winding on the screen (clockwise or counter-clockwise, in the order
@@ -1270,8 +1303,8 @@ class Raster:
             self._check_clamped([(vert.u2 / 65536, vert.v2 / 65536) for vert in used], self._tex2_clamp)
         if not shade:
             self._set(RAST_COLOR, color & M16)
-        self._set_mode((MODE_SHADE, MODE_TEXTURE, MODE_PERSP, MODE_MIP, MODE_TWO_TEXTURES),
-                       (shade, texture, persp, mip is not None, two))
+        self._set_mode((MODE_SHADE, MODE_TEXTURE, MODE_PERSP, MODE_MIP, MODE_TWO_TEXTURES, MODE_VERTEX_ALPHA),
+                       (shade, texture, persp, mip is not None, two, has_alpha([vert.colour for vert in used])))
         self._set(RAST_PRIM, PRIMS[topology] | {None: 0, "cw": PRIM_CULL, "ccw": PRIM_CULL | PRIM_CULL_CCW}[cull])
         words = [index | (INDEX_RESTART if at == 0 else 0) for at, index in enumerate(indices)]
         self._block(RAST_INDEX, words)
@@ -1610,7 +1643,13 @@ class Raster:
         "argb4444": see Textures.add): so a texture can say where a thing
         is solid, where it fades and where it is not there at all, and
         `alpha` fades the whole of it. The constant alpha counts for
-        alpha_test() too, also with blending off.
+        alpha_test() too, also with blending off. And times the alpha at the
+        vertices, if their colours have one, (red, green, blue, alpha): it
+        changes evenly across the triangle, for smoke, trails, soft edges,
+        things that fade with the distance. That is for a design that has it
+        (has_vertex_alpha(link); another takes them for opaque) and not
+        in the format "pc_setup". In the mode "premultiplied" the vertices'
+        colours have to be darker by as much.
 
         The FPGA reads each such pixel's place before it writes it: a
         blended pixel takes 2.3 times as long as an opaque one (2.59 clocks
@@ -1646,7 +1685,7 @@ class Raster:
         """A triangle. Vertices are (x, y, z), see the top of this file.
         `color` is one 16-bit colour for all of it; `colors` instead gives
         (red, green, blue), 0..255 each, for each vertex, and the colour
-        changes evenly in between. `uvs` gives each vertex's texture
+        changes evenly in between; or (red, green, blue, alpha), see blend(). `uvs` gives each vertex's texture
         coordinates, (u, v) in texels: the triangle then shows the texture,
         as if lit by light of its colour (white, the default, leaves the
         texture as it is). `ws` with `uvs` gives each vertex's distance from
@@ -1718,8 +1757,8 @@ class Raster:
             return True
         if colors is None:
             self._set(RAST_COLOR, color & M16)
-        self._set_mode((MODE_SHADE, MODE_TEXTURE, MODE_PERSP, MODE_MIP, MODE_TWO_TEXTURES),
-                       (colors is not None, uvs is not None, ws is not None, mip is not None, uvs2 is not None))
+        self._set_mode((MODE_SHADE, MODE_TEXTURE, MODE_PERSP, MODE_MIP, MODE_TWO_TEXTURES, MODE_VERTEX_ALPHA),
+                       (colors is not None, uvs is not None, ws is not None, mip is not None, uvs2 is not None, has_alpha(colors)))
         self.send(words)
         self._drawn = self._drawn or self.morton
         if self._pause:
@@ -2552,7 +2591,8 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
     scissoring, clamping = has_scissor(link), has_clamp(link)          #   a scissor rectangle, clamped textures,
     blend_modes = BLEND_MODES if has_blend_modes(link) else BLEND_MODES[:2]   #   more than two blend modes,
     two_textures = has_two_textures(link)                                     #   a second texture on a pixel,
-    second_levels = has_second_levels(link)                                   #   or mip levels for that
+    second_levels = has_second_levels(link)                                   #   or mip levels for that,
+    vertex_alpha = has_vertex_alpha(link)                                     #   or an alpha at each vertex
 
     class Both:
         """Register writes go to the board and to the models, and memory
@@ -2675,9 +2715,10 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
                 count = rng.randint(3, 12)
                 first = r.alloc_vertices(count)
                 has = rng.randrange(8)
+                parts = 4 if vertex_alpha and rng.random() < 0.5 else 3
                 r.load_vertices(first, [(rng.uniform(-width / 4, 1.25 * width), rng.uniform(-height / 4, 1.25 * height),
                                 rng.randrange(65536)) for _ in range(count)],
-                       colors=[[rng.randrange(256) for _ in range(3)] for _ in range(count)] if has & 1 else None,
+                       colors=[[rng.randrange(256) for _ in range(parts)] for _ in range(count)] if has & 1 else None,
                        uvs=[(rng.uniform(-100, 100), rng.uniform(-100, 100)) for _ in range(count)] if has & 2 else None,
                        ws=[rng.uniform(1.0, 8.0) for _ in range(count)] if has & 4 else None,
                        uvs2=[(rng.uniform(-60, 60), rng.uniform(-60, 60)) for _ in range(count)]
@@ -2701,7 +2742,8 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
                 if rng.random() < 0.5:
                     more["color"] = rng.getrandbits(16)
                 else:
-                    more["colors"] = [[rng.choice([0, 255, rng.randrange(256)]) for _ in range(3)] for _ in range(3)]
+                    parts = 4 if vertex_alpha and fmt != "pc_setup" and rng.random() < 0.5 else 3
+                    more["colors"] = [[rng.choice([0, 255, rng.randrange(256)]) for _ in range(parts)] for _ in range(3)]
                 r.triangle(*tri, **more)
         if slow:
             r.sync()

@@ -38,6 +38,7 @@ sentences around the terms.
 | LOD, triangle LOD | Level of detail: which mip level a pixel is drawn from, the log2 of how many texels a step of one pixel covers. The triangle LOD is one number a triangle (signed, sixteenths of a level): how dense the texture is on it, as the LOD at a reference distance. The FPGA adjusts it for each pixel's distance | "LOD base" (the library's `mip_base`, for `pc_setup`, still has that name); level, the level's base, the level's word |
 | second texture | The other of a pixel's two textures, with texture coordinates of its own, u2 and v2 (`RAST_TEX2_*`): `two-textures.md` | "light map", which is one use of it |
 | combine mode | How a pixel's two textures become one colour: modulate (their product), modulate 2x, add, add signed. Not the blend mode, which is about the framebuffer | "once", "twice" |
+| colour combine mode | How the texture's colour, or that of the two together, is combined with the vertex colour: modulate today; modulate 2x, add, add signed, decal designed (TEX-26) | (new) |
 | light map | A coarse second texture that says how much light falls on a surface, combined by modulate | (new) |
 | visit (of the texture unit) | One pass of a pixel through the texture unit, a clock each: one normally, two with trilinear filtering (one a mip level), one more for a second texture | "goes through twice" |
 | bilinear filtering | A texel is the weighted mean of the four around the sample point | a mix of four texels |
@@ -54,6 +55,7 @@ sentences around the terms.
 | additive blending | Alpha of the pixel added to what is there, saturating (`RAST_BLEND` bit 9) | adding |
 | alpha | A pixel's opacity, 0 to 255: the blend weight, and what the alpha test compares. Here the constant alpha times the texture's alpha | (unchanged) |
 | constant alpha | The alpha that is one value for everything drawn while it stands (`RAST_BLEND` bits 7:0) | (new) |
+| vertex alpha | The alpha at a triangle's vertices, interpolated for each pixel like a colour: a factor of the pixel's alpha (`RAST_MODE` bit 12, `vertex-alpha.md`) | (new) |
 | texture alpha | The alpha a texel carries, in a texture whose texel format has one | (new) |
 | capability | Something a bitstream may or may not have, with a bit of its own in `RAST_CAPS` (CMD-05): attribute setup, blending, the scissor rectangle | "what the design has" |
 | version (of the registers) | The number in `RAST_CAPS` bits 31:24: it goes up when a register, a parameter word or a command changes its meaning | (new) |

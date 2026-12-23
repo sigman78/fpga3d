@@ -184,8 +184,8 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | ATT-03 | Colour red, green, blue | 8 bits each | linear on the screen, not perspective correct (as on the Voodoo) | **Done** |
 | ATT-04 | Texture coordinates u, v | signed 16.16 texels | perspective correct with 1/w, else linear on the screen | **Done** |
 | ATT-05 | 1/w | 32 bits | linear on the screen; divides u and v per pixel | **Done** |
-| ATT-06 | Alpha | | | **Planned**: postponed on 2026-12-21, goes with the setup work of `goal-10k-tris.md` |
-| ATT-07 | Perspective-correct colour | | | **Planned**, for later, with vertex alpha (decided 2026-12-21): colour through the per-pixel division like u and v. Three more multiplier blocks, no clocks a pixel, 30 to 55 clocks of setup more; 1/w then goes with perspective, not with texture, a seventh vertex combination |
+| ATT-06 | Alpha | | | **Planned**, begun 2026-12-22: in the model and the library, not in the FPGA yet. 8 bits, linear on the screen, with shading only; no word more in a vertex. `vertex-alpha.md` |
+| ATT-07 | Perspective-correct colour | | | **Planned**, right after vertex alpha and the combine modes of `vertex-alpha.md` (decided 2026-12-22), and for the alpha too: colour through the per-pixel division like u and v. Three more multiplier blocks, no clocks a pixel, 30 to 55 clocks of setup more; 1/w then goes with perspective, not with texture, a seventh vertex combination |
 | ATT-08 | Specular colour (added after the texture) | | | **No?** |
 | ATT-09 | Fog amount per vertex | | | **No?** Fog is by depth, per pixel |
 | ATT-10 | Second set of texture coordinates u2, v2 | signed 16.16 texels | as u and v, with the same 1/w | **Done** (2026-12-22): for light maps and other mixes, `two-textures.md` |
@@ -246,14 +246,15 @@ Perspective has an effect only with texture.
 | TEX-23 | Perspective correction per pixel | **Done** | `RAST_MODE` bit 6; one division a pixel, within 1/16 texel |
 | TEX-24 | Colour combine: texture times colour (modulate) | **Done** | The only one. With a white colour it is "replace" |
 | TEX-25 | Alpha combine: constant alpha times the texture's | **Done** | |
-| TEX-26 | Other combines: add, decal by the texture's alpha, texture alpha only | **Missing** | One combine register with a few modes; the Voodoo's has many |
+| TEX-26 | Other combines of the texture with the colour: modulate 2x, add, add signed, decal by the texture's alpha | **Planned** | Decided 2026-12-22: the colour combine mode, a new register `RAST_COMBINE`, part 2 of `vertex-alpha.md` |
 | TEX-27 | Colour key on a texture | **No?** | ARGB1555 with the alpha test does it |
 | TEX-28 | Textures in the SDRAM, in Morton order, mip levels behind | **Done** | |
 | TEX-29 | Upload | **Done** | Block write to `MEM_DATA`, 150,000 words a second |
 | TEX-30 | Mip levels made | **Done** | By the library on the PC |
 | TEX-31 | Texture cache, flushed by command after a change | **Done** | `RAST_CTRL` bit 1 |
 | TEX-34 | Texture cache split in two halves, one for each texture, while two are on | **Done** | Added 2026-12-21, with TEX-02; on the board 2026-12-22. No block RAM more; one texture still has all of it. Measured on the model against a shared cache: `two-textures.md` |
-| TEX-35 | Two textures combined: modulate, modulate 2x, add, add signed | **Done** | Added 2026-12-21, with TEX-02; the two sums the same day; on the board 2026-12-22. A mix by the second texture's alpha is not in it; room is kept for it |
+| TEX-35 | Two textures combined: modulate, modulate 2x, add, add signed | **Done** | Added 2026-12-21, with TEX-02; the two sums the same day; on the board 2026-12-22. A mix by an alpha is not in it: TEX-37 |
+| TEX-37 | Two textures mixed by an alpha: the vertices' or the second texture's | **Planned** | Added 2026-12-22, part 3 of `vertex-alpha.md`. For one ground turning into another, and decals. Needs ATT-06 |
 | TEX-36 | Mip levels for the second texture | **Done** | Added 2026-12-22, on the board the same day. For detail textures, which are drawn small nearly everywhere; light maps do not need them. Its own triangle LOD (a second unit), LOD bias, fixed level and trilinear filtering. In `pc_setup` level 0 or a fixed level only. `second-texture-mip-levels.md` |
 | TEX-32 | Cube maps, 3D textures, projected textures, bump maps | **No?** | |
 
@@ -282,7 +283,7 @@ alpha test and depth test; depth write; blend; dither; write.
 | BLD-06 | Additive blending: the pixel's alpha of it added | **Done** | `RAST_BLEND` bits 10:9 = 1; stops at white |
 | BLD-07 | Alpha from: a constant | **Done** | `RAST_BLEND` bits 7:0 |
 | BLD-08 | Alpha from: the texture | **Done** | A texel format with alpha (TEX-07, TEX-08); TEX-25 |
-| BLD-09 | Alpha from: the vertices | **Planned** | ATT-06 |
+| BLD-09 | Alpha from: the vertices | **Planned** | ATT-06; begun 2026-12-22, in the model and the library. A factor beside the constant alpha and the texture's |
 | BLD-10 | Blend mode: multiplying (what is there times the pixel) | **Done** | `RAST_BLEND` bits 10:9 = 2. For light maps and shadows; the alpha is not used. In fog the second pass wants a white fog colour |
 | BLD-16 | Blend mode: premultiplied alpha (the pixel, plus what is there times the rest of its alpha) | **Done** | `RAST_BLEND` bits 10:9 = 3. The library multiplies a texture's colours by their alpha (`Textures.add(premultiplied=True)`). A pixel drawn in this mode is not put in fog (decided 2026-12-21) |
 | BLD-11 | Configurable blend factors: a source factor and a destination factor, each chosen from a list | **Missing** | The general form (`glBlendFunc`). It needs two multipliers a colour part where the four blend modes need one. Only if something wants a combination that no blend mode gives |
@@ -344,7 +345,8 @@ formats, repeat, nearest, bilinear, mip levels, trilinear, perspective correctio
 alpha test; a second texture with mip levels of its own; four blend modes (alpha, additive, multiplying, premultiplied alpha); dithering; 2D fill, box and copy; counters; a
 scissor rectangle; clamp addressing for each of u and v; a capability and version register.
 
-**Planned:** vertex alpha (ATT-06, BLD-09) and, with it, perspective-correct colour (ATT-07);
+**Planned:** vertex alpha (ATT-06, BLD-09: begun), the colour combine mode (TEX-26), two textures mixed by
+an alpha (TEX-37), then perspective-correct colour and alpha (ATT-07);
 640x480 with its depth buffer (TGT-04, DEP-07); a faster link (CMD-08); 10,000 triangles a
 frame with overlapping setup (SPD-08, SPD-09, SPD-12); more pixels a clock (SPD-10).
 
@@ -352,7 +354,7 @@ frame with overlapping setup (SPD-08, SPD-09, SPD-12); more pixels a clock (SPD-
 
 1. BLD-11: configurable blend factors, only if something needs a combination that none of
    the four blend modes gives.
-2. TEX-26: a colour combine register (add, decal, texture alpha only).
+2. (TEX-26, the colour combine mode, is planned since 2026-12-22.)
 3. DEP-08, DEP-12: depth bias, its constant and its slope-scaled term (the choices are in
    section 4).
 4. TEX-17: separate filters for enlarging and reducing.

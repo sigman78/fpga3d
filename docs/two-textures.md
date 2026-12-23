@@ -474,6 +474,7 @@ the first. A light map that is added makes nearly everything white.)
 - **A second texture unit** (TEX-33). With the split, each unit would read a half of its own.
 - **A mix by the second texture's alpha,** for decals: it needs that alpha kept and about three multipliers more.
   Bit 16 of `RAST_TEX2_SIZE` is free for it. Ways to combine a texture with the pixel's colour are TEX-26.
+  (Both designed on 2026-12-22: `vertex-alpha.md`, without a multiplier more.)
 - **A flush of one half.** Light maps that change every frame would want it. What it must not miss: a
   light map drawn as an ordinary texture can be in either half.
 - **Lit surfaces made once and kept,** which is what Quake 1's own renderer did: the wall's texture

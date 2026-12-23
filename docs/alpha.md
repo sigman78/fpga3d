@@ -1,7 +1,7 @@
 # Alpha: texel formats, the alpha test, alpha blending
 
 *2026-12-21. Built, in the model, the library and the hardware, and on the board (8 of 8 seeds
-meet 83.33 MHz). Not built: alpha per vertex. The write-ups of how it came about:
+meet 83.33 MHz). Not in the FPGA yet: alpha per vertex (`vertex-alpha.md`). The write-ups of how it came about:
 `hist/2026-12-20-alpha-blend-back.md` (blending with one alpha for everything) and
 `hist/2026-12-21-pixel-alpha.md` (an alpha for every pixel, the texel formats, the alpha test).*
 

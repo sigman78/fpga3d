@@ -1,0 +1,134 @@
+# Vertex alpha, and how the vertex colour and the textures are combined: design
+
+*2026-12-22. ATT-06, BLD-09 (part 1), TEX-26 (part 2), TEX-37 (part 3). Agreed with the user the same day. Part 1 is in the
+reference model and the library; nothing of it is in the FPGA yet. Counts of clocks and of hardware are estimates, read off the code.*
+
+## What there is today
+
+| | |
+| --- | --- |
+| A vertex's colour | Red, green, blue, 8 bits each, linear on the screen. Without shading every pixel has `RAST_COLOR` |
+| What becomes of it | One thing, fixed: the texture's colour is multiplied by it (TEX-24), after two textures have been combined (TEX-35) |
+| A pixel's alpha | The constant alpha times the first texture's. Nothing of the vertices |
+
+So a vertex colour can only darken a texture, and a thing can only fade as a whole or by its texture.
+
+## The three parts
+
+| Part | | For |
+| --- | --- | --- |
+| **1. Vertex alpha** | The vertices' colour gets an alpha, a factor of the pixel's alpha | Smoke, trails, soft edges, fading with the distance |
+| **2. The colour combine mode** | How the texture is combined with the vertex colour | Light brighter than the texture, highlights, a flash, a logo on paint |
+| **3. Two more texture combine modes** | The two textures mixed by an alpha | One ground turning into another, a decal over a wall |
+
+They are built in this order, each in the model and the library first, then in the FPGA. Part 1 is placed and on the board before the
+hardware of part 2 is begun.
+
+## What a program sees
+
+| Register | Bits | | Part |
+| --- | --- | --- | --- |
+| `RAST_MODE` +0x0C | 12 | Vertex alpha: the vertices' colours have an alpha. Counts only with shading (bit 2) and triangle setup | 1 |
+| `RAST_COMBINE` +0x84, new | 2:0 | The colour combine mode, below. 0 is what happens today | 2 |
+| | 4 | The first texture's alpha is left out of the pixel's alpha | 2 |
+| | 5 | The vertices' alpha is left out of the pixel's alpha | 3 |
+| `RAST_TEX2_SIZE` +0x7C | 16:14 | The combine mode of the two textures: bit 16 is new, 4 and 5 below | 3 |
+| `RAST_CAPS` +0x68 | 11 | The design has part 1 | 1 |
+| | 12 | The design has parts 2 and 3 | 2, 3 |
+
+**The version stays 2.** All these bits are "not kept, reads 0" now, and with them at 0 every triangle is drawn as today.
+
+**A vertex does not grow.** Alpha is the upper half of the word that has blue in its lower half (word 4 of a vertex, words 26, 28, 30 of a
+list). That half was not looked at, and the library sends 0 in it. This is why vertex alpha has a mode bit of its own: turned on by shading
+alone, every program there is would draw with an alpha of 0.
+
+**It needs shading.** For alpha alone the vertices are white. So there are no new vertex combinations: VTX-02, 04, 06, 08 and 10 can have it.
+
+**Not in `pc_setup`.** That format is obsolete, and alpha's gradients would be six words more in its list. A pixel there has a vertex
+alpha of 255. The library refuses such a triangle: it would be drawn opaque without a word.
+
+## The arithmetic
+
+255 stands for 1 everywhere, and both ends are exact.
+
+### A pixel's alpha
+
+    own   = (constant alpha * (vertices' alpha + 1)) >> 8
+    alpha = (own * (texture alpha + 1)) >> 8                  without texture: own
+
+With any two of the three at 255 it is the third exactly. The constant alpha stays a factor, and does not give way to the vertices' as
+`RAST_COLOR` does to their colour: so a cloud of smoke with an alpha at each vertex still fades as a whole by one register. The alpha test
+and blending take the result as they do now. The vertices' alpha is interpolated as red, green and blue are, to the nearest whole number.
+
+In the premultiplied blend mode (BLD-16) the alpha only says how much of what is there shows through. To fade such a thing, the
+vertices' colour has to be darker by as much.
+
+### The colour combine mode (part 2)
+
+`t` is the texture's part, or the two textures' together; `c` the vertex colour's, or `RAST_COLOR`'s; `a` the first texture's alpha.
+
+| | Mode | |
+| --- | --- | --- |
+| 0 | modulate | `(t * (c + 1)) >> 8`, as today |
+| 1 | modulate 2x | `min(255, (t * (c + 1)) >> 7)` |
+| 2 | add | `min(255, t + c)` |
+| 3 | add signed | `t + c - 128`, stopped at 0 and 255 |
+| 4 | decal | `c + (((t - c) * (a + (a >> 7))) >> 8)` |
+
+0 to 3 are the four of the two textures, with the same numbers. Decal shows the texture where it is opaque and the vertex colour where it
+is not; with it the texture's alpha is usually left out of the pixel's alpha (bit 4), or the paint round the logo would be transparent. Without
+texture there is nothing to combine, and the colour is the vertices' in every mode.
+
+### Two textures mixed by an alpha (part 3)
+
+| | Mode | |
+| --- | --- | --- |
+| 4 | mix by the vertices' alpha | `first + (((second - first) * w) >> 8)`, `w = v + (v >> 7)` of the vertices' alpha `v` |
+| 5 | mix by the second texture's alpha | the same with the second texture's alpha |
+
+An alpha of 0 is the first texture and 255 the second, exactly; it is the sum that the blend unit and the fog use. In mode 4 the vertices'
+alpha says how much of the second texture there is. Whether it *also* makes the pixel transparent is the program's choice, bit 5 of
+`RAST_COMBINE`: for a ground that is drawn opaque it does not matter.
+
+## In the hardware
+
+### Part 1
+
+- **Primitive assembly:** nothing. It copies the whole word already.
+- **Attribute setup:** one attribute more, between blue and red: red's results go where the colours were sent, so red stays the last that
+  is read. Its six words go to places 74 to 79, beyond any list. Six clocks a triangle more, only with vertex alpha on.
+- **The engine:** one interpolator more. A pixel's own colour is 32 bits wide in place of 24, in the delay line, the queue and the stages down to
+  the alpha product.
+- **The alpha product:** constant times vertices' is a product of its own, taken while the pixel waits for its texels, with a register on
+  either side. One multiplier more, and no stage more.
+
+### Parts 2 and 3
+
+- **No multiplier more.** Every mode is `base + term * weight`, as in the blend unit: the operands are chosen in front of the multiplier
+  that is there. (`two-textures.md` expected about three more for the mix.)
+- **One or two stages more** in the pixel pipeline: the choice of the operands, with the subtraction, gets a stage of its own. A pixel costs no
+  more clocks; a triangle one or two.
+
+### The risk
+
+**Timing.** The colour's product was the design's slowest path twice, each time because something was chosen in the same clock (stage 36,
+and stages 34 and 35 for two textures). So: the choice, the product and the sum each in a stage. 14 of 16 placements meet the clock now.
+
+## Decided
+
+1. **All three parts,** in this order.
+2. **Vertex alpha needs shading.**
+3. **Colour and alpha stay linear on the screen for now.** Perspective-correct colour and alpha (ATT-07) come right after this. Until then a
+   mix by the vertices' alpha moves over large triangles seen at an angle.
+4. **`pc_setup` has no vertex alpha.**
+
+Not asked, chosen here: the mode bit; the constant alpha as a factor beside the vertices'; the two bits that leave an alpha out.
+
+## The order of the work
+
+1. This design. Done.
+2. Part 1 in the reference model and the library. Done.
+3. Part 1 in the FPGA against the model, 16 placements, the board.
+4. Part 2 the same way: model and library, FPGA, board.
+5. Part 3 the same way.
+6. Then ATT-07.
