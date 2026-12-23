@@ -19,9 +19,12 @@
 //   0..5     x and y of the top vertex, the middle one, the bottom one
 //   19..21   their depths
 //   25..30   with shading: their two colour words
+//   25..42   or, with colour in perspective: C for red at the three, two words
+//            each, then for green, for blue
+//   74..79   and with vertex alpha for alpha
 //   43..48   with texture: u at the three, two words each (in perspective: S)
 //   49..54   v the same (in perspective: T)
-//   55..60   in perspective: Q the same
+//   55..60   in perspective, with texture or colour in perspective: Q the same
 //   61       nothing: the triangle LOD goes there (rast_triangle_lod.sv)
 //   62..67   with two textures: u2 at the three (in perspective: S2, by the
 //            same Q)
@@ -37,8 +40,9 @@
 //              pairs changed places)
 //   S_COPY     for the top vertex, the middle one, the bottom one: its words
 //              0 to 8 and 11 to 14 that the mode has, each to its place in
-//              the list. Without texture, or in perspective, none from 5 on.
-//   in perspective only:
+//              the list. Without texture, or in perspective, none from 5 on;
+//              with colour in perspective not 3 and 4.
+//   in perspective only (and with texture, or colour in perspective):
 //   S_W        1/w of the three
 //   S_SCALE    all three moved left a bit at a time, as long as none has
 //              bit 30 or 31 set (30 times at most): they are Q now. The
@@ -47,6 +51,10 @@
 //              its bits (it is what a floating point number does with its
 //              exponent, once for the three)
 //   S_Q        Q's six words
+//   S_COLOR    with colour in perspective: for each vertex, red, green, blue
+//              and, with vertex alpha, alpha: the part, 0 to 255, moved left
+//              20 bits, times the vertex's Q, and bits 59 to 28 of the product
+//              plus 2**27 are C
 //   S_UV       for each vertex, u, then v, and with two textures u2 and v2:
 //              its two words, times the vertex's Q, and bits 59 to 28 of
 //              the product plus 2**27 are S (or T, S2, T2): u * Q / 2**28
@@ -81,13 +89,32 @@
 //   sum        |             |          |           |          |     | sum    |
 //   the list   |             |          |           |          |     |        | <- low, and high a clock later
 //
+// S_COLOR, two clocks for each part: a product in every second clock, as fast
+// as the list takes its two words. The vertex's two colour words are in
+// `colour`: red and green from the part's clock 0 on, blue and alpha a clock
+// later. (They are asked for four clocks before the vertex begins and the clock
+// after: in S_Q for the first, in the vertex before for the others. By then
+// the parts that they take the place of have been used.)
+//
+//   t          | 0        | 1        | 2        | 3        | 4
+//   mu         |          | red      | red      | green    | green
+//   p_..       |          |          | red      | red      | green
+//   sum        |          |          |          | red      | red
+//   the list   |          |          |          |          | <- low, and high a clock later
+//
+// So a part's words are on their way for three clocks more, and where they go
+// goes along in `c1` to `c3`. S_UV's first word comes later than the last of
+// them: it can begin at once.
+//
 // A word for the list is written in the clock in which `wr` is high. `done`
 // comes after the last one, never with it. 24 clocks with depth only, 6
 // more with colours, 12 more with u and v, 12 more with u2 and v2; in
 // perspective 38 more than that (62 with two textures) and one for each bit
-// that 1/w is moved: 110 at most, 146 with two textures.
+// that 1/w is moved: 110 at most, 146 with two textures. Colour in
+// perspective: 12 more, 18 with alpha, and without texture 29 or 35 more, and
+// one for each bit that 1/w is moved.
 //
-// `indices` and the mode's four bits are held from `go` to `done`.
+// `indices` and the mode's six bits are held from `go` to `done`.
 module rast_prim_assembly #(
     parameter int unsigned IW = 8          // an index has this many bits
 ) (
@@ -97,6 +124,9 @@ module rast_prim_assembly #(
     input  logic            go,            // one clock: make the list of these three vertices
     input  logic [3*IW-1:0] indices,       // their indices, the first that came lowest
     input  logic            shade,
+    input  logic            with_alpha,    // vertex alpha,
+    input  logic            persp_color,   //   and colour in perspective: the first counts only with the second,
+                                           //   and that only with `shade` and `persp`
     input  logic            texture,
     input  logic            persp,
     input  logic            two,           // two textures: counts only with `texture`
@@ -113,16 +143,17 @@ module rast_prim_assembly #(
                                            //   to bottom have the other winding than in index order
 );
     localparam logic [6:0] P_Z = 7'd19, P_RGB = 7'd25, P_U = 7'd43, P_V = 7'd49, P_Q = 7'd55,
-                           P_U2 = 7'd62, P_V2 = 7'd68;
-    localparam logic [3:0] V_Z = 4'd2, V_B = 4'd4, V_U = 4'd5, V_V = 4'd7, V_V_HIGH = 4'd8, V_W = 4'd9,
+                           P_U2 = 7'd62, P_V2 = 7'd68,
+                           P_G = 7'd31, P_B = 7'd37, P_A = 7'd74;
+    localparam logic [3:0] V_Z = 4'd2, V_RG = 4'd3, V_B = 4'd4, V_U = 4'd5, V_V = 4'd7, V_V_HIGH = 4'd8, V_W = 4'd9,
                            V_U2 = 4'd11, V_V2 = 4'd13, V_V2_HIGH = 4'd14;
 
     typedef enum logic [3:0] {
-        S_IDLE, S_KEYS, S_COMPARE, S_ORDER, S_COPY, S_DRAIN, S_W, S_SCALE, S_Q, S_UV, S_END
+        S_IDLE, S_KEYS, S_COMPARE, S_ORDER, S_COPY, S_DRAIN, S_W, S_SCALE, S_Q, S_COLOR, S_UV, S_END
     } state_t;
 
     state_t     state;
-    logic [1:0] k;        // which vertex, from the top (S_COPY, S_Q, S_UV)
+    logic [1:0] k;        // which vertex, from the top (S_COPY, S_Q, S_COLOR, S_UV)
     logic [3:0] t;        // the step within a state; in S_COPY the word of the vertex
     logic [1:0] part;     // S_UV: which of the vertex's values: u, v, u2, v2
     logic [4:0] n;        // S_SCALE: how many bits 1/w has been moved
@@ -135,7 +166,10 @@ module rast_prim_assembly #(
     logic [2:0][1:0]  order;                // which of the three, as they came, is top, middle, bottom
 
     logic [2:0][31:0]   q;                  // 1/w, then Q, top to bottom
-    logic signed [31:0] mu;                 // u, v, u2 or v2 of the vertex at hand
+    logic signed [31:0] mu;                 // u, v, u2 or v2 of the vertex at hand, or a part of its colour
+    logic        [31:0] colour;             // S_COLOR: the vertex's red, green, alpha, blue: 8 bits each
+
+    wire in_persp = shade && persp && persp_color;     // the colours are made here, and not copied
 
     // Which word of a vertex S_COPY takes after word `t`, or that there is
     // none: 0, 1, 2; with shading 3, 4; with texture and no perspective 5
@@ -147,7 +181,7 @@ module rast_prim_assembly #(
     always_comb begin
         last_word = 1'b0;
         next_word = t + 4'd1;
-        if (t == V_Z && !shade) begin
+        if (t == V_Z && (!shade || in_persp)) begin
             next_word = V_U;
             last_word = !copy_uv;
         end
@@ -203,10 +237,34 @@ module rast_prim_assembly #(
         endcase
     end
 
+    // S_COLOR: the part at hand, and its place in the list; and the vertex's
+    // last clock. (Alpha is after blue, so that it can be left out.)
+    wire [3:0]  color_end = with_alpha ? 4'd7 : 4'd5;
+    logic [7:0] color_part;
+    logic [6:0] color_place;
+
+    always_comb begin
+        unique case (t[2:1])
+            2'd0:    {color_part, color_place} = {colour[31:24], P_RGB};
+            2'd1:    {color_part, color_place} = {colour[23:16], P_G};
+            2'd2:    {color_part, color_place} = {colour[7:0],   P_B};
+            default: {color_part, color_place} = {colour[15:8],  P_A};
+        endcase
+    end
+
+    // Where a product's two words go, on their way beside it.
+    typedef struct packed {
+        logic       there;
+        logic       high;
+        logic [6:0] place;
+    } color_t;
+
+    color_t c1, c2, c3;
+
     // ---- the vertex buffer -----------------------------------------------------------
     // What a word is asked for: a half of a vertex's key, of its 1/w, of the
-    // u, v, u2 or v2 at hand, or a word that goes into the list as it is.
-    typedef enum logic [2:0] { A_NONE, A_KEY, A_Q, A_MU, A_COPY } what_t;
+    // u, v, u2 or v2 at hand, of its colour, or a word that goes into the list as it is.
+    typedef enum logic [2:0] { A_NONE, A_KEY, A_Q, A_MU, A_COLOR, A_COPY } what_t;
 
     typedef struct packed {
         what_t      what;
@@ -252,11 +310,26 @@ module rast_prim_assembly #(
                 end
             end
             // While the middle and the bottom vertex's Q are written: the
-            // top vertex's u, three clocks before S_UV begins.
-            S_Q: begin
+            // top vertex's u, three clocks before S_UV begins; or its colour,
+            // four clocks before S_COLOR does.
+            S_Q: if (in_persp) begin
+                ask_word = V_RG + {3'd0, t[0]};
+                if (k == 2'd1) ask.what = A_COLOR;
+            end else begin
                 ask.high = (k == 2'd2);
                 ask_word = V_U + {3'd0, k == 2'd2};
                 if ((k == 2'd1 && t[0]) || (k == 2'd2 && !t[0])) ask.what = A_MU;
+            end
+            // The next vertex's colour; in the last vertex the top one's u.
+            S_COLOR: if (k != 2'd2) begin
+                ask.k    = k + 2'd1;
+                ask.high = (t == color_end - 4'd2);
+                ask_word = V_RG + {3'd0, t == color_end - 4'd2};
+                if (t == color_end - 4'd3 || t == color_end - 4'd2) ask.what = A_COLOR;
+            end else begin
+                ask.high = (t == color_end - 4'd1);
+                ask_word = V_U + {3'd0, t == color_end - 4'd1};
+                if (texture && (t == color_end - 4'd2 || t == color_end - 4'd1)) ask.what = A_MU;
             end
             // In a value's clocks 3 and 4: the value after it, and after
             // the vertex's last the next vertex's u.
@@ -291,7 +364,7 @@ module rast_prim_assembly #(
     // multiplier blocks take both numbers straight from registers: picked
     // out of the three by `k` on its way in, it was the slowest path of the
     // design in one placement of eight. It is there from the clock after
-    // `k` is, before mu is whole, and Q does not change in S_UV.
+    // `k` is, before mu is whole, and Q does not change in S_COLOR or S_UV.
     logic [31:0] mq;
 
     always_ff @(posedge clk) mq <= q[k];
@@ -320,6 +393,9 @@ module rast_prim_assembly #(
         a1    <= ask;
         a2    <= a1;
         a3    <= a2;
+        c1    <= '{there: state == S_COLOR, high: t[0], place: color_place + k2 + {6'd0, t[0]}};
+        c2    <= c1;
+        c3    <= c2;
         unique case (state)
             S_IDLE: begin
                 if (go) begin
@@ -361,14 +437,14 @@ module rast_prim_assembly #(
                     k <= k + 2'd1;
                     if (k == 2'd2) begin
                         k     <= 2'd0;
-                        state <= (texture && persp) ? S_W : S_DRAIN;
+                        state <= (persp && (texture || in_persp)) ? S_W : S_DRAIN;
                     end
                 end
             end
 
             S_DRAIN: begin
-                t <= 4'd1;
-                if (t[0]) state <= S_END;
+                t <= t + 4'd1;
+                if (t == 4'd1) state <= S_END;
             end
 
             // Six halves, and three clocks more for the last of them.
@@ -401,7 +477,24 @@ module rast_prim_assembly #(
                     if (k == 2'd2) begin
                         k      <= 2'd0;
                         part   <= 2'd0;
-                        state  <= S_UV;
+                        state  <= in_persp ? S_COLOR : S_UV;
+                    end
+                end
+            end
+
+            S_COLOR: begin
+                t <= t + 4'd1;
+                if (!t[0]) mu <= {4'd0, color_part, 20'd0};
+                if (t == color_end) begin
+                    t <= 4'd0;
+                    k <= k + 2'd1;
+                    if (k == 2'd2) begin
+                        k <= 2'd0;
+                        if (texture) state <= S_UV;
+                        else begin                     // three clocks for the last part's words
+                            t     <= 4'd15;
+                            state <= S_DRAIN;
+                        end
                     end
                 end
             end
@@ -431,6 +524,13 @@ module rast_prim_assembly #(
             default: state <= S_IDLE;
         endcase
 
+        // A colour's product (S_UV has none of its own yet).
+        if (c3.there) begin
+            put      <= 1'b1;
+            put_at   <= c3.place;
+            put_word <= c3.high ? sum[59:44] : sum[43:28];
+        end
+
         // The word in `rd_q`, to whom it belongs.
         unique case (a3.what)
             A_KEY: begin
@@ -445,6 +545,10 @@ module rast_prim_assembly #(
                 if (a3.high) mu[31:16] <= rd_q;
                 else         mu[15:0]  <= rd_q;
             end
+            A_COLOR: begin
+                if (a3.high) colour[15:0]  <= rd_q;
+                else         colour[31:16] <= rd_q;
+            end
             default: ;
         endcase
 
@@ -455,6 +559,7 @@ module rast_prim_assembly #(
             a1.what <= A_NONE;
             a2.what <= A_NONE;
             a3.what <= A_NONE;
+            {c1.there, c2.there, c3.there} <= 3'b000;
         end
     end
 

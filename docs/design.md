@@ -415,6 +415,11 @@ comes next. The price is two clocks a pixel, for triangles drawn this way; the r
 time (it is idle most of a frame). The triangle LOD is then taken as it is, and not
 half a level more as for the nearest level.
 
+**The vertices' colour** is interpolated straight across the screen, as on the graphics chips of the time. On a large triangle seen at an angle that is
+not where the texture is, so there is a quality setting (mode bit 14, indexed triangles): the colour and its alpha are then divided per pixel
+too (`rtl/rast/rast_persp_color.sv`). The reciprocal of Q is there already, so it takes a shift and a multiplier for each of the four parts, and no
+clock a pixel. A linear colour goes the same way, divided by 1. `perspective-colour.md` has all of it.
+
 **A second texture.** A pixel can take its colour from two textures, for light maps, glows, reflections or
 detail: with mode bit 13 a triangle has a second pair of texture coordinates, and `RAST_TEX2_BASE` and
 `RAST_TEX2_SIZE` say what the second texture is and how the two make one colour (their product, twice

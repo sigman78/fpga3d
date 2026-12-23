@@ -49,7 +49,6 @@ DEPTH_WORDS = 3000
 TEX_BITS = int(os.environ.get("RAST_TEX_BITS", "7"))       # the largest texture of the build under test,
 CACHE_SETS = int(os.environ.get("RAST_CACHE_SETS", "6"))   #   and its cache: 2**CACHE_SETS blocks
 BLOCK = rm.TEX_BLOCK
-PERSP_COLOR = False    # the design has no colour in perspective yet (ATT-07): nor does the model here
 # Every test's triangles are sent as edge parameters and gradients; or
 # (RAST_FORMAT=unindexed) as their three vertices, for
 # rtl/rast/rast_edge_setup.sv and rtl/rast/rast_attr_setup.sv to work those
@@ -75,7 +74,7 @@ def random_colours(rng):
 
 def setup(width, height, base):
     mem = CountingMemory()
-    model = rm.CachedRasterModel(mem, DEPTH_WORDS, TEX_BITS, sets=CACHE_SETS, perspective_color=PERSP_COLOR)
+    model = rm.CachedRasterModel(mem, DEPTH_WORDS, TEX_BITS, sets=CACHE_SETS)
     link = ModelLink(model)
     r = raster.Raster(link, base, width, height)
     r.send_as(FORMAT)
@@ -341,16 +340,16 @@ TEXTURE_SIZES = {TEX_A: [16, 8, 4, 2, 1, (16, 4), (2, 8)], TEX_B: [128, 64, 32, 
 async def registers(dut):
     bench = Bench(dut)
     await bench.start()
-    model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS, perspective_color=PERSP_COLOR)
+    model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS)
     for addr in [*range(0, 0x34, 4), rm.FOG_COLOR, rm.DEPTH, rm.BLEND, rm.ALPHA_TEST, rm.SCISSOR_MIN, rm.SCISSOR_MAX, rm.TEX2_BASE,
                  rm.TEX2_SIZE, rm.TEX_LOD, rm.COMBINE]:
         assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after reset"
     assert await bench.read(rm.SCISSOR_MIN) == 0 and await bench.read(rm.SCISSOR_MAX) == 0x04000400   # everything
 
-    # What the design is and has: version 2, the fourteen capabilities, and the
+    # What the design is and has: version 2, the fifteen capabilities, and the
     # sizes that this build was given. Read only: a write changes nothing,
     # here or anywhere else.
-    constants = {rm.CAPS: 0x02003FFF, rm.LIMITS: TEX_BITS | CACHE_SETS << 4 | 8 << 8 | 6 << 12, rm.DEPTH_WORDS_REG: DEPTH_WORDS}
+    constants = {rm.CAPS: 0x02007FFF, rm.LIMITS: TEX_BITS | CACHE_SETS << 4 | 8 << 8 | 6 << 12, rm.DEPTH_WORDS_REG: DEPTH_WORDS}
     others = [*range(0, 0x34, 4), rm.FOG_COLOR, rm.DEPTH, rm.BLEND, rm.ALPHA_TEST, rm.SCISSOR_MIN, rm.SCISSOR_MAX, rm.PRIM,
               rm.VTX_ADDR, rm.TEX2_BASE, rm.TEX2_SIZE, rm.TEX_LOD, rm.COMBINE]
     before = [await bench.read(addr) for addr in others]
@@ -361,14 +360,14 @@ async def registers(dut):
             assert await bench.read(addr) == constant, f"register {addr:#x} after writing {value:#x}"
     assert [await bench.read(addr) for addr in others] == before
     assert await bench.read(rm.DEPTH_WORDS_REG + 4) == 0
-    cached = rm.CachedRasterModel({}, DEPTH_WORDS, TEX_BITS, CACHE_SETS, perspective_color=PERSP_COLOR)
+    cached = rm.CachedRasterModel({}, DEPTH_WORDS, TEX_BITS, CACHE_SETS)
     assert all(cached.read(addr) == constant for addr, constant in constants.items())       # the model says the same
     assert await bench.read(rm.DEPTH) == 0x1FFFF      # less; a clear writes the farthest depth
     assert await bench.read(rm.BLEND) == 0xFF         # blending off; alpha 255
     assert await bench.read(rm.ALPHA_TEST) == 0x700   # always
 
     rng = random.Random(5)
-    values = ([0, 0xFFFFFFFF, 0x04000400, 0x04010401, 0x03FF03FF, 2, 1, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 1 << 17]
+    values = ([0, 0xFFFFFFFF, 0x04000400, 0x04010401, 0x03FF03FF, 2, 1, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 1 << 17]
               + [rng.getrandbits(32) for _ in range(6)])
     for value in values:
         for addr in (rm.DST_BASE, rm.DST_SIZE, rm.MODE, rm.COLOR, rm.TEX_BASE, rm.TEX_SIZE, rm.FOG_COLOR, rm.FOG_TABLE, rm.DEPTH,
@@ -386,7 +385,7 @@ async def registers(dut):
     # A reset puts every one of them back, whatever it was.
     settings = (rm.DST_BASE, rm.DST_SIZE, rm.MODE, rm.COLOR, rm.TEX_BASE, rm.TEX_SIZE, rm.FOG_COLOR, rm.DEPTH, rm.BLEND, rm.ALPHA_TEST,
                 rm.SCISSOR_MIN, rm.SCISSOR_MAX, rm.PRIM, rm.TEX2_BASE, rm.TEX2_SIZE, rm.TEX_LOD, rm.COMBINE)
-    model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS, perspective_color=PERSP_COLOR)
+    model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS)
     for value in (0xFFFFFFFF, 0x5A5A5A5A):
         for addr in settings:
             await bench.write(addr, value)
@@ -412,6 +411,7 @@ async def registers(dut):
     # 12 words more with bit 13, and only with texture.
     lengths.update({rm.MODE_TWO_TEXTURES | mode: length + (12 if mode & rm.MODE_TEXTURE else 0) for mode, length in lengths.items()})
     assert max(lengths.values()) == 74 and len(lengths) == 112
+    lengths.update({rm.MODE_PERSP_COLOR | mode: length for mode, length in lengths.items() if mode & rm.MODE_PERSP and mode & rm.MODE_SHADE})     # nothing to a list
     for mode, length in lengths.items():
         assert rm.list_length(mode) == length
         for device in (bench, model):
@@ -1668,7 +1668,7 @@ async def lists_with_two_textures(dut):
         rule.value = 1
     bench = Bench(dut, seed=9)
     await bench.start()
-    model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS, perspective_color=PERSP_COLOR)
+    model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS)
     rng = random.Random(91)
     word = lambda: rng.getrandbits(16)  # noqa: E731
     width, height = 40, 30
@@ -1696,7 +1696,8 @@ async def lists_with_two_textures(dut):
         return [part for y in ys for part in (about(width), y)]
 
     def random_mode(two=None):
-        bits = [rm.MODE_SHADE, rm.MODE_TEXTURE, rm.MODE_TEXTURE, rm.MODE_PERSP, rm.MODE_MIP, rm.MODE_SETUP, rm.MODE_VERTEX_ALPHA]
+        bits = [rm.MODE_SHADE, rm.MODE_TEXTURE, rm.MODE_TEXTURE, rm.MODE_PERSP, rm.MODE_MIP, rm.MODE_SETUP, rm.MODE_VERTEX_ALPHA,
+                rm.MODE_PERSP_COLOR]
         mode = sum({bit for bit in bits if rng.random() < 0.6})
         return mode | (rm.MODE_TWO_TEXTURES if (rng.random() < 0.7 if two is None else two) else 0)
 
@@ -2359,6 +2360,91 @@ async def vertex_alpha(dut, stall):
 
 
 @cocotb.test()
+@cocotb.parametrize(stall=[0.0, 0.4])
+async def colour_in_perspective(dut, stall):
+    """Indexed triangles with their colours in perspective (docs/perspective-colour.md): without
+    texture, with one and with two, with and without an alpha, in random states, near and far
+    vertices, some so far that a colour is stopped at 255; between triangles with linear colour, in one
+    colour, and sent on RAST_PARAM while the mode's bit is on, to which it does nothing. Two
+    triangles of a floor too. The hardware does what the model does."""
+    seen, stopped = collections.Counter(), []
+    divided = rm.perspective_colour
+
+    def watched(c, q):
+        """The model's, and it notes where the colour is stopped at 255."""
+        if (rm.perspective(c, 0, q)[0] + 128) >> 8 > 255:
+            stopped.append(q)
+        return divided(c, q)
+
+    def draw(r, rng):
+        model = r.link.model
+        r.clear_depth()
+        textures = textures_for(r)
+        ways = [(textured, kind) for textured in (0, 1, 2) for kind in ("alpha", "colour", "linear", "far", "floor", "list", "none")] * 2
+        rng.shuffle(ways)
+        for textured, kind in ways:
+            at, at2 = rng.choice(textures), rng.choice(textures)
+            r.texture(at, rng.choice(TEXTURE_SIZES[at]), filter=rng.random() < 0.5, levels=rng.random() < 0.7, format=rng.choice(raster.TEX_FORMATS))
+            r.texture2(at2, rng.choice(TEXTURE_SIZES[at2]), combine=rng.choice(raster.TEXTURE_COMBINES), format=rng.choice(raster.TEX_FORMATS),
+                       levels=rng.random() < 0.7, trilinear=rng.random() < 0.3)
+            r.trilinear(rng.random() < 0.3)
+            r.dither(rng.random() < 0.3)
+            r.depth(test=rng.random() < 0.3, write=rng.random() < 0.5)
+            r.alpha_test(rng.choice(("always", "always", "gequal", "less")), rng.choice([1, 128, 254, rng.randrange(256)]))
+            r.blend(rng.random() < 0.3, rng.choice([255, 255, 128, rng.randrange(256)]), mode=rng.choice(raster.BLEND_MODES))
+            r.color_combine(rng.choice(raster.COLOR_COMBINES), rng.choice([None, True, False]), rng.random() < 0.7)
+            assert r.perspective_color(kind != "linear") == (kind != "linear")
+            far = 10 ** rng.uniform(3, 7.5) if kind == "far" else rng.choice([1.0, 2, 8, 300])
+            points, colours = list(random_triangle(rng, r.width, r.height)), three_colours(rng)
+            ws = [rng.choice([1.0, far, rng.uniform(1, far)]) for _ in range(3)]
+            indices = [40, 41, 42]
+            if kind == "floor":
+                points = [(0, r.height, 99), (r.width, r.height, 99), (r.width * 0.4, 0, 99), (r.width * 0.6, 0, 99)]
+                colours, ws, indices = [*colours, [0, 255, 0]], [1, 1, 5, 5], [40, 41, 42, 43]
+            if kind == "far":
+                colours = [[rng.choice([255, 255, 0]) for _ in range(3)] for _ in range(3)]
+                if rng.random() < 0.7:       # an edge down pixel centres with hardly any Q at both ends: there a colour is stopped
+                    x = rng.randrange(r.width // 2) + 0.5
+                    points, ws = [(x, 0, 9), (x, r.height, 9), (r.width, rng.randrange(r.height), 9)], [far * 10, far * 10, 1.0]
+                    colours[0] = colours[1] = [255, 255, 255]
+            if kind != "colour" and rng.random() < 0.8:
+                colours = [[*colour, rng.choice([0, 255, rng.randrange(256)])] for colour in colours]
+            uvs, uvs2 = ([(rng.uniform(-60, 60), rng.uniform(-60, 60)) for _ in points] for _ in range(2))
+            before = model.counters[rm.PIXELS]
+            if kind == "list":
+                words = raster.triangle_words(*[tuple(round(16 * part) if k < 2 else part for k, part in enumerate(vertex)) for vertex in points],
+                                              colors=[colour[:3] for colour in colours], uvs=uvs if textured else None, height=r.height,
+                                              ws=[1, 2, 3] if textured else None, fpga_setup=FPGA_SETUP)
+                if not words:
+                    continue
+                r._set_mode((raster.MODE_TEXTURE, raster.MODE_TWO_TEXTURES, raster.MODE_SHADE, raster.MODE_VERTEX_ALPHA, raster.MODE_PERSP,
+                             raster.MODE_MIP, raster.MODE_PERSP_COLOR), (textured, False, True, False, True, False, True))
+                r.send(words)
+                assert not model.persp_color
+            else:
+                r.load_vertices(40, points, colors=colours if kind != "none" else None, uvs=uvs if textured else None,
+                                uvs2=uvs2 if textured == 2 else None, ws=ws)
+                r.draw_indexed(indices, "strip", color=0x5A5A)
+                assert model.persp_color == (kind not in ("linear", "none")) or model.counters[rm.PIXELS] == before
+            seen[kind, textured] += model.counters[rm.PIXELS] - before
+
+    bench = Bench(dut, stall=stall, seed=16)
+    await bench.start()
+    written = 0
+    for seed, (base, width, height) in enumerate(SURFACES):
+        rng = random.Random(400 + seed)
+        there = {base + n: rng.getrandbits(16) for n in range(width * height)}
+        rm.perspective_colour = watched
+        try:
+            written += await compare(bench, draw, base, width, height, seed=90 + seed, textures=some_textures(random.Random(seed)), words=there)
+        finally:
+            rm.perspective_colour = divided
+    assert len(seen) == 21 and min(seen.values()) > 200 and written > 5000, (written, seen)
+    dut._log.info(f"colours stopped at 255: {len(stopped)}")
+    assert len(stopped) > 10, len(stopped)
+
+
+@cocotb.test()
 async def indexed_whatever_mode_bit_11_says(dut):
     """An indexed triangle goes through triangle setup also with mode bit 11
     off, as a program has it that sends its other triangles as gradients: the second texture is then
@@ -2685,6 +2771,31 @@ async def speed(dut):
     # In perspective: the same again. The division is in every pixel's way anyhow.
     assert await fetching(lambda r, rng: textured(r, rng, persp=True), "in perspective", numbers=3) == 4
 
+    # Nor does colour in perspective cost a clock a pixel. A triangle's setup takes 12 clocks more
+    # (18 with alpha), all of them primitive assembly's; without texture 29 or 35 and one for each bit
+    # that 1/w is moved (here 0 or 1), and 6 for Q in attribute setup.
+    async def coloured(on, alpha, texture):
+        def draw(r, rng):
+            r.clear_depth()
+            r.texture(TEX_A, 16, filter=True)
+            colours = [(255, 0, 0, 9), (0, 255, 0, 255), (0, 0, 255, 0)]
+            r.perspective_color(on)
+            for three, ws in ((((0, 0), (64, 0), (0, 46)), [9, 9, 2]), (((64, 0), (64, 46), (0, 46)), [9, 2, 2])):
+                r.load_vertices(0, [(*at, 500) for at in three], colors=[colour if alpha else colour[:3] for colour in colours],
+                                ws=ws, uvs=three if texture else None)
+                r.draw_indexed([0, 1, 2])
+        r_pixels = await compare(bench, draw, 0, 64, 48, textures=some_textures(random.Random(1)))
+        assert r_pixels == pixels
+        return bench.busy_clocks
+
+    for alpha in (False, True):
+        more = await coloured(True, alpha, False) - await coloured(False, alpha, False)
+        dut._log.info(f"colour in perspective without texture{', with alpha' if alpha else ''}: {more} clocks more for two triangles")
+        assert 2 * (35 + 6 * alpha) <= more <= 2 * (35 + 6 * alpha + 6)
+        more = await coloured(True, alpha, True) - await coloured(False, alpha, True)
+        dut._log.info(f"  and with: {more} clocks more")
+        assert abs(more - 2 * (12 + 6 * alpha)) <= 24                       # (the memory's answers take 2 to 6 clocks)
+
     # And drawn from the texture's mip levels, which are in two blocks more.
     assert await fetching(lambda r, rng: textured(r, rng, uv=10, levels=True, persp=True), "with mip levels", numbers=3) in (2, 3, 4, 5, 6)
 
@@ -2779,6 +2890,7 @@ def run(tex_bits, cache_sets, only=None, way="pc_setup", blend_fifo=64):
             rtl / "rast" / "rast_edge.sv",
             rtl / "rast" / "rast_attr.sv",
             rtl / "rast" / "rast_persp.sv",
+            rtl / "rast" / "rast_persp_color.sv",
             rtl / "rast" / "rast_fog.sv",
             rtl / "rast" / "rast_blend.sv",
             rtl / "rast" / "rast_recip.sv",
@@ -2827,11 +2939,11 @@ def test_rasteriser_indexed():
 def test_rasteriser_smallest_cache():
     """Also with the smallest FIFOs in rast_blend: blended pixels are then
     read and written in batches of 8, and the unit is full most of the time."""
-    run(5, 3, blend_fifo=16, only="textured_triangles|clamped_textures|texture_sizes|texture_levels|any_parameters|what_is_cached|flushing|drawn_textures|fog|two_levels|[.]two_textures|combined|mixed|colour_combine|not_square|blended|pixel_alpha|cut_out")
+    run(5, 3, blend_fifo=16, only="textured_triangles|clamped_textures|texture_sizes|texture_levels|any_parameters|what_is_cached|flushing|drawn_textures|fog|two_levels|[.]two_textures|combined|mixed|colour_combine|colour_in_perspective|not_square|blended|pixel_alpha|cut_out")
 
 
 def test_rasteriser_as_on_the_board():
     """The sizes that rtl/vgafpga_core.sv builds: textures up to 256 a side,
     1024 blocks kept (the cache's memories are then 16 block RAMs each, and
     which one a word is in is a choice that the smaller builds do not have)."""
-    run(8, 10, only="textured_triangles|clamped_textures|scissored|texture_sizes|texture_levels|two_levels|[.]two_textures|combined|mixed|colour_combine|drawn_textures|not_square|what_is_cached")
+    run(8, 10, only="textured_triangles|clamped_textures|scissored|texture_sizes|texture_levels|two_levels|[.]two_textures|combined|mixed|colour_combine|colour_in_perspective|drawn_textures|not_square|what_is_cached")

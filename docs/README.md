@@ -18,7 +18,7 @@
 | `triangle-lod.md` | Mip level selection entirely in the FPGA (GEO-18), its arithmetic, how many bits that needs, and the unit that does it |
 | `alpha.md` | Reference, built and on the board: a pixel's alpha, the texel formats (RGB565, ARGB1555, ARGB4444), the alpha test and alpha blending; registers, arithmetic, how to use them from the library, how they are built, what they cost |
 | `vertex-alpha.md` | An alpha at each vertex (ATT-06), how the texture is combined with the vertex colour (TEX-26), and two textures mixed by an alpha (TEX-37): the design, and what was built |
-| `perspective-colour.md` | Design; in the model and the library, not in the FPGA yet: colour and alpha through the per-pixel division (ATT-07) |
+| `perspective-colour.md` | Colour and alpha through the per-pixel division (ATT-07): the design, and what it came to; on the board |
 | `timing-notes.md` | Reference, all measured: how to find the path to fix, which RTL changes raised the clock, memories of many block RAMs and the placement hook for them, running place and route, measuring congestion, and what was tried and did not work |
 | `speedup-loop.md` | Where the time of a change-check-place round goes, and the plan to shorten it |
 | `worklog.md` | Append-only log, one line per completed step |

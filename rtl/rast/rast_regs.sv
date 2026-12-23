@@ -61,6 +61,11 @@
 //                            and that of the texture at +0x78, and it
 //                            takes a clock more. The texture cache is split:
 //                            half of it for each of the two
+//                        [14] colour and alpha in perspective, with bits 2
+//                            and 6: divided per pixel like the texture
+//                            coordinates (docs/perspective-colour.md). For
+//                            indexed triangles only, with texture or
+//                            without; it does nothing to another
 //   +0x10 RAST_PARAM     write  [15:0] the next parameter word of a triangle;
 //                               the last one starts the drawing
 //                        read   [6:0] the place of the next word
@@ -224,6 +229,8 @@
 //                                [12] RAST_COMBINE (+0x84)
 //                                [13] two textures mixed by an alpha
 //                                (RAST_TEX2_SIZE bit 16)
+//                                [14] colour and alpha in perspective
+//                                (RAST_MODE bit 14)
 //   +0x6C RAST_LIMITS    sizes, each the power of two it is:
 //                        [3:0]   the largest texture's side
 //                        [7:4]   the blocks the texture cache keeps
@@ -336,11 +343,13 @@
 //    2       depth
 //    3, 4    with shading: red and green in one word, blue in the next
 //    5..8    with texture: u and v in texels, 32 bits each, low half first
-//    9, 10   with texture and perspective: 1/w, 32 bits, not signed
+//    9, 10   with texture and perspective: 1/w, 32 bits, not signed; and
+//            without texture with colour in perspective
 //   11..14   with two textures: u2 and v2, like u and v
 // The words written to RAST_VTX_DATA are those that the mode has at each
 // word, in this order: after word 2 comes word 5 if shading is off, after
-// word 8 comes word 11 if perspective is off, and a vertex ends with the last
+// word 8 comes word 11 if perspective is off, after word 4 word 9 with colour
+// in perspective and no texture, and a vertex ends with the last
 // word the mode has (2, 4, 8, 10, or 14 with two textures), or any word after
 // that one. What a vertex holds before it is written is not defined:
 // reset does not clear the vertex buffer.
@@ -348,8 +357,8 @@
 // An indexed triangle is drawn as a list of three vertices, whatever mode
 // bit 11 says: rtl/rast/rast_prim_assembly.sv (primitive assembly) makes that
 // list of three vertices in the vertex buffer (it sorts them from top to
-// bottom, and in perspective makes S, T and Q of u, v and 1/w), in 25 to 150
-// clocks from the write; then edge setup and attribute setup run and the
+// bottom, and in perspective makes S, T and Q of u, v and 1/w, and with mode
+// bit 14 the colours times Q), in 25 to 170 clocks from the write; then edge setup and attribute setup run and the
 // drawing starts, as above. A triangle with the unwanted winding is culled
 // ten clocks into edge setup, as soon as its winding is known: nothing is
 // drawn, no triangle counted. The parameter list is at its first word
@@ -413,6 +422,7 @@ module rast_regs #(
     output logic [15:0]            depth_clear, // RAST_DEPTH [15:0]: what a clear sets the depth buffer to
     output logic                   shade,
     output logic                   vtx_alpha,  // the triangle that is drawn has an alpha from its vertices
+    output logic                   persp_color, // its colour (and that alpha) are in perspective
     output logic                   dither,
     output logic                   texture,
     output logic                   filter,
@@ -487,7 +497,7 @@ module rast_regs #(
     localparam logic [7:0] A_TEX_LOD     = 8'h80;
     localparam logic [7:0] A_COMBINE     = 8'h84;
     localparam logic [7:0]  VERSION = 8'd2;            // see RAST_CAPS at the top
-    localparam logic [23:0] CAPS    = 24'h003FFF;      // all fourteen: none of them can be left out of a build
+    localparam logic [23:0] CAPS    = 24'h007FFF;      // all fifteen: none of them can be left out of a build
     localparam int unsigned COUNTERS  = 6;
 
     // The last word of the depth, of the colours, of the texture
@@ -559,6 +569,8 @@ module rast_regs #(
 
     logic       setup_on;    // mode bit 11, triangle setup: the list has the three vertices
     logic       alpha_on;    // mode bit 12, vertex alpha
+    logic       color_on;    // mode bit 14, colour in perspective: counts for indexed triangles,
+    wire        color_persp = shade && persp && color_on;     //   with shading and perspective
     logic       indexed;     // the triangle in setup is an indexed one: back-face culling is for these
 
     logic [6:0] count;   // the place in the list of the next parameter word
@@ -662,6 +674,7 @@ module rast_regs #(
         .go       (attr_go),
         .shade,
         .with_alpha(alpha_on),
+        .persp_color,
         .texture,
         .persp,
         .two      (two_tex),
@@ -737,6 +750,9 @@ module rast_regs #(
         if (rst || (start_next && no_setup)) second_lod <= LOWEST_LOD;
         else if (lod2_wr)                    second_lod <= lod2_word;
         if (start_next) vtx_alpha <= shade && alpha_on && !no_setup;      // (in time for `start`, a clock later)
+        // (Steady long before attribute setup begins, and there with `start`: the mode and `indexed`
+        // change only in the clock of a write, and that is two clocks before `start` at the latest.)
+        persp_color <= color_persp && indexed && !rst;
     end
 
     always_ff @(posedge clk) if (!rst) begin
@@ -753,7 +769,8 @@ module rast_regs #(
     // the write that starts it, and writes wait while it works).
     logic [IW-1:0] vtx_index;   // the vertex that the next word written belongs to
     logic [3:0]    vtx_word;    //   and the word within it
-    wire  [3:0]    vtx_last = texture ? (two_tex ? 4'd14 : persp ? 4'd10 : 4'd8) : shade ? 4'd4 : 4'd2;
+    wire  [3:0]    vtx_last = texture ? (two_tex ? 4'd14 : persp ? 4'd10 : 4'd8)
+                                     : color_persp ? 4'd10 : shade ? 4'd4 : 4'd2;
     logic          vtx_we;
     logic [IW+3:0] vtx_waddr;
     logic [15:0]   vtx_wdata;
@@ -794,7 +811,7 @@ module rast_regs #(
     /* verilator lint_off UNUSEDSIGNAL */
     logic [15:0]     index_word;    // (bits 8 to 14 are not looked at)
     /* verilator lint_on UNUSEDSIGNAL */
-    logic            asm_shade, asm_texture, asm_persp, asm_two;
+    logic            asm_shade, asm_texture, asm_persp, asm_two, asm_alpha, asm_color;
 
     logic        asm_go, asm_wr, asm_done, asm_swapped;
     logic [6:0]  asm_at;
@@ -809,6 +826,8 @@ module rast_regs #(
         .go      (asm_go),
         .indices (tri_indices),
         .shade   (asm_shade),
+        .with_alpha (asm_alpha),
+        .persp_color(asm_color),
         .texture (asm_texture),
         .persp   (asm_persp),
         .two     (asm_two),
@@ -912,7 +931,7 @@ module rast_regs #(
             end else begin                          // the third: a triangle
                 count      <= '0;
                 indexed <= 1'b1;
-                {asm_shade, asm_texture, asm_persp, asm_two} <= {shade, texture, persp, two_tex};
+                {asm_shade, asm_texture, asm_persp, asm_two, asm_alpha, asm_color} <= {shade, texture, persp, two_tex, alpha_on, color_on};
                 {asm_go, setting_up} <= 2'b11;
                 tri_indices     <= {index_word[IW-1:0], idx_prev, idx_first};
                 tri_odd <= strip_odd_now;
@@ -941,6 +960,7 @@ module rast_regs #(
             count       <= '0;
             setup_on    <= 1'b0;
             alpha_on    <= 1'b0;
+            color_on    <= 1'b0;
             two_tex      <= 1'b0;
             setting_up  <= 1'b0;
             indexed  <= 1'b0;
@@ -1010,7 +1030,7 @@ module rast_regs #(
                 A_MODE: begin
                     {setup_on, trilin, fog, morton, mip, persp, filter, texture, dither, shade, depth_write, depth_test}
                            <= bus_wdata[11:0];
-                    {two_tex, alpha_on} <= bus_wdata[13:12];
+                    {color_on, two_tex, alpha_on} <= bus_wdata[14:12];
                 end
                 A_DEPTH: {depth_only, depth_func, depth_clear} <= bus_wdata[19:0];
                 A_BLEND: {blend_mode, blend, alpha} <= bus_wdata[10:0];
@@ -1073,6 +1093,8 @@ module rast_regs #(
                         vtx_word <= 4'd0;
                     end else if (vtx_word == 4'd2 && !shade) begin
                         vtx_word <= 4'd5;
+                    end else if (vtx_word == 4'd4 && !texture) begin       // (colour in perspective)
+                        vtx_word <= 4'd9;
                     end else if (vtx_word == 4'd8 && !persp) begin
                         vtx_word <= 4'd11;
                     end else begin
@@ -1098,7 +1120,7 @@ module rast_regs #(
             A_CTRL:     bus_rdata = {31'd0, busy};
             A_DST_BASE: bus_rdata = 32'(dst_base);
             A_DST_SIZE: bus_rdata = {5'd0, dst_h, 5'd0, dst_w};
-            A_MODE:     bus_rdata = {18'd0, two_tex, alpha_on, setup_on, trilin, fog, morton, mip, persp, filter, texture, dither, shade,
+            A_MODE:     bus_rdata = {17'd0, color_on, two_tex, alpha_on, setup_on, trilin, fog, morton, mip, persp, filter, texture, dither, shade,
                                      depth_write, depth_test};
             A_DEPTH:    bus_rdata = {12'd0, depth_only, depth_func, depth_clear};
             A_BLEND:    bus_rdata = {21'd0, blend_mode, blend, alpha};

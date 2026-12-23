@@ -87,6 +87,10 @@ pixel whose alpha fails writes nothing, no depth either.
 **Texel format:** `RAST_TEX_SIZE` bits 10:9: 0 RGB565, 1 ARGB1555, 2 ARGB4444. It is part of
 binding a texture, like its size. (`alpha.md` has all three in full.)
 
+**Colour in perspective (ATT-07):** `RAST_MODE` bit 14, with bits 2 (shading) and 6 (perspective), for indexed triangles: the vertices' colour and
+alpha are divided per pixel as the texture coordinates are. Without texture a vertex then has 1/w after its colour. To a triangle sent on `RAST_PARAM`
+the bit does nothing. (`perspective-colour.md`.)
+
 **Texture addressing:** `RAST_TEX_SIZE` bit 11: u is clamped at the texture's edges; bit 12: v
 is. Without, the coordinate wraps around and the texture repeats. Also part of binding a
 texture.

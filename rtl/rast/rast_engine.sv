@@ -43,6 +43,9 @@
 //           division
 //   1..19   ... which takes 20 clocks (rtl/rast/rast_persp.sv), and also
 //           chooses among the texture's mip levels.
+//           Beside it the pixel's own colour: divided by the same Q with
+//           colour in perspective, else as it is
+//           (rtl/rast/rast_persp_color.sv, 22 clocks: it is there in stage 21).
 //           Everything else about the pixel waits alongside, in a
 //           small memory (rtl/common/delay_line.sv)
 //   20      u = S / Q and v = T / Q are there, in sixteenths of a texel of
@@ -219,6 +222,7 @@ module rast_engine #(
     input  logic [7:0]           alpha_ref,   //   [1] equal to, [2] greater than this
     input  logic                 shade,
     input  logic                 vtx_alpha,   // the triangle has an alpha interpolated from its vertices
+    input  logic                 persp_color, // its colour, and that alpha, are in perspective
     input  logic                 dither,
     input  logic                 texture,
     input  logic                 filter,
@@ -460,18 +464,18 @@ module rast_engine #(
     end
 
     // ---- the interpolants: the attributes across the triangle -----------------------
-    // Depth has 16 whole bits. Of red, green, blue and alpha 8 whole bits are used,
-    // so the upper byte of their parameters is left out. S, T and Q have all
-    // 32 bits: unlike a sum, a quotient's lower bits do depend on the upper
-    // bits of what went in.
+    // Depth has 16 whole bits. S, T and Q have all 32 bits, and so have red,
+    // green, blue and alpha, for colour in perspective: unlike a sum, a
+    // quotient's lower bits do depend on the upper bits of what went in.
+    // (Of a linear colour 8 whole bits are used, and the upper byte is not looked at.)
     wire row_begin = (state == S_ROW);
     wire row_add   = (state == S_ADDR);
     wire row_next  = (state == S_STEP);
 
     /* verilator lint_off UNUSEDSIGNAL */
     logic [31:0] z;           // 16.16; the fractions are needed only on the way
-    logic [23:0] r, g, b, a;  // 8.16
     /* verilator lint_on UNUSEDSIGNAL */
+    logic [31:0] r, g, b, a;  // 8.16, or in perspective: see rtl/rast/rast_persp_color.sv
     logic [31:0] s, t, q;     // see rtl/rast/rast_persp.sv
     logic [31:0] s2, t2;      // the second texture's
 
@@ -479,20 +483,20 @@ module rast_engine #(
         .clk(clk), .load(start), .start(p_z[31:0]), .per_row(p_z[63:32]), .per_px(p_z[95:64]),
         .dir(p_dir), .row_begin(row_begin), .row_add(row_add), .row_next(row_next), .extra(extra), .advance(advance), .value(z)
     );
-    rast_attr #(.W(24)) u_r (
-        .clk(clk), .load(start), .start(p_r[23:0]), .per_row(p_r[55:32]), .per_px(p_r[87:64]),
+    rast_attr #(.W(32)) u_r (
+        .clk(clk), .load(start), .start(p_r[31:0]), .per_row(p_r[63:32]), .per_px(p_r[95:64]),
         .dir(p_dir), .row_begin(row_begin), .row_add(row_add), .row_next(row_next), .extra(extra), .advance(advance), .value(r)
     );
-    rast_attr #(.W(24)) u_g (
-        .clk(clk), .load(start), .start(p_g[23:0]), .per_row(p_g[55:32]), .per_px(p_g[87:64]),
+    rast_attr #(.W(32)) u_g (
+        .clk(clk), .load(start), .start(p_g[31:0]), .per_row(p_g[63:32]), .per_px(p_g[95:64]),
         .dir(p_dir), .row_begin(row_begin), .row_add(row_add), .row_next(row_next), .extra(extra), .advance(advance), .value(g)
     );
-    rast_attr #(.W(24)) u_b (
-        .clk(clk), .load(start), .start(p_b[23:0]), .per_row(p_b[55:32]), .per_px(p_b[87:64]),
+    rast_attr #(.W(32)) u_b (
+        .clk(clk), .load(start), .start(p_b[31:0]), .per_row(p_b[63:32]), .per_px(p_b[95:64]),
         .dir(p_dir), .row_begin(row_begin), .row_add(row_add), .row_next(row_next), .extra(extra), .advance(advance), .value(b)
     );
-    rast_attr #(.W(24)) u_a (
-        .clk(clk), .load(start), .start(p_a[23:0]), .per_row(p_a[55:32]), .per_px(p_a[87:64]),
+    rast_attr #(.W(32)) u_a (
+        .clk(clk), .load(start), .start(p_a[31:0]), .per_row(p_a[63:32]), .per_px(p_a[95:64]),
         .dir(p_dir), .row_begin(row_begin), .row_add(row_add), .row_next(row_next), .extra(extra), .advance(advance), .value(a)
     );
 
@@ -526,6 +530,8 @@ module rast_engine #(
     logic signed [19:0] u_div, v_div;           // texels of the level: 16 whole bits with the sign, 4 of the fraction
     logic [3:0]  level_div;                     // the level: 0 is the texture itself
     logic [3:0]  frac_div;                      // sixteenths of the way to the next level
+    logic [4:0]  zeros_div;                     // what the pixel's colour is divided with: see below
+    logic [16:0] recip_div;
 
     // What the level is chosen by, for each texture, in registers here: they
     // come from the register block and the list, and do not change while a triangle is drawn.
@@ -554,7 +560,29 @@ module rast_engine #(
         .u    (u_div),
         .v    (v_div),
         .level(level_div),
-        .frac (frac_div)
+        .frac (frac_div),
+        .zeros(zeros_div),
+        .recip(recip_div)
+    );
+
+    // ---- the pixel's own colour -----------------------------------------------------
+    // The vertices' alpha (255 without), red, green, blue (the constant colour
+    // without shading), each through the same way whether it is linear or in
+    // perspective. What is not from the vertices is a linear number that stays the same.
+    logic [31:0] c_21;                          // there in stage 21, with what comes out of the delay line below
+
+    wire [23:0]  constant = wide(color);
+
+    rast_persp_color u_persp_color (
+        .clk,
+        .on   ({persp_color && vtx_alpha, {3{persp_color}}}),
+        .c    ({vtx_alpha ? a : {8'd0, 8'hFF, 16'd0},
+                shade ? r : {8'd0, constant[23:16], 16'd0},
+                shade ? g : {8'd0, constant[15:8],  16'd0},
+                shade ? b : {8'd0, constant[7:0],   16'd0}}),
+        .n    (zeros_div),
+        .r    (recip_div),
+        .color(c_21)
     );
 
     // ---- small sums ---------------------------------------------------------------
@@ -686,21 +714,18 @@ module rast_engine #(
     logic           pv [0:QIN];        // there is a pixel in the stage
     logic [15:0]    z_21;              // its depth
     logic [20:0]    a_21;              // its number on the surface
-    logic [31:0]    c_21;              // its own colour: the vertices' alpha (255 without), red, green, blue
     logic [2:0]     t_21;              // half the dithering pattern's number here, or 0
     logic           h_21;              // with trilinear filtering: it is here for its own level, and once more after that
     logic           last_0;            // it is here for the last time (in stage 0, for the count of pixels)
     logic           px2 [0:QIN];       // it is here for the second texture
 
-    delay_line #(.WIDTH(16 + 21 + 32 + 3 + 1), .DELAY(QIN + 1)) u_wait (
+    delay_line #(.WIDTH(16 + 21 + 3 + 1), .DELAY(QIN + 1)) u_wait (
         .clk,
         .in ({z[31:16],
               morton ? {1'b0, in_turn(px[9:0], row_now, dst_turns)} : at,
-              vtx_alpha ? a[23:16] : 8'hFF,
-              shade ? {r[23:16], g[23:16], b[23:16]} : wide(color),
               dither ? 3'(bayer(row_now[1:0], px[1:0]) >> 1) : 3'd0,
               to_up}),
-        .out({z_21, a_21, c_21, t_21, h_21})
+        .out({z_21, a_21, t_21, h_21})
     );
 
     /* verilator lint_off UNUSEDSIGNAL */

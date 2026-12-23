@@ -29,6 +29,7 @@ module tb_attr_setup #(
     input  logic         persp,
     input  logic         two,
     input  logic         with_alpha,
+    input  logic         persp_color,
     input  logic         again,       // the reciprocal is begun again just before attribute setup is started
 
     output logic         busy,
@@ -41,7 +42,7 @@ module tb_attr_setup #(
     output logic [15:0]  clocks,      // from `go` to `done`
     output logic [15:0]  attr_clocks  // of them, attribute setup
 );
-    logic shade_q, texture_q, persp_q, two_q, alpha_q, again_q;
+    logic shade_q, texture_q, persp_q, two_q, alpha_q, color_q, again_q;
 
     // ---- edge setup --------------------------------------------------------------------
     /* verilator lint_off UNUSEDSIGNAL */
@@ -94,6 +95,7 @@ module tb_attr_setup #(
         .go       (attr_go),
         .shade    (shade_q),
         .with_alpha(alpha_q),
+        .persp_color(color_q),
         .texture  (texture_q),
         .persp    (persp_q),
         .two      (two_q),
@@ -144,7 +146,7 @@ module tb_attr_setup #(
 
         if (go) begin                 // (also in the clock of the `done` before)
             list          <= first;
-            {shade_q, texture_q, persp_q, two_q, alpha_q, again_q} <= {shade, texture, persp, two, with_alpha, again};
+            {shade_q, texture_q, persp_q, two_q, alpha_q, color_q, again_q} <= {shade, texture, persp, two, with_alpha, persp_color, again};
             written       <= '0;
             bad_write     <= 1'b0;
             clocks        <= 16'd0;

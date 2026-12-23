@@ -627,6 +627,7 @@ def test_core():
             rtl / "rast" / "rast_edge.sv",
             rtl / "rast" / "rast_attr.sv",
             rtl / "rast" / "rast_persp.sv",
+            rtl / "rast" / "rast_persp_color.sv",
             rtl / "rast" / "rast_fog.sv",
             rtl / "rast" / "rast_blend.sv",
             rtl / "rast" / "rast_recip.sv",

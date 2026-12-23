@@ -65,7 +65,7 @@ does triangle setup itself and has a small vertex buffer with indexed lists, str
 | --- | --- |
 | Device | ULX3S, Lattice ECP5 LFE5U-85F; 32 MB SDRAM (16 M words of 16 bits) |
 | System clock | 83.33 MHz |
-| Size | about 27,600 LUTs placed, carries and small memories among them (17,500 as synthesised), 16,100 flip-flops, 157 of 208 block RAMs, 38 of 156 multipliers. As of 2026-12-22, two textures mixed by an alpha; the numbers here before were several features old |
+| Size | about 28,700 LUTs placed, carries and small memories among them (18,400 as synthesised), 16,900 flip-flops, 157 of 208 block RAMs, 42 of 156 multipliers. As of 2026-12-22, colour in perspective |
 | Host interface | registers over USB serial at 3 Mbaud (`command-stream.md`) |
 | Display | 640x480 at 60 Hz, DVI |
 
@@ -181,11 +181,11 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | --- | --- | --- | --- | --- |
 | ATT-01 | Position x, y | signed 12.4 pixels | | **Done** |
 | ATT-02 | Depth z | 16 bits | linear on the screen | **Done** |
-| ATT-03 | Colour red, green, blue | 8 bits each | linear on the screen, not perspective correct (as on the Voodoo) | **Done** |
+| ATT-03 | Colour red, green, blue | 8 bits each | linear on the screen (as on the Voodoo), or in perspective: ATT-07 | **Done** |
 | ATT-04 | Texture coordinates u, v | signed 16.16 texels | perspective correct with 1/w, else linear on the screen | **Done** |
 | ATT-05 | 1/w | 32 bits | linear on the screen; divides u and v per pixel | **Done** |
 | ATT-06 | Alpha | | | **Done**, on the board 2026-12-22. `RAST_MODE` bit 12, not in `pc_setup`. 8 bits, linear on the screen, with shading only; no word more in a vertex. `vertex-alpha.md` |
-| ATT-07 | Perspective-correct colour | | | **Planned**, right after vertex alpha and the combine modes of `vertex-alpha.md` (decided 2026-12-22), and for the alpha too: colour through the per-pixel division like u and v. Designed 2026-12-22: `perspective-colour.md`; an option, off at first (`RAST_MODE` bit 14). In the model and the library, not in the FPGA yet. Four more multiplier blocks (alpha too), no clocks a pixel, about 22 clocks of setup more (66 with primitive assembly's step as it is); 1/w then goes with perspective, not with texture, one more vertex combination |
+| ATT-07 | Perspective-correct colour and alpha | 8 bits each | through the per-pixel division like u and v | **Done**, on the board 2026-12-22. An option, off at first: `RAST_MODE` bit 14, with shading and perspective, for indexed triangles, with or without texture (VTX-11). No clock a pixel more; 12 clocks of setup a triangle more, 18 with alpha, and without texture 35 or 41 and one for each bit that 1/w is moved. `perspective-colour.md` |
 | ATT-08 | Specular colour (added after the texture) | | | **No?** |
 | ATT-09 | Fog amount per vertex | | | **No?** Fog is by depth, per pixel |
 | ATT-10 | Second set of texture coordinates u2, v2 | signed 16.16 texels | as u and v, with the same 1/w | **Done** (2026-12-22): for light maps and other mixes, `two-textures.md` |
@@ -207,7 +207,7 @@ a vertex format of its own:
 | VTX-10 | on | two | on | x, y, z, colour, u, v, 1/w, u2, v2 | 15 |
 | VTX-11 | on | off | on, with colour in perspective (ATT-07) | x, y, z, colour, 1/w | 7 |
 
-VTX-11 is **Planned** (in the model and the library). The other ten are **Done**, the last four with ATT-10. Without shading every pixel has the constant colour `RAST_COLOR`.
+All eleven are **Done**, VTX-07 to VTX-10 with ATT-10 and VTX-11 with ATT-07. Without shading every pixel has the constant colour `RAST_COLOR`.
 Perspective has an effect only with texture, but for VTX-11.
 
 | ID | Item | Status | Notes |
@@ -310,7 +310,7 @@ alpha test and depth test; depth write; blend; dither; write.
 | CMD-02 | Commands sent back to back without polling | **Done** | A write waits while the unit is busy |
 | CMD-03 | Busy bit | **Done** | `RAST_CTRL` bit 0 |
 | CMD-04 | Counters: triangles, pixels, pixels written, texture blocks fetched, busy clocks, cache clocks | **Done** | `RAST_TRIANGLES` and on |
-| CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (2, since `RAST_MODE` bit 11 alone is triangle setup, and no triangle LOD is sent with triangle setup or after an index) and a bit for each capability a design might lack (fourteen so far); `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
+| CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (2, since `RAST_MODE` bit 11 alone is triangle setup, and no triangle LOD is sent with triangle setup or after an index) and a bit for each capability a design might lack (fifteen so far); `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
 | CMD-06 | Several state items in one command | **Missing** | 7 bytes an item (`command-stream.md`, rough edge 5) |
 | CMD-07 | Packets, a command FIFO, display lists in the SDRAM | **Missing** | Notes in `command-stream.md`; nothing decided |
 | CMD-08 | A faster link than 3 Mbaud | **Planned** | `plan.md` phase 7. The link is what limits the triangle rate today: the FPGA is busy 9 % of the time at 17,200 triangles a second |
@@ -341,13 +341,12 @@ alpha test and depth test; depth write; blend; dither; write.
 **Done:** RGB565 targets up to 1024x1024, page flip, render to texture; 16-bit depth with
 eight functions, write switch, clear value, depth only; indexed lists, strips and fans with
 restart, culling in every submission format, single triangles, setup in the FPGA, sub-pixel
-positions, guard band; Gouraud and constant colour, alpha at the vertices; one texture of up to 256x256 in three
+positions, guard band; Gouraud and constant colour, alpha at the vertices, both linear or in perspective; one texture of up to 256x256 in three
 formats, repeat, nearest, bilinear, mip levels, trilinear, perspective correction; table fog;
 alpha test; a second texture with mip levels of its own, multiplied with the first, added or mixed by an alpha; five ways to combine a texture with the vertex colour; four blend modes (alpha, additive, multiplying, premultiplied alpha); dithering; 2D fill, box and copy; counters; a
 scissor rectangle; clamp addressing for each of u and v; a capability and version register.
 
-**Planned:** perspective-correct colour and alpha (ATT-07);
-640x480 with its depth buffer (TGT-04, DEP-07); a faster link (CMD-08); 10,000 triangles a
+**Planned:** 640x480 with its depth buffer (TGT-04, DEP-07); a faster link (CMD-08); 10,000 triangles a
 frame with overlapping setup (SPD-08, SPD-09, SPD-12); more pixels a clock (SPD-10).
 
 **Missing**, in the order proposed for the plan:

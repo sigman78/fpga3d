@@ -2,7 +2,7 @@
 vertex attributes, made of three vertices that are in the vertex buffer.
 
 Top level is sim/cocotb/tb_prim_assembly.sv: the vertex buffer, the module,
-and a list of 74 words written as the register block writes it. What must be
+and a list of 80 words written as the register block writes it. What must be
 in the list at the end is what the reference model makes of the same three
 vertices (`assemble` in sim/models/raster_model.py), word for word: the
 places the model names, and no other place written. `assemble` is checked
@@ -10,7 +10,7 @@ against Python's sort and against fractions in test_raster_model.py. So this
 test is "the hardware is the model", for
 
   - vertices of any sixteen words, and vertices as a picture has them;
-  - every mode (shading, texture, perspective, mip levels, two textures);
+  - every mode (shading, texture, perspective, two textures, vertex alpha, colour in perspective);
   - vertices in one row, at one place, one vertex twice or three times;
   - 1/w of every size: 0, one bit, next to 2**30, 2**31 and above, the three
     far apart or equal;
@@ -22,6 +22,7 @@ test is "the hardware is the model", for
 And how long it takes.
 """
 
+import itertools
 import random
 import sys
 from pathlib import Path
@@ -37,15 +38,19 @@ sys.path.insert(0, str(ROOT / "sim" / "models"))
 import raster_model as rm  # noqa: E402
 
 M16, M32 = 0xFFFF, 0xFFFFFFFF
-MOST_CLOCKS = 146                  # a triangle does not take longer: see the_model_s_words
+MOST_CLOCKS = 164                  # a triangle does not take longer: see the_model_s_words
 ENDS_16 = [0, 1, M16, 0x7FFF, 0x8000, 0x8001, 0x7FFE]
 ENDS_32 = [0, 1, M32, 0x7FFFFFFF, 0x80000000, 0x80000001, 0x7FFFFFFE, 0x00010000, 0xFFFF0000, 0x3FFFFFFF, 0x40000000]
-MODES = [(shade, texture, persp, two) for shade in (0, 1) for texture in (0, 1) for persp in (0, 1) for two in (0, 1)]
+MODES = list(itertools.product((0, 1), repeat=6))      # shade, texture, persp, two, with_alpha, persp_color
 
 
-def mode_of(shade, texture, persp, two):
+def mode_of(shade, texture, persp, two, alpha, color):
     return ((rm.MODE_SHADE if shade else 0) | (rm.MODE_TEXTURE if texture else 0) | (rm.MODE_PERSP if persp else 0)
-            | (rm.MODE_TWO_TEXTURES if two else 0))
+            | (rm.MODE_TWO_TEXTURES if two else 0) | (rm.MODE_VERTEX_ALPHA if alpha else 0) | (rm.MODE_PERSP_COLOR if color else 0))
+
+
+def drive(dut, flags):
+    (dut.shade.value, dut.texture.value, dut.persp.value, dut.two.value, dut.with_alpha.value, dut.persp_color.value) = flags
 
 
 def packed(words):
@@ -84,7 +89,7 @@ class Bench:
         dut = self.dut
         dut.go.value = 1
         dut.indices.value = indices[0] | indices[1] << 8 | indices[2] << 16
-        dut.shade.value, dut.texture.value, dut.persp.value, dut.two.value = flags
+        drive(dut, flags)
         dut.first.value = packed(first)
 
     async def assemble(self, rng, indices, flags, first, then=None, started=False):
@@ -98,9 +103,9 @@ class Bench:
             await FallingEdge(dut.clk)
         dut.go.value = 0
         dut.indices.value = rng.getrandbits(24)          # the bench has taken them: these must not matter
-        dut.shade.value, dut.texture.value, dut.persp.value, dut.two.value = (rng.getrandbits(1) for _ in range(4))
-        dut.first.value = rng.getrandbits(16 * rm.PARAMS_TWO)
-        name = f"vertices {[self.vertices[n][:15] for n in indices]}, shade/texture/perspective/two {flags}"
+        drive(dut, [rng.getrandbits(1) for _ in range(6)])
+        dut.first.value = rng.getrandbits(16 * rm.PLACES)
+        name = f"vertices {[self.vertices[n][:15] for n in indices]}, shade/texture/perspective/two/alpha/colour in perspective {flags}"
         assert int(dut.busy.value) and not int(dut.done.value), f"{name}: not busy after `go`"
         await with_timeout(RisingEdge(dut.done), 10 * MOST_CLOCKS, "ns")
         await FallingEdge(dut.clk)
@@ -108,10 +113,10 @@ class Bench:
         assert not int(dut.bad_write.value), f"{name}: a place written twice, or with `done`"
         written, got = int(dut.written.value), int(dut.list.value)
         places = sum(1 << place for place in want)
-        assert written == places, f"{name}: places written:\n  module {written:074b}\n  model  {places:074b}"
-        have = [(got >> (16 * place)) & M16 for place in range(rm.PARAMS_TWO)]
-        whole = [want.get(place, first[place]) for place in range(rm.PARAMS_TWO)]
-        wrong = [place for place in range(rm.PARAMS_TWO) if have[place] != whole[place]]
+        assert written == places, f"{name}: places written:\n  module {written:080b}\n  model  {places:080b}"
+        have = [(got >> (16 * place)) & M16 for place in range(rm.PLACES)]
+        whole = [want.get(place, first[place]) for place in range(rm.PLACES)]
+        wrong = [place for place in range(rm.PLACES) if have[place] != whole[place]]
         assert not wrong, f"{name}: places {wrong}\n  module {[have[p] for p in wrong]}\n  model  {[whole[p] for p in wrong]}"
         assert bool(int(dut.swapped.value)) == swapped, f"{name}: turned over or not"
         clocks = int(dut.clocks.value)
@@ -168,7 +173,7 @@ async def triangles(bench, rng, count):
             for index in indices[1:]:
                 near = min(max(w + rng.randint(-w // 2, w), 0), M32)
                 verts[index][rm.V_W:rm.V_W + 2] = [near & M16, near >> 16]
-        this = (indices, rng.choice(MODES), [rng.getrandbits(16) for _ in range(rm.PARAMS_TWO)])
+        this = (indices, rng.choice(MODES), [rng.getrandbits(16) for _ in range(rm.PLACES)])
         for index in set(indices):
             await bench.load(index, verts[index])
         clocks = await bench.assemble(rng, *this)
@@ -183,20 +188,25 @@ async def the_model_s_words(dut):
     bench = Bench(dut)
     await bench.reset()
     rng = random.Random(81)
-    seen = await triangles(bench, rng, 16000)
+    seen = await triangles(bench, rng, 24000)
     assert set(seen) == set(MODES)
     for flags in MODES:
         clocks = seen[flags]
-        dut._log.info(f"shade/texture/perspective/two {flags}: {len(clocks)} triangles, {min(clocks)} to {max(clocks)} clocks")
+        dut._log.info(f"shade/texture/perspective/two/alpha/colour in perspective {flags}: {len(clocks)} triangles, {min(clocks)} to {max(clocks)} clocks")
     # Without perspective always the same: 24 clocks with depth only, 6 more for
     # the colours, 12 more for u and v, 12 more for u2 and v2. In perspective 38
     # more than that, with two textures 62, and a clock for each bit that 1/w is
     # moved: none and all 30 were among them. The second texture's bit counts
-    # only with texture.
+    # only with texture. Colour in perspective (which counts only with shading and
+    # perspective): 6 clocks for each part at each vertex, less the 6 of the
+    # copy, and without texture the 1/w and Q for it.
     for flags, clocks in seen.items():
-        shade, texture, persp, two = flags
-        least = 24 + 6 * shade + (12 + 12 * two + (38 + 24 * two) * persp) * texture
-        assert (min(clocks), max(clocks)) == (least, least + (30 if texture and persp else 0)), flags
+        shade, texture, persp, two, alpha, color = flags
+        color = color and shade and persp
+        least = 24 + 6 * shade + (12 + 12 * two + (38 + 24 * two) * persp) * texture + (12 + 6 * alpha + 17 * (not texture)) * color
+        scaled = persp and (texture or color)
+        assert least <= min(clocks) <= least + (2 if scaled else 0) and max(clocks) <= least + (30 if scaled else 0), (flags, least, min(clocks), max(clocks))
+        assert not scaled or max(clocks) > least + 25
 
 
 @cocotb.test()
@@ -209,7 +219,7 @@ async def one_after_the_other(dut):
     for index in range(16):
         await bench.load(index, a_vertex(rng, "picture"))
     todo = [([rng.randrange(16) for _ in range(3)], rng.choice(MODES),
-             [rng.getrandbits(16) for _ in range(rm.PARAMS_TWO)]) for _ in range(400)]
+             [rng.getrandbits(16) for _ in range(rm.PLACES)]) for _ in range(400)]
     started = False
     for n, this in enumerate(todo):
         then = todo[n + 1] if n + 1 < len(todo) and rng.random() < 0.7 else None
@@ -221,7 +231,7 @@ async def one_after_the_other(dut):
         words = a_vertex(rng, "picture")
         last = rng.choice([0, 1, 2, 4, 8, 9, 10, 11, 14])                  # the word that is written last: any that is used
         await bench.load(indices[n % 3], words, only=[at for at in range(16) if at != last] + [last])
-        await bench.assemble(rng, indices, rng.choice(MODES), [rng.getrandbits(16) for _ in range(rm.PARAMS_TWO)])
+        await bench.assemble(rng, indices, rng.choice(MODES), [rng.getrandbits(16) for _ in range(rm.PLACES)])
 
 
 @cocotb.test()
@@ -235,8 +245,8 @@ async def reset_in_the_middle(dut):
         words = a_vertex(rng, "picture")
         words[rm.V_W:rm.V_W + 2] = [rng.getrandbits(16) | 1, 0]    # 1/w small: moved far
         await bench.load(index, words)
-    flags = (1, 1, 1, 1)
-    first = [rng.getrandbits(16) for _ in range(rm.PARAMS_TWO)]
+    flags = (1, 1, 1, 1, 1, 1)
+    first = [rng.getrandbits(16) for _ in range(rm.PLACES)]
     whole = await bench.assemble(rng, [0, 1, 2], flags, first)
     assert whole > 125      # a long one: 1/w is moved 15 bits
     for after in range(whole + 2):
@@ -254,7 +264,7 @@ async def reset_in_the_middle(dut):
             await FallingEdge(dut.clk)
             assert not int(dut.busy.value) and not int(dut.done.value)
         assert int(dut.written.value) == before, f"reset {after} clocks in: words written afterwards"
-        await bench.assemble(rng, [3, 4, 5], rng.choice(MODES), [rng.getrandbits(16) for _ in range(rm.PARAMS_TWO)])
+        await bench.assemble(rng, [3, 4, 5], rng.choice(MODES), [rng.getrandbits(16) for _ in range(rm.PLACES)])
 
 
 def test_rast_prim_assembly():

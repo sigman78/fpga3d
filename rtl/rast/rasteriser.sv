@@ -81,7 +81,7 @@ module rasteriser #(
     logic                 lod2_fixed;
     logic signed [11:0]   tex2_lod;
     logic [15:0]          second_lod;
-    logic                 vtx_alpha;
+    logic                 vtx_alpha, persp_color;
     logic [2:0]           color_combine;
     logic                 no_tex_alpha, no_vtx_alpha;
     logic [2:0]           depth_func;

@@ -60,6 +60,9 @@
 // the rasteriser then sets Q to 2**28. Otherwise up to a sixteenth of a
 // texel too small, and one part in 32768 of the result off either way.
 // The result must be below 4096 texels either way, or it wraps around.
+//
+// A pixel's colour in perspective is divided by the same Q, in
+// rtl/rast/rast_persp_color.sv, which is given n and r.
 module rast_persp (
     input  logic        clk,
 
@@ -74,7 +77,10 @@ module rast_persp (
     output logic signed [19:0] u, // 20 clocks later: sixteenths of a texel of the level
     output logic signed [19:0] v,
     output logic [3:0]  level,    // with them: 0 .. last
-    output logic [3:0]  frac      // sixteenths of the way from the pixel's own level to the next
+    output logic [3:0]  frac,     // sixteenths of the way from the pixel's own level to the next
+
+    output logic [4:0]  zeros,    // a clock later: n,
+    output logic [16:0] recip     //   and 18 clocks later: r (both from registers)
 );
     localparam int unsigned DIV = 16;   // clocks the reciprocal takes
 
@@ -126,6 +132,9 @@ module rast_persp (
     logic signed [17:0] tw [0:DIV];
 
     logic [16:0] r;
+
+    assign zeros = n_1;
+    assign recip = r;
 
     rast_recip u_recip (
         .clk     (clk),

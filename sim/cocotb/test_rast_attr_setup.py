@@ -13,7 +13,7 @@ the model", for
 
   - the triangles of test_rast_edge_setup.py (around a surface, over the whole
     range, flat, thin, any six words), each with depth only, with colour,
-    with alpha, with texture, with perspective, with two textures, in every combination;
+    with alpha, with texture, with perspective, with two textures, with colour in perspective, in every combination;
   - attributes as a picture has them, attributes at the ends of what 32 bits
     hold, and any words at all: among them many whose quotients do not fit
     32 bits, of which the low 32 must be right;
@@ -55,7 +55,7 @@ async def reset(dut):
     dut.go.value = 0
     dut.first.value = 0
     dut.height.value = 0
-    dut.shade.value = dut.texture.value = dut.persp.value = dut.two.value = dut.with_alpha.value = 0
+    dut.shade.value = dut.texture.value = dut.persp.value = dut.two.value = dut.with_alpha.value = dut.persp_color.value = 0
     dut.again.value = 0
     dut.rst.value = 1
     for _ in range(3):
@@ -69,10 +69,14 @@ def packed(words):
     return sum(word << (16 * place) for place, word in enumerate(words))
 
 
-def mode_of(shade, texture, persp, two, alpha):
+def drive(dut, flags):
+    (dut.shade.value, dut.texture.value, dut.persp.value, dut.two.value, dut.with_alpha.value, dut.persp_color.value) = flags
+
+
+def mode_of(shade, texture, persp, two, alpha, color):
     return (rm.MODE_SETUP | (rm.MODE_SHADE if shade else 0)
             | (rm.MODE_TEXTURE if texture else 0) | (rm.MODE_PERSP if persp else 0)
-            | (rm.MODE_TWO_TEXTURES if two else 0) | (rm.MODE_VERTEX_ALPHA if alpha else 0))
+            | (rm.MODE_TWO_TEXTURES if two else 0) | (rm.MODE_VERTEX_ALPHA if alpha else 0) | (rm.MODE_PERSP_COLOR if color else 0))
 
 
 def a_list(rng, verts, kind):
@@ -117,7 +121,7 @@ def wanted(words, height, mode):
         return None, 0, 0
     params, written, far = list(words), (1 << rm.P_Z) - 1, 0
     params[:rm.P_Z] = head
-    for place, values, half in rm.vertex_attrs(words, mode):
+    for place, values, half in rm.vertex_attrs(words, mode, rm.persp_color_on(mode)):
         params[place:place + 6] = rm.attr_setup_words(words[:6], head, values, half)
         written |= 0b111111 << place
         far += quotient_outside_32_bits(words[:6], values)
@@ -147,13 +151,13 @@ async def set_up(dut, rng, words, height, flags, then=None, again=False):
         dut.go.value = 1
         dut.first.value = packed(words)
         dut.height.value = height
-        dut.shade.value, dut.texture.value, dut.persp.value, dut.two.value, dut.with_alpha.value = flags
+        drive(dut, flags)
         dut.again.value = int(again)
         await FallingEdge(dut.clk)
     dut.go.value = 0
     dut.first.value = rng.getrandbits(16 * rm.PLACES)  # the bench has taken them: these must not matter
     dut.height.value = rng.getrandbits(11)
-    dut.shade.value, dut.texture.value, dut.persp.value, dut.two.value, dut.with_alpha.value = (rng.getrandbits(1) for _ in range(5))
+    drive(dut, [rng.getrandbits(1) for _ in range(6)])
     dut.again.value = rng.getrandbits(1)
     assert int(dut.busy.value) and not int(dut.done.value), f"{words}: not busy after `go`"
     await with_timeout(RisingEdge(dut.done), 10 * MOST_CLOCKS, "ns")
@@ -161,7 +165,7 @@ async def set_up(dut, rng, words, height, flags, then=None, again=False):
     assert int(dut.done.value) and not int(dut.busy.value), f"{words}: busy with `done`"
     assert not int(dut.bad_write.value), f"{words}: a place written twice, or with a `done`"
     written, got = int(dut.written.value), int(dut.list.value)
-    name = f"{words}, height {height}, shade/texture/perspective/two/alpha {flags}"
+    name = f"{words}, height {height}, shade/texture/perspective/two/alpha/colour in perspective {flags}"
     if want is None:
         assert int(dut.reject.value), f"{name}: rejected, but `reject` is low"
         assert written == 0, f"{name}: rejected, but words written: {written:080b}"
@@ -176,7 +180,7 @@ async def set_up(dut, rng, words, height, flags, then=None, again=False):
         dut.go.value = 1
         dut.first.value = packed(then[0])
         dut.height.value = then[1]
-        dut.shade.value, dut.texture.value, dut.persp.value, dut.two.value, dut.with_alpha.value = then[2]
+        drive(dut, then[2])
         dut.again.value = int(then[3])
         await FallingEdge(dut.clk)
     return want is not None, far, clocks
@@ -188,7 +192,9 @@ def triangles(rng, count):
     every kind."""
     for verts, height in cases(rng, count):
         kind = rng.choice(["picture", "picture", "ends", "level", "any"])
-        flags = tuple(rng.getrandbits(1) for _ in range(5))
+        flags = [rng.getrandbits(1) for _ in range(6)]
+        flags[5] &= flags[0] & flags[2]                  # (colour in perspective: only with shading and perspective)
+        flags = tuple(flags)
         yield a_list(rng, verts, kind), height, flags, rng.random() < 0.1
 
 
@@ -206,7 +212,7 @@ async def the_model_s_words(dut):
         some, outside, clocks = await set_up(dut, rng, words, height, flags, then=todo[n + 1] if together else None, again=again)
         if some:
             drawn += 1
-            count = 1 + ((4 if flags[4] else 3) if flags[0] else 0) + (((3 if flags[2] else 2) + (2 if flags[3] else 0)) if flags[1] else 0)
+            count = 1 + ((4 if flags[4] else 3) if flags[0] else 0) + (((3 if flags[2] else 2) + (2 if flags[3] else 0)) if flags[1] else flags[5])
             values += count
             far += outside
             seen.add(count)
@@ -229,7 +235,8 @@ async def the_model_s_words(dut):
                 assert not int(dut.busy.value) and not int(dut.done.value)
                 assert not int(dut.bad_write.value), "a word written after `done`"
     assert drawn > 8000 and nothing > 3000, (drawn, nothing)
-    # Depth; + S, T; + colour or S, T, Q; + colour, alpha or S, T, S2, T2; ...; all ten.
+    # Depth; + S, T; + colour or S, T, Q; + colour, alpha or S, T, S2, T2; ...; all ten. (Without texture and with colour in
+    # perspective: depth, colour, Q, and alpha or not.)
     assert seen == {1, 3, 4, 5, 6, 7, 8, 9, 10}, seen
     assert waited > 500 and wait_least < 40 and wait_most > 55, (waited, wait_least, wait_most)
     assert far > values // 40, f"only {far} of {values} values with a quotient outside 32 bits"
@@ -250,7 +257,7 @@ def by_hand(tri, depth, colour=None, s=None, t=None, q=None, s2=None, t2=None, j
         for vert, number in enumerate(numbers or []):
             words[place + 2 * vert], words[place + 2 * vert + 1] = number & M16, (number >> 16) & M16
     return words, (colour is not None, s is not None, q is not None, s2 is not None,
-                   colour is not None and len(colour[0]) == 4)
+                   colour is not None and len(colour[0]) == 4, 0)
 
 
 @cocotb.test()
@@ -336,7 +343,7 @@ async def reset_in_the_middle(dut):
         dut.go.value = 1
         dut.first.value = packed(words)
         dut.height.value = 48
-        dut.shade.value, dut.texture.value, dut.persp.value, dut.two.value, dut.with_alpha.value = flags
+        drive(dut, flags)
         dut.again.value = int(again)
         await FallingEdge(dut.clk)
         dut.go.value = 0

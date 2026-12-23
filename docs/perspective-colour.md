@@ -1,8 +1,9 @@
 # Perspective-correct colour and alpha: design
 
 *2026-12-22. ATT-07. Agreed with the user the same day. In the reference model and the library since then
-(`hist/2026-12-22-colour-in-perspective-model.md`), not in the FPGA yet. Counts of clocks and of hardware are
-estimates; the precision is measured (`sim/models/persp_colour_study.py`).*
+(`hist/2026-12-22-colour-in-perspective-model.md`), and in the FPGA and on the board (`hist/2026-12-22-colour-in-perspective-in-the-fpga.md`).
+The text is the design as it was agreed: its counts of clocks and of hardware are estimates, and "As built" below has the measured ones.
+The precision is measured (`sim/models/persp_colour_study.py`).*
 
 ## What is wrong today
 
@@ -82,6 +83,20 @@ have a register on either side.
 
 **Size of the delay line:** four times 18 bits have to wait for the reciprocal, where 32 bits wait today.
 
+### As built
+
+| | Estimate | Measured |
+| --- | --- | --- |
+| Clocks a pixel | none | none |
+| Setup, with texture | about 22 | 12 for the three colours, 18 with alpha; on the board 338 clocks a small triangle and 350 |
+| Setup, without texture | 15 to 45 on top of that | 35, or 41 with alpha, and one for each bit that 1/w is moved |
+| Multipliers | 4 | 4 (42 of 156) |
+| Pipeline stages | none | none (45) |
+
+It is less because the colours' words are asked for while the step before still writes, so that a vertex takes two clocks a part and no more. The dividing is a module of its own,
+`rtl/rast/rast_persp_color.sv`, and not part of `rast_persp.sv`, which gives it `n` and `r`. It keeps its own registers for the two, which is what the fan-out needed: 15 of 16
+placements meet 83.33 MHz, and the one that does not fails in attribute setup's first multiplier.
+
 ## Decided
 
 1. **Indexed triangles only.** In a list of three vertices ("unindexed") the PC would have to send `C` itself, 24 words in place of 6, and the word order would get one more
@@ -93,5 +108,5 @@ have a register on either side.
 ## The order of the work
 
 1. The reference model and the library, with tests against exact fractions. **Done** 2026-12-22.
-2. The FPGA against the model: primitive assembly and attribute setup, then the engine.
-3. 16 placements, then the board.
+2. The FPGA against the model: primitive assembly and attribute setup, then the engine. **Done** 2026-12-22.
+3. 16 placements, then the board. **Done** 2026-12-22 (seed 13, 93.00 MHz).

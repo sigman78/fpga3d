@@ -1,5 +1,5 @@
 // Simulation top for test_rast_prim_assembly.py: the vertex buffer and
-// rtl/rast/rast_prim_assembly.sv on a list of 74 words, as the register
+// rtl/rast/rast_prim_assembly.sv on a list of 80 words, as the register
 // block has them. The test writes vertices into the vertex buffer, a word a
 // clock, and with `go` gives three vertices' indices and the mode.
 //
@@ -23,22 +23,24 @@ module tb_prim_assembly #(
     input  logic            go,
     input  logic [3*IW-1:0] indices,     // taken with `go`, like the mode
     input  logic            shade,
+    input  logic            with_alpha,
+    input  logic            persp_color,
     input  logic            texture,
     input  logic            persp,
     input  logic            two,
-    input  logic [1183:0]    first,       // what the list holds before, word 0 lowest: taken with `go`
+    input  logic [1279:0]    first,       // what the list holds before, word 0 lowest: taken with `go`
 
     output logic            busy,
     output logic            done,
     output logic            swapped,
 
-    output logic [1183:0]    list,
-    output logic [73:0]     written,     // which places, since the last `go`
+    output logic [1279:0]    list,
+    output logic [79:0]     written,     // which places, since the last `go`
     output logic            bad_write,
     output logic [15:0]     clocks       // from `go` to `done`
 );
     logic [3*IW-1:0] indices_q;
-    logic            shade_q, texture_q, persp_q, two_q;
+    logic            shade_q, texture_q, persp_q, two_q, alpha_q, color_q;
 
     // ---- the vertex buffer ---------------------------------------------------------------
     logic          vtx_we_q;
@@ -75,6 +77,8 @@ module tb_prim_assembly #(
         .go      (go_q),
         .indices (indices_q),
         .shade   (shade_q),
+        .with_alpha (alpha_q),
+        .persp_color(color_q),
         .texture (texture_q),
         .persp   (persp_q),
         .two     (two_q),
@@ -113,7 +117,7 @@ module tb_prim_assembly #(
         if (go) begin
             list      <= first;
             indices_q <= indices;
-            {shade_q, texture_q, persp_q, two_q} <= {shade, texture, persp, two};
+            {shade_q, texture_q, persp_q, two_q, alpha_q, color_q} <= {shade, texture, persp, two, with_alpha, persp_color};
             written   <= '0;
             bad_write <= 1'b0;
             clocks    <= 16'd0;

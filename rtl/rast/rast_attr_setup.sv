@@ -48,6 +48,11 @@
 //   Q        words 55..60, the same without a sign          to 55..60
 //   S2, T2   words 62..67 and 68..73, like S and T          to the same places
 //
+// With `persp_color` (docs/perspective-colour.md) the colours are C, a colour
+// times 1/w, and have 32 bits a vertex, low half first, where their six words
+// go, as S and T have; and they get no half unit. Then there is Q too, with
+// texture or without.
+//
 // Colour with `shade`, and alpha with that and `with_alpha`; S and T with
 // `texture`, Q with `persp` too, S2 and T2 (the second texture's) with
 // `texture` and `two`.
@@ -86,7 +91,8 @@
 // under way, and five attributes at most are in the pipeline at once. No
 // place of the list is read after it has been written: an attribute's six
 // words go where only its own per-vertex words were, or (red) where the
-// colours were, and red is the last of the colours to be read.
+// colours were, and red is the last of the colours to be read. (In
+// perspective a colour's words are only its own.)
 //
 // A word is written in the clock in which `wr` is high; `done` comes after
 // the last one, never with it. 28 clocks from `go` to `done` with depth
@@ -120,6 +126,7 @@ module rast_attr_setup (
     // All of these stay as they are from `go` to `done`.
     input  logic        shade,     // the list has colour,
     input  logic        with_alpha, //   and with it alpha,
+    input  logic        persp_color, //   both in perspective (only with `shade` and `persp`)
     input  logic        texture,   //   S and T,
     input  logic        persp,     //   and with them Q,
     input  logic        two,       //   and with them S2 and T2
@@ -165,10 +172,10 @@ module rast_attr_setup (
             V_B:     return {1'b0, V_G};
             V_G:     return with_alpha ? {1'b0, V_A} : {1'b0, V_R};
             V_A:     return {1'b0, V_R};      // (red's results go where the colours were: it is read last)
-            V_R:     return texture ? {1'b0, V_S} : {1'b1, V_Z};
+            V_R:     return texture ? {1'b0, V_S} : persp_color ? {1'b0, V_Q} : {1'b1, V_Z};
             V_S:     return {1'b0, V_T};
             V_T:     return persp ? {1'b0, V_Q} : two ? {1'b0, V_S2} : {1'b1, V_Z};
-            V_Q:     return two ? {1'b0, V_S2} : {1'b1, V_Z};
+            V_Q:     return (two && texture) ? {1'b0, V_S2} : {1'b1, V_Z};
             V_S2:    return {1'b0, V_T2};
             default: return {1'b1, V_Z};
         endcase
@@ -178,9 +185,9 @@ module rast_attr_setup (
     function automatic logic [6:0] first_of(input value_t value);
         unique case (value)
             V_Z:     return 7'd19;
-            V_B:     return 7'd26;
-            V_G:     return 7'd25;
-            V_A:     return 7'd26;
+            V_B:     return persp_color ? 7'd37 : 7'd26;
+            V_G:     return persp_color ? 7'd31 : 7'd25;
+            V_A:     return persp_color ? 7'd74 : 7'd26;
             V_R:     return 7'd25;
             V_S:     return 7'd43;
             V_T:     return 7'd49;
@@ -206,7 +213,8 @@ module rast_attr_setup (
     endfunction
 
     function automatic logic is_wide(input value_t value);       // 32 bits a vertex, in two words
-        return value == V_S || value == V_T || value == V_Q || value == V_S2 || value == V_T2;
+        return value == V_S || value == V_T || value == V_Q || value == V_S2 || value == V_T2
+            || (persp_color && (value == V_R || value == V_G || value == V_B || value == V_A));
     endfunction
 
     logic        waiting;      // `go` has come, and the reciprocal is not there yet
@@ -235,7 +243,7 @@ module rast_attr_setup (
 
     wire in_wide = is_wide(in_value);
 
-    // In 1/65536: a whole number 16 bits up; S, T, S2 and T2 with their sign, Q without.
+    // In 1/65536: a whole number 16 bits up; S, T, S2, T2 and C with their sign, Q without.
     wire signed [32:0] whole = in_wide           ? {in_value != V_Q && word[15], word, low}
                              : in_value == V_Z   ? {1'b0, word, 16'd0}
                              : in_value == V_R || in_value == V_A ? {9'd0, word[15:8], 16'd0}

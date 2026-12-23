@@ -66,10 +66,11 @@ A place in the vertex buffer, a memory of 256 places, 16 words each, of which 11
     1     y, the same
     2     depth, 0 to 65535
     3     red in the upper half, green in the lower            (with shading)
-    4     blue in the lower half
+    4     blue in the lower half, alpha in the upper
     5, 6  u in texels, 32 bits, 16.16, signed, low half first  (with texture)
     7, 8  v, the same
-    9, 10 1/w, 32 bits, not signed                             (with texture and perspective)
+    9, 10 1/w, 32 bits, not signed                             (with texture and perspective; or without
+                                                                texture, with colour in perspective)
 
 256 vertices are 4,096 words, four block RAMs of the 208 the chip has (150 are in use).
 
@@ -100,6 +101,9 @@ For a triangle of the vertices with indices i, j, k, in the order the indices ca
    - S = u * Q / 2**28 and T = v * Q / 2**28, rounded to the nearest (halves up), the low
      32 bits. That is today's S (u/w in the PC's scale) as a whole number of 1/65536.
    - They go to places 43 to 60.
+   With colour in perspective (`RAST_MODE` bit 14, since 2026-12-22, `perspective-colour.md`) the colours are not copied
+   in step 2 but made here too: the part, 0 to 255, times 2**20 times Q / 2**28, to places 25 to 42, and alpha's to 74 to 79. 12 clocks more
+   a triangle, 18 with alpha; without texture 29 or 35, and a clock for each bit that 1/w is moved.
 5. **The triangle LOD**, which the PC sent with the triangle until 2026-12-22, goes to place 61; it is made beside edge
    setup now (`triangle-lod.md`).
 6. Then everything is as for a list in the `unindexed` format that has just got its last

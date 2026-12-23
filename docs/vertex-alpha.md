@@ -194,4 +194,4 @@ Not asked, chosen here: the mode bit; the constant alpha as a factor beside the 
 3. Part 1 in the FPGA against the model, 16 placements, the board. Done.
 4. Part 2 the same way: model and library, FPGA, board. Done.
 5. Part 3 the same way: model and library, FPGA, board. Done.
-6. Then ATT-07.
+6. Then ATT-07 (`perspective-colour.md`). Done.
