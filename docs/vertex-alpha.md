@@ -1,7 +1,7 @@
 # Vertex alpha, and how the vertex colour and the textures are combined: design
 
-*2026-12-22. ATT-06, BLD-09 (part 1), TEX-26 (part 2), TEX-37 (part 3). Agreed with the user the same day. Part 1 is
-built and on the board since that day, and so is part 2; part 3 is in the reference model and the library, not in the FPGA yet, and its counts of clocks and of hardware are estimates.*
+*2026-12-22. ATT-06, BLD-09 (part 1), TEX-26 (part 2), TEX-37 (part 3). Agreed with the user the same day. All three are
+built and on the board since that day.*
 
 ## What there is today
 
@@ -103,7 +103,7 @@ What the two leave open, said here so that model and hardware agree:
 
 ![Two textures mixed, on the model](hist/2026-12-22-two-textures-mixed-model.png)
 
-From the reference model. Above: grass and sand, mixed by an alpha at the corners of 24 squares. Below: moss on bricks by the moss's own alpha, and the same two
+From the reference model; the board's picture is the same, every pixel. Above: grass and sand, mixed by an alpha at the corners of 24 squares. Below: moss on bricks by the moss's own alpha, and the same two
 as "modulate".
 
 ## In the hardware
@@ -155,6 +155,20 @@ On the board: bricks with a vertex colour from black at the left to white at the
 logo with alpha on blue paint, as decal and as modulate; and on red paint as decal, fading out by the vertices' alpha, which the last one leaves out. Every
 pixel is the model's.
 
+Part 3, as built on 2026-12-22: the same kind of sum for the two textures, `f` the first one's part and `s` the second's.
+
+| | Term | Weight | Base |
+| --- | --- | --- | --- |
+| modulate; modulate 2x (twice the product) | f | s + 1 | 0 |
+| add | s | 256 | f |
+| add signed | s | 256 | f - 128 |
+| mix | s - f | the alpha, 0 to 256 | f |
+| one texture | any | 0 | its own |
+
+One stage more (45): the choice, the product and the sum, where there were the product and a choice among four results. No multiplier and no block RAM more; 60
+LUTs and 130 flip-flops. 14 of 16 placements meet 83.33 MHz (80.33 to 95.50, middle 88.8); the slowest paths of the two that do not are in the blitter and in the
+blend unit, and no register of the new stages is among the 20 slowest in any. No clock a pixel more than for the product of two textures.
+
 ### The risk
 
 **Timing.** The colour's product was the design's slowest path twice, each time because something was chosen in the same clock (stage 36,
@@ -179,5 +193,5 @@ Not asked, chosen here: the mode bit; the constant alpha as a factor beside the 
 2. Part 1 in the reference model and the library. Done.
 3. Part 1 in the FPGA against the model, 16 placements, the board. Done.
 4. Part 2 the same way: model and library, FPGA, board. Done.
-5. Part 3 the same way: model and library (done), FPGA, board.
+5. Part 3 the same way: model and library, FPGA, board. Done.
 6. Then ATT-07.

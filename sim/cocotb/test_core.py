@@ -448,7 +448,7 @@ async def triangles_and_rectangles(dut):
     triangles first."""
     pc = await start(dut)
     mem = Memory()
-    link = DrawLink((gfx.BLT, blit_model.BlitModel(mem)), (raster.RAST, raster_model.RasterModel(mem, texture_mix=False)))
+    link = DrawLink((gfx.BLT, blit_model.BlitModel(mem)), (raster.RAST, raster_model.RasterModel(mem)))
     g, r = gfx.Gfx(link), raster.Raster(link, fmt="pc_setup")
     await pc.write(FB_CTRL, 1)
     r.clear_depth()

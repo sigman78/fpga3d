@@ -222,6 +222,8 @@
 //                                    +0x80 bits 28 to 16)
 //                                [11] vertex alpha (RAST_MODE bit 12)
 //                                [12] RAST_COMBINE (+0x84)
+//                                [13] two textures mixed by an alpha
+//                                (RAST_TEX2_SIZE bit 16)
 //   +0x6C RAST_LIMITS    sizes, each the power of two it is:
 //                        [3:0]   the largest texture's side
 //                        [7:4]   the blocks the texture cache keeps
@@ -247,7 +249,9 @@
 //                                2 add           a + b
 //                                3 add signed    a + b - 128
 //                              rounded down, stopped at 0 and at 255
-//                        [16]  not kept, reads 0: for more combine modes
+//                        [16]  with [15:14], the combine mode: the two are
+//                              mixed, by the vertices' alpha or, with [14],
+//                              by the second texture's. [15] is nothing then
 //                        [17]  trilinear filtering of this one (RAST_MODE bit
 //                              10 is the first one's alone)
 // (+0x74 is not used: it is kept for a depth bias.)
@@ -447,7 +451,7 @@ module rast_regs #(
     output logic [1:0]             tex2_format,
     output logic [1:0]             tex2_clamp,
     output logic                   tex2_filter,  // it is filtered,
-    output logic [1:0]             tex2_combine, // how the two are combined (RAST_TEX2_SIZE [15:14]),
+    output logic [2:0]             tex2_combine, // how the two are combined (RAST_TEX2_SIZE [16:14]),
     output logic                   tex2_levels, // its mip levels follow it,
     output logic                   tex2_trilin, //   and it has trilinear filtering;
     output logic [15:0]            second_lod  // and its triangle LOD, which has no place in `params`
@@ -483,7 +487,7 @@ module rast_regs #(
     localparam logic [7:0] A_TEX_LOD     = 8'h80;
     localparam logic [7:0] A_COMBINE     = 8'h84;
     localparam logic [7:0]  VERSION = 8'd2;            // see RAST_CAPS at the top
-    localparam logic [23:0] CAPS    = 24'h001FFF;      // all thirteen: none of them can be left out of a build
+    localparam logic [23:0] CAPS    = 24'h003FFF;      // all fourteen: none of them can be left out of a build
     localparam int unsigned COUNTERS  = 6;
 
     // The last word of the depth, of the colours, of the texture
@@ -1034,7 +1038,7 @@ module rast_regs #(
                 A_TEX2_SIZE: begin
                     tex2_nu     <= side(bus_wdata[3:0]);
                     tex2_nv     <= side(bus_wdata[7:4]);
-                    {tex2_combine, tex2_filter, tex2_clamp, tex2_format, tex2_levels} <= bus_wdata[15:8];
+                    {tex2_combine, tex2_filter, tex2_clamp, tex2_format, tex2_levels} <= bus_wdata[16:8];
                     tex2_trilin <= bus_wdata[17];
                 end
                 A_PARAM: begin
@@ -1112,7 +1116,7 @@ module rast_regs #(
             A_TEX_BASE: bus_rdata = 32'(tex_base);
             A_TEX_SIZE: bus_rdata = {19'd0, tex_clamp, tex_format, tex_levels, tex_nv, tex_nu};
             A_TEX2_BASE: bus_rdata = 32'(tex2_base);
-            A_TEX2_SIZE: bus_rdata = {14'd0, tex2_trilin, 1'b0, tex2_combine, tex2_filter, tex2_clamp, tex2_format, tex2_levels,
+            A_TEX2_SIZE: bus_rdata = {14'd0, tex2_trilin, tex2_combine, tex2_filter, tex2_clamp, tex2_format, tex2_levels,
                                       tex2_nv, tex2_nu};
             A_COMBINE:  bus_rdata = {26'd0, no_vtx_alpha, no_tex_alpha, 1'b0, color_combine};
             A_TEX_LOD:  bus_rdata = {3'd0, lod2_fixed, tex2_lod, 3'd0, lod_fixed, tex_lod};

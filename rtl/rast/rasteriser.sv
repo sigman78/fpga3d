@@ -105,7 +105,8 @@ module rasteriser #(
     logic                 two_tex;                  // the second texture
     logic [AW-1:0]        tex2_base;
     logic [3:0]           tex2_nu, tex2_nv;
-    logic [1:0]           tex2_format, tex2_clamp, tex2_combine;
+    logic [1:0]           tex2_format, tex2_clamp;
+    logic [2:0]           tex2_combine;
     logic                 tex2_filter, tex2_levels, tex2_trilin;
     logic [31:0]          fetches;
 

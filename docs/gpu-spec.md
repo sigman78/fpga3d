@@ -65,7 +65,7 @@ does triangle setup itself and has a small vertex buffer with indexed lists, str
 | --- | --- |
 | Device | ULX3S, Lattice ECP5 LFE5U-85F; 32 MB SDRAM (16 M words of 16 bits) |
 | System clock | 83.33 MHz |
-| Size | about 27,300 LUTs placed, carries and small memories among them (17,500 as synthesised), 16,000 flip-flops, 157 of 208 block RAMs, 38 of 156 multipliers. As of 2026-12-22, the colour combine mode; the numbers here before were several features old |
+| Size | about 27,600 LUTs placed, carries and small memories among them (17,500 as synthesised), 16,100 flip-flops, 157 of 208 block RAMs, 38 of 156 multipliers. As of 2026-12-22, two textures mixed by an alpha; the numbers here before were several features old |
 | Host interface | registers over USB serial at 3 Mbaud (`command-stream.md`) |
 | Display | 640x480 at 60 Hz, DVI |
 
@@ -254,7 +254,7 @@ Perspective has an effect only with texture.
 | TEX-31 | Texture cache, flushed by command after a change | **Done** | `RAST_CTRL` bit 1 |
 | TEX-34 | Texture cache split in two halves, one for each texture, while two are on | **Done** | Added 2026-12-21, with TEX-02; on the board 2026-12-22. No block RAM more; one texture still has all of it. Measured on the model against a shared cache: `two-textures.md` |
 | TEX-35 | Two textures combined: modulate, modulate 2x, add, add signed | **Done** | Added 2026-12-21, with TEX-02; the two sums the same day; on the board 2026-12-22. A mix by an alpha is not in it: TEX-37 |
-| TEX-37 | Two textures mixed by an alpha: the vertices' or the second texture's | **Planned**, begun: in the model and the library since 2026-12-22, not in the FPGA yet | Added 2026-12-22, part 3 of `vertex-alpha.md`. For one ground turning into another, and decals. Needs ATT-06 |
+| TEX-37 | Two textures mixed by an alpha: the vertices' or the second texture's | **Done** | Added 2026-12-22, part 3 of `vertex-alpha.md`; on the board the same day. For one ground turning into another, and decals. Needs ATT-06 |
 | TEX-36 | Mip levels for the second texture | **Done** | Added 2026-12-22, on the board the same day. For detail textures, which are drawn small nearly everywhere; light maps do not need them. Its own triangle LOD (a second unit), LOD bias, fixed level and trilinear filtering. In `pc_setup` level 0 or a fixed level only. `second-texture-mip-levels.md` |
 | TEX-32 | Cube maps, 3D textures, projected textures, bump maps | **No?** | |
 
@@ -309,7 +309,7 @@ alpha test and depth test; depth write; blend; dither; write.
 | CMD-02 | Commands sent back to back without polling | **Done** | A write waits while the unit is busy |
 | CMD-03 | Busy bit | **Done** | `RAST_CTRL` bit 0 |
 | CMD-04 | Counters: triangles, pixels, pixels written, texture blocks fetched, busy clocks, cache clocks | **Done** | `RAST_TRIANGLES` and on |
-| CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (2, since `RAST_MODE` bit 11 alone is triangle setup, and no triangle LOD is sent with triangle setup or after an index) and a bit for each capability a design might lack (thirteen so far); `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
+| CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (2, since `RAST_MODE` bit 11 alone is triangle setup, and no triangle LOD is sent with triangle setup or after an index) and a bit for each capability a design might lack (fourteen so far); `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
 | CMD-06 | Several state items in one command | **Missing** | 7 bytes an item (`command-stream.md`, rough edge 5) |
 | CMD-07 | Packets, a command FIFO, display lists in the SDRAM | **Missing** | Notes in `command-stream.md`; nothing decided |
 | CMD-08 | A faster link than 3 Mbaud | **Planned** | `plan.md` phase 7. The link is what limits the triangle rate today: the FPGA is busy 9 % of the time at 17,200 triangles a second |
@@ -342,11 +342,10 @@ eight functions, write switch, clear value, depth only; indexed lists, strips an
 restart, culling in every submission format, single triangles, setup in the FPGA, sub-pixel
 positions, guard band; Gouraud and constant colour, alpha at the vertices; one texture of up to 256x256 in three
 formats, repeat, nearest, bilinear, mip levels, trilinear, perspective correction; table fog;
-alpha test; a second texture with mip levels of its own; five ways to combine a texture with the vertex colour; four blend modes (alpha, additive, multiplying, premultiplied alpha); dithering; 2D fill, box and copy; counters; a
+alpha test; a second texture with mip levels of its own, multiplied with the first, added or mixed by an alpha; five ways to combine a texture with the vertex colour; four blend modes (alpha, additive, multiplying, premultiplied alpha); dithering; 2D fill, box and copy; counters; a
 scissor rectangle; clamp addressing for each of u and v; a capability and version register.
 
-**Planned:** two textures mixed by
-an alpha (TEX-37), then perspective-correct colour and alpha (ATT-07);
+**Planned:** perspective-correct colour and alpha (ATT-07);
 640x480 with its depth buffer (TGT-04, DEP-07); a faster link (CMD-08); 10,000 triangles a
 frame with overlapping setup (SPD-08, SPD-09, SPD-12); more pixels a clock (SPD-10).
 
