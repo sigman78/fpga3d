@@ -29,7 +29,9 @@ rtl/video/fb_regs.sv; the addresses below must stay in step with those tables.
 
 import argparse
 import random
+import shutil
 import struct
+import subprocess
 import sys
 import time
 
@@ -96,8 +98,20 @@ class HostLinkError(Exception):
     pass
 
 
+def ask_for_the_board(port):
+    """The one board is shared with other projects: `fpga-lease` (~/.local/bin,
+    `fpga-lease --help`) knows who has it. HostLinkError if somebody else does;
+    if nobody has, it is taken for five minutes. Where there is no such
+    command, or no real port, nobody is asked."""
+    if str(port).startswith("/dev/tty") and shutil.which("fpga-lease"):
+        answer = subprocess.run(["fpga-lease", "guard"], capture_output=True, text=True)
+        if answer.returncode:
+            raise HostLinkError(answer.stderr.strip() or "fpga-lease guard failed")
+
+
 class HostLink:
     def __init__(self, port="/dev/ttyUSB0", baud=BAUD):
+        ask_for_the_board(port)
         self.ser = serial.Serial(port, baud, timeout=1.0)
         self.sent = 0        # bytes sent so far,
         self._answered = 0   #   and when the last reply had come back

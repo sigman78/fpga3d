@@ -201,10 +201,16 @@ $(BUILD)/$(TOP).config: $(BUILD)/$(TOP).json $(LPF) $(FLOORPLAN)
 $(BUILD)/$(TOP).bit: $(BUILD)/$(TOP).config
 	ecppack --compress $< $@
 
+# The board is shared with other projects: `fpga-lease` says who has it, and
+# stops this if it is somebody else (`fpga-lease --help`).
+BOARD_IS_OURS = ! command -v fpga-lease > /dev/null || fpga-lease guard
+
 prog: $(BUILD)/$(TOP).bit
+	@$(BOARD_IS_OURS)
 	openFPGALoader -b ulx3s $<
 
 flash: $(BUILD)/$(TOP).bit
+	@$(BOARD_IS_OURS)
 	openFPGALoader -b ulx3s -f $<
 
 clean:

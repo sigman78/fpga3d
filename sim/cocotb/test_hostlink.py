@@ -90,6 +90,7 @@ class SlowBoard:
 def link(monkeypatch):
     monkeypatch.setattr(hostlink.serial, "Serial", SlowBoard)
     monkeypatch.setattr(hostlink, "QUIET_S", 0)
+    monkeypatch.setattr(hostlink, "ask_for_the_board", lambda port: None)      # (no board: nobody is asked for it)
     return hostlink.HostLink()
 
 
@@ -195,3 +196,27 @@ def test_a_reply_that_comes_short(link, monkeypatch):
     monkeypatch.setattr(board, "read", answer)
     assert link.read(0x304) == 0x55667788
     assert link.read_block(0x200, 3) == [0x200, 0x201, 0x202]
+
+
+def test_the_board_is_asked_for(monkeypatch):
+    """`fpga-lease guard` before a real port is opened: what it says if
+    somebody else has the board; and nobody is asked for another port, or
+    where there is no such command."""
+    asked = []
+
+    def run(command, **_more):
+        asked.append(command)
+        return hostlink.subprocess.CompletedProcess(command, answer, "", "the board is in use by somebody\n")
+    monkeypatch.setattr(hostlink.subprocess, "run", run)
+    monkeypatch.setattr(hostlink.shutil, "which", lambda name: "/somewhere/" + name)
+    monkeypatch.setattr(hostlink.serial, "Serial", lambda *_args, **_more: pytest.fail("the port was opened"))
+    answer = 1
+    with pytest.raises(hostlink.HostLinkError, match="in use by somebody"):
+        hostlink.HostLink()
+    answer = 0
+    hostlink.ask_for_the_board("/dev/ttyUSB0")
+    assert asked == [["fpga-lease", "guard"]] * 2
+    hostlink.ask_for_the_board("socket://localhost:1")
+    monkeypatch.setattr(hostlink.shutil, "which", lambda name: None)
+    hostlink.ask_for_the_board("/dev/ttyUSB0")
+    assert len(asked) == 2

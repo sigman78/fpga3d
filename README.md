@@ -14,6 +14,7 @@ make check       # lint, Verilator sim, cocotb tests, formal proofs; tests and p
 make view        # live window with the simulated video output (needs libsdl2-dev)
 make bit         # build/top_ulx3s.bit
 make prog        # load it into the board (volatile); `make flash` writes the SPI flash
+fpga-lease       # who is using the board, and until when: other projects share it (--help)
 ```
 
 `make help` lists all targets. To call the tools directly, `source scripts/env.sh`.
