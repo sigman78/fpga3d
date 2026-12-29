@@ -101,7 +101,8 @@ at 60 frames a second with room, if the estimates hold; they are the weak part.
 Each step is useful by itself and is measured before the next:
 
 1. Hand-over in parallel and two parameter sets, so that setup overlaps drawing. No change to
-   what is worked out.
+   what is worked out. *(Done 2026-12-29: `hist/2026-12-29-setup-overlaps-drawing.md`. The three
+   parts of setup still follow one another.)*
 2. Attribute setup with a reciprocal: 1,760 clocks to about 40, the largest single gain, and
    the step that changes the definition.
 3. Edge setup.

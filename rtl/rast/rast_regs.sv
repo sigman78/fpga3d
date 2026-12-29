@@ -366,9 +366,19 @@
 //
 // Keep this in step with sw/host/raster.py and sim/models/raster_model.py.
 //
-// A write to any of these registers waits until the drawing, clearing or
-// flushing before it has finished (bus_ready stays low meanwhile), so
+// Which writes wait, and for what (bus_ready stays low meanwhile), so that
 // triangles can be sent one after another without asking. Reads never wait.
+//
+//   RAST_PARAM, RAST_PRIM, RAST_INDEX       until triangle setup is free: the triangle before it has been set up
+//                                           and its drawing has begun
+//   RAST_VTX_ADDR, RAST_VTX_DATA            until primitive assembly has read the vertices of the triangle before it
+//   every other register (the state, and    until everything before it has finished: setup, drawing, clearing,
+//   RAST_CTRL)                              flushing
+//
+// So the next triangle is set up while one is drawn, and one more waits, set
+// up, for the drawing to end; the state never changes under a triangle, and a
+// write to RAST_CTRL (0 will do) still waits for everything. `busy` is the
+// whole: the 2D accelerator and the PC's memory accesses wait for that.
 // After reset: 320x240 at address 0, depth test and depth write on.
 module rast_regs #(
     parameter int unsigned WIDTH  = 320,   // of the surface after reset
@@ -387,6 +397,7 @@ module rast_regs #(
     input  logic                   bus_valid,  // already qualified with this target's address range
     input  logic                   bus_write,
     input  logic [7:0]             bus_addr,
+    input  logic [1:0]             bus_kind,   // with the address: what a write to it waits for (rtl/rast/rast_write_kind.sv)
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic [31:0]            bus_wdata,
     /* verilator lint_on UNUSEDSIGNAL */
@@ -402,7 +413,7 @@ module rast_regs #(
     output logic                   busy,       // from the clock after the write that started it,
                                                //   until the clock after `working` has ended
 
-    output logic                   start,      // one clock: draw the triangle in `params`
+    output logic                   start,      // one clock: draw the triangle in `params`, which has another's words soon after
     output logic                   clear,      // one clock: clear the depth buffer
     output logic                   tex_flush,  // one clock: flush the texture cache
     output logic [16*PARAMS-1:0]   params,     // word k is params[16*k +: 16]
@@ -586,7 +597,7 @@ module rast_regs #(
     logic        param_we;
     logic [6:0]  param_at;
     logic [15:0] param_word;
-    logic        start_next;   // the last word has been taken: `start` in the next clock
+    logic        start_next;   // the list is complete and the engine free: `start` in the next clock
 
     // A list of three vertices: the last word starts the triangle setup, not
     // the drawing. Edge setup comes first. It reads the vertex positions from
@@ -600,9 +611,15 @@ module rast_regs #(
     // reciprocal: edge setup says when it knows the area, about 140 clocks
     // before its `done`, and the reciprocal is made in that time.) Its own
     // `done` comes after its last word, so that word is in the list when
-    // `start` follows two clocks later.
+    // `start` follows, three clocks later at the earliest.
+    //
+    // All that goes on while the triangle before is drawn: the engine takes
+    // what it needs of the list with `start`. `waiting` says that the list
+    // has a triangle that is ready; it is given to the engine once that and everything
+    // behind it is empty (`drawing` is off).
+    logic        waiting;      // from a list's completion until the clock before `start`
     logic        edge_go;      // the last word of a list of three vertices has been taken
-    logic        setting_up;   // from that clock to the last setup's `done`: one flip-flop for `busy`,
+    logic        setting_up;   // from that clock to the last setup's `done`: one flip-flop for the bus,
                                //   which is in the way of every write (the setup's own `busy`
                                //   is a comparison of its state: 80.7 MHz in the worst of eight
                                //   placements when `busy` was made from that)
@@ -651,6 +668,7 @@ module rast_regs #(
     logic        attr_busy;
     /* verilator lint_on UNUSEDSIGNAL */
     logic        attr_wr, attr_done;
+    logic        setup_color;    // the triangle in setup has its colour in perspective
     logic [6:0]  attr_rd_at, attr_at;
     logic [15:0] attr_word;
 
@@ -674,7 +692,7 @@ module rast_regs #(
         .go       (attr_go),
         .shade,
         .with_alpha(alpha_on),
-        .persp_color,
+        .persp_color(setup_color),
         .texture,
         .persp,
         .two      (two_tex),
@@ -746,18 +764,32 @@ module rast_regs #(
     // is never such a list, whatever mode bit 11 says.)
     wire no_setup = !setup_on && !indexed;
 
+    // What the engine is told beside the list changes with `start` (in the
+    // clock before it, `indexed` is still this triangle's: a write that begins
+    // the next one is taken in that clock at the earliest). Until then the second
+    // texture's triangle LOD waits here; the first one's is in the list.
+    logic [15:0] lod2_made;
+
     always_ff @(posedge clk) begin
-        if (rst || (start_next && no_setup)) second_lod <= LOWEST_LOD;
-        else if (lod2_wr)                    second_lod <= lod2_word;
-        if (start_next) vtx_alpha <= shade && alpha_on && !no_setup;      // (in time for `start`, a clock later)
-        // (Steady long before attribute setup begins, and there with `start`: the mode and `indexed`
-        // change only in the clock of a write, and that is two clocks before `start` at the latest.)
-        persp_color <= color_persp && indexed && !rst;
+        if (lod2_wr) lod2_made <= lod2_word;
+        if (start_next) begin
+            second_lod  <= no_setup ? LOWEST_LOD : lod2_made;
+            vtx_alpha   <= shade && alpha_on && !no_setup;
+            persp_color <= color_persp && indexed;
+        end
+        // (Steady long before attribute setup begins: the mode and `indexed` change only by a write.)
+        setup_color <= color_persp && indexed;
     end
 
+    logic was_waiting;
+    always_ff @(posedge clk) was_waiting <= waiting && !rst;
+
     always_ff @(posedge clk) if (!rst) begin
-        assert (!(attr_done && (lod_busy || lod_wr || lod2_busy || lod2_wr)))
+        assert (!((attr_done || waiting) && (lod_busy || lod_wr || lod2_busy || lod2_wr)))
             else $error("the drawing starts without its triangle LOD");
+        // (Its own last word may come with the first clock of `waiting`, and the next one's first with `start`.)
+        assert (!(was_waiting && param_we))
+            else $error("a word for the list of a triangle that is ready");
         assert (!(lod_wr && param_we && param_at == LOD))
             else $error("two words for the triangle LOD's place in one clock");
     end
@@ -854,21 +886,49 @@ module rast_regs #(
     assign edge_cull_left = cull[1] ^ asm_swapped ^ tri_odd;
 
     // `start`, `clear` and `tex_flush` are registers, so the rest sees them
-    // one clock after the write (`start` two); `busy` covers those clocks too. `working` is assembled
+    // one clock after the write; `drawing` and `busy` cover those clocks too. `working` is assembled
     // from all over the rasteriser (the depth buffer's part of it sits among
-    // 75 block RAMs), so it goes through a flip-flop of its own here before
-    // it travels on to the bus and to the rest of the system.
-    logic working_q;
+    // 75 block RAMs), so it goes through a flip-flop here before it is used,
+    // or two: one for the engine's next triangle, one for the bus and the rest of the system.
+    logic drawing_q, busy_q;
+    wire  begun   = start_next || start || clear || tex_flush;
+    wire  drawing = drawing_q || begun;               // the engine, the pixels' way to the memory, a clear, a flush
+    wire  in_setup = setting_up || waiting;           // the list and all that writes it
+
+    always_ff @(posedge clk) begin
+        drawing_q <= !rst && (working || begun);
+        busy_q    <= !rst && (working || begun || in_setup);
+    end
+
+    assign busy = busy_q || begun || in_setup;
+
+    // What a write waits for: see the top. `reading`: the vertex buffer is
+    // read for a triangle, or may be (an index has come that is not yet looked at).
+    logic reading;
+    logic held_back;
+
+    always_comb begin
+        unique case (bus_kind)
+            2'd1:    held_back = in_setup;
+            2'd2:    held_back = reading;
+            default: held_back = busy;
+        endcase
+    end
+
+    logic [1:0] kind_of_addr;
+    rast_write_kind u_kind (.addr(bus_addr), .kind(kind_of_addr));
+
+    always_ff @(posedge clk) if (!rst && bus_valid && bus_write) begin
+        assert (bus_kind == kind_of_addr)
+            else $error("a write whose kind is not its address's");
+    end
+
+    assign bus_ready = !(bus_write && held_back);
 
     // RAST_INDEX's word with bit 15 (primitive restart): the indices before
     // it do not count.
     wire [1:0] idx_seen_now = index_word[15] ? 2'd0 : idx_seen;
     wire       strip_odd_now  = !index_word[15] && strip_odd;
-
-    assign busy      = working_q || start_next || start || clear || tex_flush || setting_up;
-    assign bus_ready = !(bus_write && busy);
-
-    always_ff @(posedge clk) working_q <= !rst && (working || start_next || start || clear || tex_flush || setting_up);
 
     // The counters. What they count comes from all over the rasteriser,
     // so each event waits in a flip-flop here first: counting is then a
@@ -879,7 +939,7 @@ module rast_regs #(
     logic                      zero;       // one clock: all counters to 0
 
     always_ff @(posedge clk) begin
-        event_q <= {cache_busy, working_q, fetched, pixel_out, pixel_in, start};
+        event_q <= {cache_busy, busy_q, fetched, pixel_out, pixel_in, start};
         for (int n = 0; n < COUNTERS; n++)
             if (rst || zero)     counter[n] <= '0;
             else if (event_q[n]) counter[n] <= counter[n] + 32'd1;
@@ -918,11 +978,11 @@ module rast_regs #(
         if (!index_we) index_word <= bus_wdata[15:0];     // (in the clock after its write it is looked at, below)
         if (edge_wr || attr_wr || asm_wr_q) param_we <= 1'b1;
         // The list of an indexed triangle is made: on to edge setup.
-        if (asm_done_q && !rst) edge_go <= 1'b1;
+        if (asm_done_q && !rst) {edge_go, reading} <= 2'b10;
         // A word written to RAST_INDEX, in the clock after its write: an
         // index. The third of a triangle starts primitive assembly.
         if (index_we && !rst) begin
-            setting_up <= 1'b0;                     // unless a triangle starts, below
+            {setting_up, reading} <= 2'b00;         // unless a triangle starts, below
             if (idx_seen_now != 2'd2) begin
                 if (idx_seen_now == 2'd0) idx_first  <= index_word[IW-1:0];
                 else                  idx_prev <= index_word[IW-1:0];
@@ -932,7 +992,7 @@ module rast_regs #(
                 count      <= '0;
                 indexed <= 1'b1;
                 {asm_shade, asm_texture, asm_persp, asm_two, asm_alpha, asm_color} <= {shade, texture, persp, two_tex, alpha_on, color_on};
-                {asm_go, setting_up} <= 2'b11;
+                {asm_go, setting_up, reading} <= 3'b111;
                 tri_indices     <= {index_word[IW-1:0], idx_prev, idx_first};
                 tri_odd <= strip_odd_now;
                 unique case (topology)
@@ -947,13 +1007,17 @@ module rast_regs #(
             end
         end
         // Edge setup is done: rejected or culled, or on to attribute setup.
-        // Attribute setup is done: the drawing.
+        // Attribute setup is done: the triangle is ready, and is drawn when the one before it has been.
         if (edge_done && !rst) begin
             if (edge_reject) setting_up <= 1'b0;
             else             attr_go    <= 1'b1;
         end
         if (attr_done && !rst) begin
             setting_up <= 1'b0;
+            waiting    <= 1'b1;
+        end
+        if (waiting && !drawing && !rst) begin
+            waiting    <= 1'b0;
             start_next <= 1'b1;
         end
         if (rst) begin
@@ -963,6 +1027,8 @@ module rast_regs #(
             color_on    <= 1'b0;
             two_tex      <= 1'b0;
             setting_up  <= 1'b0;
+            waiting     <= 1'b0;
+            reading     <= 1'b0;
             indexed  <= 1'b0;
             index_we     <= 1'b0;
             vtx_index   <= '0;
@@ -1014,7 +1080,7 @@ module rast_regs #(
             {no_vtx_alpha, no_tex_alpha, color_combine} <= '0;
             {sc_y0, sc_x0} <= '0;
             {sc_y1, sc_x1} <= {11'd1024, 11'd1024};
-        end else if (bus_valid && bus_write && !busy) begin
+        end else if (bus_valid && bus_write && !held_back) begin
             unique case (bus_addr)
                 A_CTRL: begin
                     clear     <= bus_wdata[0];
@@ -1067,7 +1133,7 @@ module rast_regs #(
                         count      <= '0;
                         indexed <= 1'b0;
                         if (setup_on) {edge_go, setting_up} <= 2'b11;
-                        else          start_next <= 1'b1;
+                        else          waiting <= 1'b1;
                     end else if (count == LAST_XY && setup_on) begin
                         count <= FIRST_Z;
                     end else if (count == LAST_Z_AT && setup_on) begin
@@ -1108,7 +1174,7 @@ module rast_regs #(
                 end
                 A_INDEX: begin                       // (looked at in the next clock, above)
                     index_we    <= 1'b1;
-                    setting_up <= 1'b1;
+                    {setting_up, reading} <= 2'b11;
                 end
                 default: ;
             endcase

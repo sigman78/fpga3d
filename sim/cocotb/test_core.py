@@ -780,6 +780,7 @@ def test_core(link, part):
             rtl / "blit" / "blit_clip.sv",
             rtl / "rast" / "rasteriser.sv",
             rtl / "rast" / "rast_regs.sv",
+            rtl / "rast" / "rast_write_kind.sv",
             rtl / "rast" / "rast_edge_setup.sv",
             rtl / "rast" / "rast_attr_setup.sv",
             rtl / "rast" / "rast_attr_recip.sv",

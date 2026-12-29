@@ -97,7 +97,10 @@ class Bench:
         self.answers = []      # reads on their way: (clock from which the answer may come, data, who asked)
         self.clock = 0
         self.busy_clocks = 0
+        self.ahead = 0         # clocks in which `busy` was high and the flip-flop that is counted from was not yet
         self.errors = []
+        self.overlap = 0       # clocks in which a triangle was set up while another was drawn,
+        self.queued = 0        #   and in which one was ready and waited for that
 
     async def start(self):
         dut = self.dut
@@ -106,6 +109,7 @@ class Bench:
         dut.bus_valid.value = 0
         dut.bus_write.value = 0
         dut.bus_addr.value = 0
+        dut.bus_kind.value = 0
         dut.bus_wdata.value = 0
         dut.req_ready.value = 0
         dut.rsp_valid.value = 0
@@ -137,7 +141,7 @@ class Bench:
         self.reads = []
         self.dst_reads = []
         self.asked = []
-        self.busy_clocks = 0
+        self.busy_clocks = self.ahead = 0
 
     async def _memory(self):
         """The memory as the rasteriser sees it: a request is taken in a
@@ -149,7 +153,12 @@ class Bench:
         while True:
             await FallingEdge(dut.clk)
             self.clock += 1
-            self.busy_clocks += int(dut.busy.value)
+            busy = int(dut.busy.value)
+            self.busy_clocks += busy
+            self.ahead += busy and not int(dut.u_regs.busy_q.value)
+            if busy and int(dut.u_engine.working.value):
+                self.overlap += int(dut.u_regs.setting_up.value)
+                self.queued += int(dut.u_regs.waiting.value)
 
             valid = int(dut.req_valid.value)
             write = int(dut.req_write.value) if valid else 0
@@ -208,6 +217,7 @@ class Bench:
         dut.bus_valid.value = 1
         dut.bus_write.value = int(write)
         dut.bus_addr.value = addr
+        dut.bus_kind.value = 1 if addr in (rm.PARAM, rm.PRIM, rm.INDEX) else 2 if addr in (rm.VTX_ADDR, rm.VTX_DATA) else 0
         dut.bus_wdata.value = data
         waited = 0
         while True:
@@ -244,13 +254,13 @@ def first_difference(got, expected):
     return None
 
 
-async def compare(bench, draw, base=0, width=40, height=30, seed=0, textures=None, words=None):
+async def compare(bench, draw, base=0, width=40, height=30, seed=0, textures=None, words=None, gaps=0.0):
     """Run the same drawing on the model and, after a reset, on the hardware.
     The depth buffer survives a reset, in the hardware: `draw` starts by
     clearing it. The texture cache does not: it starts empty.
     `textures`: what is in the memory beforehand, {address: pictures that
     follow each other there, each a list of rows of words}; `words`: more of
-    it, {address: word}.
+    it, {address: word}. `gaps`: how often a write comes some clocks after the one before.
     Returns the number of memory writes."""
     mem, model, link, r = setup(width, height, base)
     for at, pictures in (textures or {}).items():
@@ -263,7 +273,11 @@ async def compare(bench, draw, base=0, width=40, height=30, seed=0, textures=Non
     await bench.reset()
     await bench.write(rm.CTRL, rm.CTRL_ZERO)     # the counters: the cache has emptied itself since the reset
     bench.mem = before
+    bench.overlap = bench.queued = 0
     for addr, value in link.sent:
+        if gaps and bench.rng.random() < gaps:
+            await ClockCycles(bench.dut.clk, bench.rng.choice([1, 2, 3, 10, 40, 200]))
+            await FallingEdge(bench.dut.clk)
         await bench.write(addr, value)
     await bench.wait()
     assert not bench.errors, bench.errors[:3]
@@ -275,19 +289,20 @@ async def compare(bench, draw, base=0, width=40, height=30, seed=0, textures=Non
     assert await bench.read(rm.TEX_FETCHES) == model.since_flush
     # The counters. Four are the model's. The busy clocks are those that
     # the bench saw `busy` in, less the one clock by which `busy` is ahead
-    # at each start (of a drawing, of an edge setup that rejects its
-    # triangle, and at each write to RAST_INDEX: a triangle's last one
-    # starts it, and after any other there is one busy clock); the cache's
+    # each time something starts with nothing else under way: at most once
+    # for each drawing, rejected or culled triangle, clear or flush, and for each write to RAST_INDEX
+    # that does not complete a triangle. The cache's
     # are among them, and are at least what its fetching (64 reads a block)
     # and its flush (a clock a place) take.
     counted = {addr: await bench.read(addr) for addr in model.counters}
     assert counted == model.counters, f"counters: hardware {counted}, model {model.counters}"
     clocks, waited = await bench.read(rm.CLOCKS), await bench.read(rm.CACHE_CLOCKS)
     orders = [value for addr, value in link.sent if addr == rm.CTRL]
+    flushes = sum(1 for value in orders if value & rm.CTRL_FLUSH_TEX)
     starts = model.counters[rm.TRIANGLES] + model.rejected + model.culled + sum(1 for value in orders if value & 3)
     starts += sum(1 for addr, _value in link.sent if addr == rm.INDEX) - model.indexed_count
-    flushes = sum(1 for value in orders if value & rm.CTRL_FLUSH_TEX)
-    assert clocks == bench.busy_clocks - starts, f"{clocks} clocks counted, {bench.busy_clocks} busy, {starts} starts"
+    assert clocks == bench.busy_clocks - bench.ahead, f"{clocks} clocks counted, {bench.busy_clocks} busy, {bench.ahead} ahead"
+    assert bench.ahead <= starts, f"{bench.ahead} times ahead, {starts} starts"
     assert 64 * model.counters[rm.FETCHED] + flushes * 2**CACHE_SETS <= waited <= clocks - model.counters[rm.TRIANGLES]
     await bench.write(rm.CTRL, rm.CTRL_ZERO)
     await FallingEdge(bench.dut.clk)
@@ -2066,8 +2081,11 @@ async def indexed_triangles(dut):
             assert await bench.read(rm.CTRL) == 0                     # two indices are no triangle
         assert await bench.write(rm.INDEX, 11) == 0
         assert await bench.read(rm.CTRL) == 1
-        waits[name] = await bench.write(rm.VTX_DATA, 0x55)              # a vertex's word: it waits too
+        # A vertex's word waits for primitive assembly, which reads the vertices; the state for everything.
+        assembly = await bench.write(rm.VTX_DATA, 0x55)
+        assert 20 <= assembly <= 25 + 6 * bool(mode & rm.MODE_SHADE), assembly
         assert await bench.read(rm.VTX_ADDR) == 1 << 8 | 12
+        waits[name] = assembly + 2 + await bench.write(rm.COLOR, 0xCCCC)
         await bench.wait()
         assert len(bench.log) - before == pixels and not bench.errors, name
     dut._log.info(f"a write behind a triangle of six pixels drawn indexed waited: {waits}")
@@ -2677,13 +2695,160 @@ async def commands_wait_for_each_other(dut):
 
 
 @cocotb.test()
+@cocotb.parametrize(stall=[0.0, 0.5], gaps=[0.0, 0.2])
+async def overlapped(dut, stall, gaps):
+    """Triangles set up while the one before is drawn: large ones and ones of
+    a few pixels in any order, so that now the drawing ends first and now the
+    setup, over each other; indexed ones and lists, mixed, with no state written in
+    between; culled and rejected ones among them. The indexed ones use the
+    same few vertices, which are written again as soon as the bus lets them be. What a
+    triangle has beside the list (the second texture's triangle LOD, whether there is vertex alpha,
+    colour in perspective) is another for the one drawn and the one set up."""
+    def draw(r, rng):
+        r.clear_depth()
+        r.texture(TEX_A, 16, filter=True, levels=True)
+        for _ in range(8):
+            r.send_as(rng.choice(["pc_setup", "unindexed"]))           # what a list is, that is not indexed
+            textured, two, shade = rng.random() < 0.7, rng.random() < 0.5, rng.random() < 0.7
+            r.texture2(*((TEX_B, 32) if two else (None,)), **({"levels": True} if two else {}))
+            r.perspective_color(rng.random() < 0.5)
+            colour, persp, alpha = rng.getrandbits(16), textured and rng.random() < 0.6, rng.random() < 0.5
+            mode_is_set = False
+            r.alpha_test(*rng.choice([("always", 0), ("gequal", 128)]))        # (what alpha a pixel has shows in this only)
+            for _ in range(9):
+                reach = rng.choice([1, 2, 5, 60])
+                x, y = rng.randrange(-4, r.width), rng.randrange(-4, r.height)
+                corners = [(x + rng.uniform(-reach, reach), y + rng.uniform(-reach, reach), rng.randrange(65536)) for _ in range(3)]
+                more = {}
+                if shade:
+                    more["colors"] = [[rng.randrange(256) for _ in range(3)] for _ in range(3)]
+                if textured:
+                    scale = rng.choice([1, 8, 60])
+                    more["uvs"] = [(rng.uniform(0, 16) * scale, rng.uniform(0, 16) * scale) for _ in range(3)]
+                if textured and two:
+                    more["uvs2"] = [(rng.uniform(0, 32) * scale, rng.uniform(0, 32) * scale) for _ in range(3)]
+                if persp:
+                    more["ws"] = [rng.uniform(1, 20) for _ in range(3)]
+                if rng.random() < 0.65:
+                    first = rng.randrange(3)
+                    if shade and alpha:
+                        more["colors"] = [[*three, rng.randrange(256)] for three in more["colors"]]
+                    r.load_vertices(first, corners, **more)
+                    r.draw_indexed([first + n for n in rng.sample(range(3), 3)], cull=rng.choice([None, None, "cw", "ccw"]), color=colour)
+                    mode_is_set = True
+                else:
+                    # In the mode that the indexed ones have, with its bits for vertex alpha and colour in perspective, which
+                    # do not count for a list (and the library would take them away: a write that waits).
+                    set_mode = r._set_mode
+                    if mode_is_set:
+                        r._set_mode = lambda *_bits: None
+                    r.triangle(*corners, color=colour, **more)
+                    r._set_mode = set_mode
+        # A large list of gradients, which has no alpha, between two indexed triangles that have one, of 0, with the alpha test on: all
+        # of the large one is drawn, also while the next one is set up.
+        r.send_as("pc_setup")
+        r.texture2(None)
+        r.depth(test=False)
+        r.alpha_test("gequal", 128)
+        r.load_vertices(0, [(0, 0, 9), (3, 0, 9), (0, 3, 9)], colors=[(255, 0, 0, 0)] * 3)
+        r.draw_indexed([0, 1, 2])
+        set_mode, r._set_mode = r._set_mode, lambda *_bits: None
+        r.triangle((0, 0, 5), (r.width, 0, 5), (0, r.height, 5), colors=[(1, 2, 250)] * 3)
+        r._set_mode = set_mode
+        r.draw_indexed([0, 1, 2])
+
+    bench = Bench(dut, stall, seed=61)
+    await bench.start()
+    overlap = queued = 0
+    for seed in range(8):
+        await compare(bench, draw, *SURFACES[seed % len(SURFACES)], seed=seed, textures=some_textures(random.Random(seed)), gaps=gaps)
+        overlap, queued = overlap + bench.overlap, queued + bench.queued
+    dut._log.info(f"a triangle was set up for {overlap} clocks while another was drawn, and was ready and waited for {queued}")
+    assert overlap > 5000 and queued > 1000
+
+
+@cocotb.test()
+async def the_next_triangle_is_taken_early(dut):
+    """Which writes wait, and for what, while a large triangle is drawn: the
+    next one's vertices and indices do not wait for the drawing, a third one's last index
+    does, and the state waits for all of them. And a clear is not overtaken."""
+    bench = Bench(dut, seed=62)
+    await bench.start()
+    await bench.write(rm.DST_BASE, 0)
+    await bench.write(rm.DST_SIZE, 48 << 16 | 60)
+    await bench.write(rm.MODE, rm.MODE_DEPTH_TEST | rm.MODE_DEPTH_WRITE)
+    await bench.write(rm.COLOR, 0x1111)
+
+    async def verts(first, depth, *xys):
+        waited = await bench.write(rm.VTX_ADDR, first)
+        for x, y in xys:
+            for word in (16 * x, 16 * y, depth):
+                waited += await bench.write(rm.VTX_DATA, word)
+        return waited
+
+    async def draw(*numbers):
+        return [await bench.write(rm.INDEX, number) for number in numbers]
+
+    large, small = ((0, 0), (60, 0), (0, 48)), ((2, 2), (6, 2), (2, 6))     # 1440 pixels, and 6
+    # Clear, and at once a triangle: it is set up meanwhile, and drawn after. (It is as far as what the buffer is
+    # cleared to is not: drawn any earlier it would fail or be cleared away, and the small one behind it would show.)
+    assert await verts(0, 100, *large) == 0
+    assert await bench.write(rm.DEPTH, 1 << 16 | 0x8000) == 0
+    assert await bench.write(rm.CTRL, rm.CTRL_CLEAR_DEPTH) == 0
+    assert max(await draw(0, 1, 2)) <= 2
+    waited = await verts(0, 200, *small)                                    # behind the large one, in its vertices' places
+    assert 15 <= waited <= 27, waited                                       # primitive assembly had to read them first
+    assert not bench.log and int(dut.clearing.value)
+    first = await draw(0, 1, 2)                                             # waits for the setup and then for the clear
+    assert 700 < first[0] < 1024 and max(first[1:]) <= 2, first
+    assert int(dut.u_engine.working.value) or int(dut.u_regs.start.value) or int(dut.u_regs.start_next.value)
+    waited = await verts(3, 50, *small)                                     # before the large one
+    assert waited <= 27 and int(dut.u_engine.working.value), waited
+    third = await draw(3, 4, 5)
+    assert 1000 < third[0] < 2500 and max(third[1:]) <= 2, third            # until the large one is drawn, and the second begun
+    assert await bench.read(rm.CTRL) == 1
+    waited = await bench.write(rm.COLOR, 0x2222)
+    assert waited > 200, waited                                             # the third one's setup and drawing
+    assert await bench.read(rm.CTRL) == 0 and await bench.read(rm.TRIANGLES) == 3
+    assert len(bench.log) == 1440 + 0 + 6 and {word for _addr, word in bench.log} == {0x1111}, len(bench.log)
+    assert not bench.errors, bench.errors[:3]
+
+    # Behind a flush of the texture cache.
+    before = len(bench.log)
+    assert await verts(0, 10, *small) == 0
+    assert await bench.write(rm.CTRL, rm.CTRL_FLUSH_TEX) == 0
+    assert max(await draw(0, 1, 2)) <= 2
+    await bench.wait()
+    assert bench.log[before:] == [(y * 60 + x, 0x2222) for y in range(2, 5) for x in range(2, 7 - y)] and not bench.errors
+
+    # A reset while one triangle is drawn, and a second is ready and waits: neither is there afterwards.
+    await verts(0, 5, *large)
+    await draw(0, 1, 2)
+    await verts(0, 4, *large)
+    await draw(0, 1, 2)
+    for _ in range(3000):
+        await FallingEdge(dut.clk)
+        if int(dut.u_regs.waiting.value) and int(dut.u_engine.working.value):
+            break
+    else:
+        raise AssertionError("the second triangle never waited for the first")
+    await bench.reset()
+    await ClockCycles(dut.clk, 400)
+    assert await bench.read(rm.CTRL) == 0 and await bench.read(rm.TRIANGLES) == 0 and not bench.log and not bench.errors
+
+
+@cocotb.test()
 async def speed(dut):
     """With a memory that keeps up: a pixel a clock along a row, drawn or
     not, and a few clocks per row."""
-    def draw(r, rng):
+    def clear(r):
         r.clear_depth()
+        r.link.write(raster.RAST_CTRL, 0)       # (waits for the clear: it would hide the first triangle's setup)
+
+    def draw(r, rng):
+        clear(r)
         r.triangle((0, 0, 500), (64, 0, 500), (0, 46, 500), color=1)
-        r.triangle((64, 0, 500), (64, 46, 500), (0, 46, 500), color=2)
+        r.triangle((64, 0, 500), (64, 46, 500), (0, 46, 500), color=1)
 
     bench = Bench(dut)
     await bench.start()
@@ -2691,21 +2856,22 @@ async def speed(dut):
     assert await compare(bench, draw, 0, 64, 48) == pixels
     clocks = bench.busy_clocks - 1024
     dut._log.info(f"two triangles, {pixels} pixels: {clocks} clocks, {clocks / pixels:.3f} per pixel")
-    assert clocks < pixels + 4 * 46 * 6 + 2 * SET_UP
+    assert clocks < pixels + 4 * 46 * 6 + SET_UP
 
     def set_up_of(colours, numbers):
-        """The clocks that two triangles' attribute setup takes for
+        """The clocks that the first of two triangles' attribute setup takes for
         attributes on top of the depth, where the FPGA works them out: 6
-        for each (rtl/rast/rast_attr_setup.sv)."""
-        clocks = 2 * 6 * (colours + numbers) if FPGA_SETUP else 0
+        for each (rtl/rast/rast_attr_setup.sv). The second one's costs
+        nothing: it is done while the first is drawn."""
+        clocks = 6 * (colours + numbers) if FPGA_SETUP else 0
         if INDEXED:     # and primitive assembly: 6 for the colours, 13 for u and v, 46 for S, T and Q
-            clocks += 2 * (6 * (colours > 0) + 13 * (numbers > 0) + 46 * (numbers == 3))
+            clocks += 6 * (colours > 0) + 13 * (numbers > 0) + 46 * (numbers == 3)
         return clocks
 
     # The same with a colour per vertex and dithering: not a clock more
     # for the drawing.
     def shaded(r, rng):
-        r.clear_depth()
+        clear(r)
         r.dither()
         r.triangle((0, 0, 500), (64, 0, 500), (0, 46, 500), colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)])
         r.triangle((64, 0, 500), (64, 46, 500), (0, 46, 500), colors=[(0, 255, 0), (255, 255, 0), (0, 0, 255)])
@@ -2717,7 +2883,7 @@ async def speed(dut):
     # texture's four blocks, each 64 reads and what the memory takes to
     # answer them (2 to 6 clocks here).
     def textured(r, rng, uv=1, levels=False, **more):
-        r.clear_depth()
+        clear(r)
         r.texture(TEX_A, 16, filter=True, levels=levels)
         r.triangle((0, 0, 500), (64, 0, 500), (0, 46, 500), uvs=[(0, 0), (40 * uv, 0), (0, 30 * uv)],
                    colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)], **({"ws": [9, 9, 2]} if more else {}))
@@ -2749,7 +2915,7 @@ async def speed(dut):
     # Nor has a mix of two textures a clock that their product has not.
     async def two(combine):
         def both(r, rng):
-            r.clear_depth()
+            clear(r)
             r.texture(TEX_A, 16)
             r.texture2(TEX_A, 16, combine=combine)
             for three in (((0, 0), (64, 0), (0, 46)), ((64, 0), (64, 46), (0, 46))):
@@ -2771,12 +2937,12 @@ async def speed(dut):
     # In perspective: the same again. The division is in every pixel's way anyhow.
     assert await fetching(lambda r, rng: textured(r, rng, persp=True), "in perspective", numbers=3) == 4
 
-    # Nor does colour in perspective cost a clock a pixel. A triangle's setup takes 12 clocks more
+    # Nor does colour in perspective cost a clock a pixel. A triangle's setup (the first one's here) takes 12 clocks more
     # (18 with alpha), all of them primitive assembly's; without texture 29 or 35 and one for each bit
     # that 1/w is moved (here 0 or 1), and 6 for Q in attribute setup.
     async def coloured(on, alpha, texture):
         def draw(r, rng):
-            r.clear_depth()
+            clear(r)
             r.texture(TEX_A, 16, filter=True)
             colours = [(255, 0, 0, 9), (0, 255, 0, 255), (0, 0, 255, 0)]
             r.perspective_color(on)
@@ -2791,10 +2957,10 @@ async def speed(dut):
     for alpha in (False, True):
         more = await coloured(True, alpha, False) - await coloured(False, alpha, False)
         dut._log.info(f"colour in perspective without texture{', with alpha' if alpha else ''}: {more} clocks more for two triangles")
-        assert 2 * (35 + 6 * alpha) <= more <= 2 * (35 + 6 * alpha + 6)
+        assert 35 + 6 * alpha <= more <= 35 + 6 * alpha + 6
         more = await coloured(True, alpha, True) - await coloured(False, alpha, True)
         dut._log.info(f"  and with: {more} clocks more")
-        assert abs(more - 2 * (12 + 6 * alpha)) <= 24                       # (the memory's answers take 2 to 6 clocks)
+        assert abs(more - (12 + 6 * alpha)) <= 24                           # (the memory's answers take 2 to 6 clocks)
 
     # And drawn from the texture's mip levels, which are in two blocks more.
     assert await fetching(lambda r, rng: textured(r, rng, uv=10, levels=True, persp=True), "with mip levels", numbers=3) in (2, 3, 4, 5, 6)
@@ -2809,7 +2975,7 @@ async def speed(dut):
                    levels2=True):
         def draw(r, rng):
             for _ in range(2):
-                r.clear_depth()
+                clear(r)
                 r.texture(TEX_A, 16, filter=True, levels=levels)
                 r.trilinear(trilinear)
                 r.mip(mip, level=0.5, level2=0.5)
@@ -2880,6 +3046,7 @@ def run(tex_bits, cache_sets, only=None, way="pc_setup", blend_fifo=64):
         sources=[
             rtl / "rast" / "rasteriser.sv",
             rtl / "rast" / "rast_regs.sv",
+            rtl / "rast" / "rast_write_kind.sv",
             rtl / "rast" / "rast_edge_setup.sv",
             rtl / "rast" / "rast_attr_setup.sv",
             rtl / "rast" / "rast_attr_recip.sv",

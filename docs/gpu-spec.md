@@ -307,7 +307,7 @@ alpha test and depth test; depth write; blend; dither; write.
 | ID | Item | Status | Notes |
 | --- | --- | --- | --- |
 | CMD-01 | State as registers, readable | **Done** | |
-| CMD-02 | Commands sent back to back without polling | **Done** | A write waits while the unit is busy |
+| CMD-02 | Commands sent back to back without polling | **Done** | A write waits for what it depends on: a vertex for primitive assembly, an index for triangle setup, the state for everything before it |
 | CMD-03 | Busy bit | **Done** | `RAST_CTRL` bit 0 |
 | CMD-04 | Counters: triangles, pixels, pixels written, texture blocks fetched, busy clocks, cache clocks | **Done** | `RAST_TRIANGLES` and on |
 | CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (2, since `RAST_MODE` bit 11 alone is triangle setup, and no triangle LOD is sent with triangle setup or after an index) and a bit for each capability a design might lack (fifteen so far); `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
@@ -324,14 +324,14 @@ alpha test and depth test; depth write; blend; dither; write.
 | SPD-02 | Pixels, blended | 2.59 clocks a pixel: 32 million a second |
 | SPD-03 | Pixels, trilinear | 2 clocks a pixel before blending |
 | SPD-04 | Setup of an indexed triangle, depth only / everything on | about 200 / 310 clocks |
-| SPD-05 | Triangles a second over the link, indexed strips, depth only | 50,013 over the serial line (the FPGA busy 18 % of the time); 215,600 over the FT232H link (busy 81 %) |
-| SPD-06 | The same with shading, texture, perspective, mip levels | 19,500 over the serial line (busy 10 %); 119,900 over the FT232H link (busy 64 %), as lists 145,900 |
+| SPD-05 | Triangles a second over the link, indexed strips, depth only | 50,013 over the serial line (the FPGA busy 18 % of the time); 385,700 over the FT232H link (busy 92 %; 245,200 before SPD-09) |
+| SPD-06 | The same with shading, texture, perspective, mip levels | 19,500 over the serial line (busy 10 %); 234,600 over the FT232H link (busy 81 %), as lists 224,900 (163,600 both before SPD-09) |
 | SPD-07 | Demo, 104 triangles and 110,100 pixels a frame | 3.30 ms busy a frame at 60 frames a second (with the shadows, BLD-10) |
 
 | ID | Item | Status | Notes |
 | --- | --- | --- | --- |
 | SPD-08 | 10,000 triangles a frame | **Planned** | Proposal `goal-10k-tris.md`; open there: 60 or 30 frames a second |
-| SPD-09 | Setup that overlaps drawing | **Planned** | Part of the same proposal |
+| SPD-09 | Setup that overlaps drawing | **Done** | Since 2026-12-29: the next triangle's vertices are taken and it is set up while one is drawn. A change of state still waits for everything before it. `hist/2026-12-29-setup-overlaps-drawing.md` |
 | SPD-10 | More than one pixel a clock | **Planned** | `plan.md` phase 7 |
 | SPD-11 | A culled triangle dropped as soon as its winding is known | **Done** | Ten clocks into edge setup: 39 clocks a culled triangle with depth only, measured on the board (about 180 before) |
 | SPD-12 | A culled triangle found before primitive assembly's perspective work | **Planned** | Part of the same proposal. A culled triangle in perspective still pays primitive assembly's products: 98 clocks with everything on |
@@ -347,7 +347,7 @@ alpha test; a second texture with mip levels of its own, multiplied with the fir
 scissor rectangle; clamp addressing for each of u and v; a capability and version register; a link of 14.8 MB/s beside the serial line.
 
 **Planned:** 640x480 with its depth buffer (TGT-04, DEP-07); 10,000 triangles a
-frame with overlapping setup (SPD-08, SPD-09, SPD-12); more pixels a clock (SPD-10).
+frame (SPD-08, SPD-12); more pixels a clock (SPD-10).
 
 **Missing**, in the order proposed for the plan:
 

@@ -524,6 +524,15 @@ again after the division (depth, address, colour: 65 bits) does not go through t
 registers but waits in a small memory, `rtl/common/delay_line.sv`: written in every clock, read at
 the place written 21 clocks ago. Only the bit "there is a pixel" goes from stage to stage.
 
+**The next triangle** is set up while this one is drawn. The engine takes a copy of what it needs
+of the parameter list when it starts (the gradients, the edges' steps; the start values go straight
+to where they are counted on), and from then on the list belongs to the next triangle. That one,
+once set up, waits in the list until everything of this one is in the memory. So there are three kinds of write to
+the rasteriser's registers (`rtl/rast/rast_write_kind.sv`): a vertex waits until the vertex buffer
+is not being read, an index or a parameter word until the list is free, and everything else, the
+state, until all before it is done. The state therefore never changes under a triangle, and nothing of it
+has to be kept twice.
+
 **When a texel is not in the cache**, the pixels behind it must wait, and they must stay in
 order (two triangles' pixels at the same place must be written in the order they were drawn).
 There is one place in the pipeline where pixels can wait: a queue between the division and the

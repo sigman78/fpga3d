@@ -161,13 +161,14 @@ a strip. The mode's bit 11 does not matter for RAST_INDEX: an indexed triangle a
 edge setup and attribute setup. A parameter list sent to RAST_PARAM works as before, in both
 formats (`unindexed`, and `pc_setup`, which is obsolete).
 
-Writes to all four wait for the drawing before them, as every write to the rasteriser does.
-As built, the rasteriser is also busy for two clocks after every word written to `RAST_INDEX`
+Since 2026-12-29 they do not wait for the drawing before them, as every other write to the
+rasteriser does (`hist/2026-12-29-setup-overlaps-drawing.md`): a vertex waits until primitive
+assembly has read the triangle before it, `RAST_PRIM` and an index until that triangle has been
+set up and its drawing has begun. As built, the rasteriser is also busy for two clocks after every word written to `RAST_INDEX`
 that starts no triangle: the word is looked at in the clock after its write.
-(A vertex could be taken while a triangle is being drawn, since the drawing no longer reads
-the vertex buffer. That would let the line run ahead by more than its 4,096 bytes of
-buffer. Not done: it puts the register's address into the path of `bus_ready`, which is
-among the slow ones, and the line's buffer is already 150 vertices.)
+(What had kept this from being done at first: it puts the register's address into the path of
+`bus_ready`, which is among the slow ones. It did. Now which of the three kinds a register is comes
+out of flip-flops beside the address: `rtl/rast/rast_write_kind.sv`.)
 
 What a vertex in the vertex buffer holds before it has been written is not defined (a block
 RAM, not cleared by reset). A vertex written with shading off has no colour words: drawing

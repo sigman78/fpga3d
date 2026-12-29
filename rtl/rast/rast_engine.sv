@@ -203,9 +203,9 @@ module rast_engine #(
 
     input  logic                 start,      // one clock: draw the triangle in `params`
     /* verilator lint_off UNUSEDSIGNAL */
-    input  logic [16*PARAMS-1:0] params,     // these and the settings below must not change while `working`
+    input  logic [16*PARAMS-1:0] params,     // looked at in the clock of `start` only: the next triangle's may follow at once
     /* verilator lint_on UNUSEDSIGNAL */
-    input  logic [AW-1:0]        dst_base,
+    input  logic [AW-1:0]        dst_base,   // the settings, from here on, must not change while `working`
     input  logic [10:0]          dst_w,
     input  logic [10:0]          clip_x0,    // where pixels are drawn: columns clip_x0 to clip_x1 - 1 and
     input  logic [10:0]          clip_x1,    //   rows clip_y0 to clip_y1 - 1. The scissor rectangle as far
@@ -300,25 +300,40 @@ module rast_engine #(
     // (Plain slices of `params`, not a function that picks word k: such a
     // function would read `params` without having it among its arguments,
     // and a simulator need not notice then when the result changes.)
+    //
+    // While this triangle is drawn, triangle setup writes the next one's
+    // words into `params`. So what is needed after the clock of `start` is
+    // kept here, in `held`: the steps, the gradients, the second short edge. What
+    // the first row begins with goes straight from `params` to where it is
+    // counted on, in that clock. (Of `held` only what is used becomes flip-flops.)
     /* verilator lint_off UNUSEDSIGNAL */
-    wire        p_dir   = params[0];            // the long edge is the right one: walk to the left
-    wire [15:0] p_y     = params[16*1  +: 16];
-    wire [15:0] p_rows1 = params[16*2  +: 16];
-    wire [15:0] p_rows2 = params[16*3  +: 16];
-    wire [79:0] p_major = params[16*4  +: 80];  // x, step, e, n, d: 16 bits each, x lowest
-    wire [79:0] p_min1  = params[16*9  +: 80];
-    wire [79:0] p_min2  = params[16*14 +: 80];
-    wire [95:0] p_z     = params[16*19 +: 96];  // start value, gradient per row, gradient per pixel: 32 bits each
-    wire [95:0] p_r     = params[16*25 +: 96];
-    wire [95:0] p_g     = params[16*31 +: 96];
-    wire [95:0] p_b     = params[16*37 +: 96];
-    wire [95:0] p_s     = params[16*43 +: 96];  // u and v, or with perspective u/w and v/w
-    wire [95:0] p_t     = params[16*49 +: 96];
-    wire [95:0] p_q     = params[16*55 +: 96];  // with perspective only: 1/w
-    wire [15:0] p_lod   = params[16*61 +: 16];  // with mip levels only: the triangle LOD
-    wire [95:0] p_s2    = params[16*62 +: 96];  // with two textures only: u2 and v2, or u2/w and v2/w
-    wire [95:0] p_t2    = params[16*68 +: 96];
-    wire [95:0] p_a     = params[16*74 +: 96];  // with vertex alpha only
+    logic [16*PARAMS-1:0] held;
+    always_ff @(posedge clk) if (start) held <= params;
+
+    // With `start` only:
+    wire [15:0] p_y       = params[16*1  +: 16];
+    wire [15:0] p_rows1   = params[16*2  +: 16];
+    wire [47:0] p_major_0 = params[16*4  +: 48];  // x, step, e: 16 bits each, x lowest
+    wire [47:0] p_min1_0  = params[16*9  +: 48];
+    // From the clock after `start` on, until the next one:
+    wire        p_dir   = held[0];              // the long edge is the right one: walk to the left
+    wire [15:0] p_rows2 = held[16*3  +: 16];
+    wire [79:0] p_major = held[16*4  +: 80];    // x, step, e, n, d: 16 bits each, x lowest
+    wire [79:0] p_min1  = held[16*9  +: 80];
+    wire [79:0] p_min2  = held[16*14 +: 80];
+    wire [15:0] p_lod   = held[16*61 +: 16];    // with mip levels only: the triangle LOD
+    // The attributes: their start values with `start`, on top of that in 32 bits
+    // each what is for afterwards, the gradient per row and the gradient per pixel.
+    wire [95:0] p_z     = {held[16*21 +: 64], params[16*19 +: 32]};
+    wire [95:0] p_r     = {held[16*27 +: 64], params[16*25 +: 32]};
+    wire [95:0] p_g     = {held[16*33 +: 64], params[16*31 +: 32]};
+    wire [95:0] p_b     = {held[16*39 +: 64], params[16*37 +: 32]};
+    wire [95:0] p_s     = {held[16*45 +: 64], params[16*43 +: 32]};     // u and v, or with perspective u/w and v/w
+    wire [95:0] p_t     = {held[16*51 +: 64], params[16*49 +: 32]};
+    wire [95:0] p_q     = {held[16*57 +: 64], params[16*55 +: 32]};     // with perspective only: 1/w
+    wire [95:0] p_s2    = {held[16*64 +: 64], params[16*62 +: 32]};     // with two textures only: u2 and v2, or u2/w and v2/w
+    wire [95:0] p_t2    = {held[16*70 +: 64], params[16*68 +: 32]};
+    wire [95:0] p_a     = {held[16*76 +: 64], params[16*74 +: 32]};     // with vertex alpha only
     /* verilator lint_on UNUSEDSIGNAL */
 
     // ---- rows -----------------------------------------------------------------
@@ -343,7 +358,7 @@ module rast_engine #(
     /* verilator lint_off PINCONNECTEMPTY */
     rast_edge u_major (
         .clk(clk), .rst(rst),
-        .load(start), .x0(p_major[15:0]), .e0(p_major[47:32]),
+        .load(start), .x0(p_major_0[15:0]), .e0(p_major_0[47:32]),
         .go(edge_go), .step(p_major[31:16]), .n(p_major[63:48]), .d(p_major[79:64]),
         .x(x_major), .e(), .extra(extra)
     );
@@ -351,8 +366,8 @@ module rast_engine #(
     rast_edge u_minor (
         .clk(clk), .rst(rst),
         .load(start || change),
-        .x0(change ? p_min2[15:0]  : p_min1[15:0]),
-        .e0(change ? p_min2[47:32] : p_min1[47:32]),
+        .x0(change ? p_min2[15:0]  : p_min1_0[15:0]),
+        .e0(change ? p_min2[47:32] : p_min1_0[47:32]),
         .go(edge_go), .step(p_minor[31:16]), .n(p_minor[63:48]), .d(p_minor[79:64]),
         .x(x_minor), .e(), .extra()
     );
@@ -534,7 +549,7 @@ module rast_engine #(
     logic [16:0] recip_div;
 
     // What the level is chosen by, for each texture, in registers here: they
-    // come from the register block and the list, and do not change while a triangle is drawn.
+    // come from the register block and from `held`, and do not change while a triangle is drawn.
     logic [15:0] base_one, base_two;            // the triangle LOD or the fixed level
     logic        fixed_one, fixed_two;
     logic [3:0]  last_one, last_two;            // the last level

@@ -47,6 +47,7 @@ module rasteriser #(
     input  logic          bus_valid,  // already qualified with this target's address range
     input  logic          bus_write,
     input  logic [7:0]    bus_addr,
+    input  logic [1:0]    bus_kind,   // with the address: what a write to it waits for (rtl/rast/rast_write_kind.sv)
     input  logic [31:0]   bus_wdata,
     output logic          bus_ready,
     output logic [31:0]   bus_rdata,

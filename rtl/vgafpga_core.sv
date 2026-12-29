@@ -176,11 +176,15 @@ module vgafpga_core #(
     logic [31:0] sys_rdata, mem_rdata, bist_rdata, fb_rdata, blit_rdata, rast_rdata;
     logic        bus_done;
     logic        bus_taken;
+    logic [1:0]  rast_kind, rast_kind_next;     // what a write to the rasteriser's register at this address waits for
+
+    rast_write_kind u_rast_kind (.addr(host_addr[7:0]), .kind(rast_kind_next));
 
     always_ff @(posedge clk) begin
         bus_valid <= !rst && host_valid && !bus_done && !bus_taken;
         bus_write <= host_write;
         bus_addr  <= host_addr;
+        rast_kind <= rast_kind_next;
         bus_wdata <= host_wdata;
         sel_sys   <= (host_addr[15:8] == 8'h00);
         sel_mem   <= (host_addr[15:8] == 8'h01);
@@ -440,6 +444,7 @@ module vgafpga_core #(
         .bus_valid(bus_valid && sel_rast && !rast_wait),
         .bus_write(bus_write),
         .bus_addr (bus_addr[7:0]),
+        .bus_kind (rast_kind),
         .bus_wdata(bus_wdata),
         .bus_ready(rast_ready),
         .bus_rdata(rast_rdata),
