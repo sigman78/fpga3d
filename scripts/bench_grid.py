@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sw" / "host"))
 import raster  # noqa: E402
-from hostlink import HostLink  # noqa: E402
+from hostlink import add_link_options, open_link  # noqa: E402
 
 N, STEP, REPEAT = 16, 7.0, 12
 W, H, AT = 128, 128, 0x300000
@@ -31,10 +31,10 @@ def grid(what):
     return pts, cols, uvs, ws
 
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-parser.add_argument("--port", default="/dev/ttyUSB0")
+add_link_options(parser)
 args = parser.parse_args()
 
-with HostLink(args.port) as link:
+with open_link(args) as link:
     if raster.format_of(link) != "indexed":
         sys.exit("the design on the board has no vertex buffer")
     r = raster.Raster(link, AT, W, H)

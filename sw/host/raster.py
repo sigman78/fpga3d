@@ -2977,11 +2977,10 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
 def main():
     import argparse
 
-    from hostlink import BAUD, HostLink
+    from hostlink import add_link_options, open_link
 
     parser = argparse.ArgumentParser(description="Draw triangles with the FPGA's rasteriser.")
-    parser.add_argument("--port", default="/dev/ttyUSB0")
-    parser.add_argument("--baud", type=int, default=BAUD, help="as the bitstream was built: UART_BAUD in the Makefile")
+    add_link_options(parser)
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("demo", help="solids turning through each other; Ctrl-C stops it")
     p.add_argument("--frames", type=int, default=None, help="stop after this many (default: run on)")
@@ -3031,7 +3030,7 @@ def main():
                    help="a pause after each triangle (0.2 s if not given): for --screen")
     args = parser.parse_args()
 
-    with HostLink(args.port, args.baud) as link:
+    with open_link(args) as link:
         caps = capabilities(link)
         if args.command == "caps":
             print(capabilities_text(caps))

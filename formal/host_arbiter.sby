@@ -1,0 +1,29 @@
+# SymbiYosys job for rtl/host/host_arbiter.sv: two host ports on one register bus.
+#   prove - an answer goes to the port that asked; a request on the bus stays
+#           until it is answered; a port that waits is passed at most once; for
+#           all time, whatever the ports ask and whenever the bus answers
+#   bmc   - the same for the first 30 clocks, with a real trace on failure
+#   cover - the bus goes from one port to the other and back without a gap
+
+[tasks]
+prove
+bmc
+cover
+
+[options]
+prove: mode prove
+bmc:   mode bmc
+cover: mode cover
+prove: depth 3
+bmc:   depth 30
+cover: depth 20
+
+[engines]
+smtbmc yices
+
+[script]
+read_slang --top host_arbiter -D FORMAL host_arbiter.sv
+prep -top host_arbiter
+
+[files]
+rtl/host/host_arbiter.sv

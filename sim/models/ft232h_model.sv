@@ -83,7 +83,7 @@ module ft232h_model #(
                 #HALF clkout = 1'b1;
                 #HALF clkout = 1'b0;
             end else begin
-                #1ns;
+                wait (run);
             end
         end
     end

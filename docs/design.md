@@ -105,8 +105,11 @@ The register bus has two register stages of its own in `rtl/vgafpga_core.sv`. An
 which target it is for, goes to the targets out of flip-flops; a target takes it in one clock,
 and the bridge gets the answer from flip-flops in the next. So neither the address decode with
 the way across the chip, nor the choice among every register's read value, has to fit in a clock
-with anything else. An access takes three clocks where nothing makes it wait, and the serial link
-needs 280 for one byte.
+with anything else. An access takes three clocks where nothing makes it wait; the serial line
+needs 280 for one byte, the FT232H link about 11 for a word of a block.
+
+Two host ports share that bus, the serial line's and the FT232H link's, each with a command bridge of its own:
+`rtl/host/host_arbiter.sv` hands it from one to the other between two accesses (`docs/ft232h-link.md`).
 
 Register addresses are listed at the top of `rtl/host/sys_regs.sv`, `rtl/mem/mem_regs.sv`,
 `rtl/mem/mem_bist.sv`, `rtl/video/fb_regs.sv`, `rtl/blit/blit_regs.sv` and
@@ -565,7 +568,7 @@ arbiter's proof does not assume that, so it is no promise: it holds for any cont
 
 Speed: about 1.15 clocks per pixel, whatever the pixel has (shading, texture, filtering,
 perspective, mip levels), so the FPGA could fill some 70 million pixels a second. What limits
-the number of triangles is the serial line and the PC: a shaded, textured triangle in
+the number of triangles over the serial line is that line and the PC (over the FT232H link: `ft232h-link.md`): a shaded, textured triangle in
 perspective with mip levels is 129 bytes, which at 3 Mbaud allows about 2300 triangles a
 second, or 38 per frame at 60 frames a second, and the Python that works one out takes about a
 third of a millisecond. (At 1 Mbaud, where the line started, it was 12 per frame.) A texture

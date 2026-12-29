@@ -172,6 +172,7 @@ def test_a_hung_ft232h_is_reported_and_reset(loop, capsys, monkeypatch, run, bro
     class Broken:
         def __init__(self, url): pass
         def purge(self): pass
+        def wake(self): pass
         def close(self): events.append("close")
         def reset_usb(self): events.append("reset")
 

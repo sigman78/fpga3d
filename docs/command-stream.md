@@ -1,6 +1,6 @@
 # Command stream
 
-How the PC tells the FPGA what to draw, as built on 2026-12-20, in one place. The details are in
+How the PC tells the FPGA what to draw, as built on 2026-12-20 (a second line since 2026-12-28), in one place. The details are in
 the headers of `rtl/host/host_bridge.sv` (wire format) and `rtl/rast/rast_regs.sv` (the
 rasteriser's registers and word layouts); `docs/glossary.md` has the terms.
 
@@ -16,12 +16,12 @@ the PlayStation's or the N64's (a stream of self-describing command packets).
 
 | | |
 | --- | --- |
-| Line | USB serial, 3 Mbaud: 300,000 bytes a second |
+| Line | USB serial, 3 Mbaud: 300,000 bytes a second. Or the FT232H link, 14.8 million, with the same commands (`ft232h-link.md`). Both may be open; one program at a time should draw |
 | `W` addr16 data32 | write a register: 7 bytes, no reply |
 | `R` addr16 | read a register: 3 bytes, reply 4 bytes |
 | `w` addr16 n16 data16 x (n+1) | block write, every word to the same register: 5 bytes + 2 a word |
 | `r` addr16 n16 | block read from one register: reply 2 bytes a word |
-| Flow control | none on the line. The FPGA has a FIFO of 4,096 bytes; the PC never has more than 4,000 bytes out without a reply to a read, and asks for one when it would |
+| Flow control | the FT232H link: a full FIFO makes the PC's write wait. The serial line: none. The FPGA has a FIFO of 4,096 bytes; the PC never has more than 4,000 bytes out without a reply to a read, and asks for one when it would |
 | Synchronisation | a write to a drawing unit stalls the register bus until the unit has finished what it was doing, so commands are sent back to back without polling |
 
 ## Address map
@@ -174,8 +174,8 @@ does something more regular.
    would live in the SDRAM with 16-bit indices, and this memory would be the cache behind it.
 5. **State costs 7 bytes an item**, with no way to send several items in one command, and the
    block write addresses one register only.
-6. **Flow control is by replies.** Every 4,000 bytes the PC waits for a read to come back. For
-   strips with attributes this is most likely what limits the rate (not measured by itself).
+6. **Flow control is by replies** on the serial line. Every 4,000 bytes the PC waits for a read to come back. For
+   strips with attributes this is most likely what limits the rate there (not measured by itself). The FT232H link does not need it.
 
 Possible directions, none decided: (a) keep the register model and regularise it: a vertex format
 register, a draw-range register; (b) put a packet layer on the byte stream (a
@@ -190,6 +190,8 @@ border between the PC and the FPGA. Nothing here is decided or built. Where a st
 a measurement it says so; the rest is reasoning from the code.
 
 ### Where things stand
+
+(Written when the serial line was the only one. Over the FT232H link the FPGA is busy 62 to 81 % of the time in the same bench.)
 
 The register interface is not what limits the rate today: the wire is. In the board's bench the
 line carries 267,000 to 287,000 of its 300,000 bytes a second in every case but one, and the

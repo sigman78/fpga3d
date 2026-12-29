@@ -4,9 +4,9 @@
 the board and the breakout; brought here on 2026-12-22 for CMD-08 and changed where this project differs.
 
 **What is here:** that commit's link: the gateware, its proofs and benches, the FT232H's model, the loopback design
-and the PC's programs, changed on 2026-12-28 by what the board showed (`hist/2026-12-28-ft245-link-on-the-board.md`). How it was built and tested: `hist/2026-12-21-ft245-link-in-simulation.md`. **The main design does not use it yet** (order of work, 5).
+and the PC's programs, changed on 2026-12-28 by what the board showed (`hist/2026-12-28-ft245-link-on-the-board.md`). How it was built and tested: `hist/2026-12-21-ft245-link-in-simulation.md`. **The main design has it too since 2026-12-28**, beside the serial line: `hist/2026-12-28-ft245-link-in-the-main-design.md`.
 
-**On the board since 2026-12-28 (steps 1 to 4 done):** every byte right in both directions, also with the worst patterns; 14.8 MB/s to
+**On the board since 2026-12-28 (all steps done):** every byte right in both directions, also with the worst patterns; 14.8 MB/s to
 the FPGA, 9.8 MB/s each way in the loop. For that the FPGA reads a byte in one clock of four: faster, the breakout loses bytes or hangs.
 What has not been run here is marked "not
 tried". Facts come from the FT232H datasheet
@@ -262,7 +262,11 @@ python sw/host/raster.py --link ft245 check
 python sw/host/raster.py --link ft245 demo
 ```
 
-(`--link` is to be written.) The UART stays as it is, for bring-up and as the fallback.
+Done 2026-12-28: all right, 12.9 MB/s into the SDRAM. `memtest` also makes the FPGA wait and compares the number of bytes that arrived with what was
+sent. The UART stays as it is, for bring-up and as the fallback, and works at the same time; one program at a time should draw.
+
+If a program says that the FT232H hung and was reset: run it again. If it happens often, read more slowly, `make -B bit FT_READ_CLOCKS=8`.
+
 
 ## How the bus works
 
@@ -354,20 +358,21 @@ Built (order of work, 3):
 | `boards/ulx3s/top_ft245_loop.sv` | step 4's top; `make loop`, `make loop-prog` |
 | `sim/models/ft232h_model.sv`, `ft_wires.sv` | the FT232H's bus for the benches, with its rules and set-up times checked; the delays between it and the registers |
 
-To come:
+For the main design:
 
 | file | what |
 |---|---|
 | `rtl/host/host_ft245.sv` | `ft245_sync` and a `host_bridge`, the counterpart of `host_uart.sv`. `host_bridge` already takes and gives bytes with valid and ready, so it is used unchanged, and the pause the UART never had comes for free: when the bridge is busy the FIFO fills, RD# stays high, and the PC's write waits |
+| `rtl/host/host_arbiter.sv` | two bridges, one register bus: whichever has a request gets it, the other waits, and is passed at most once. Proved: `formal/host_arbiter.sby` |
 
-To change:
+Changed:
 
 | file | what |
 |---|---|
-| `rtl/vgafpga_core.sv` | a second host port on the register bus. Two bridges, one bus: whichever has a request gets it, the other waits (an arbiter of two; requests are short) |
+| `rtl/vgafpga_core.sv` | the second host port; `FT_LINK=0` leaves it out |
 | `boards/ulx3s/top_ulx3s.sv` | the link's ports and `ft245_pads`, as in `top_ft245_loop.sv` |
-| `Makefile` | `ft245.lpf` and the pin check for the whole design too; the third clock in the timing check and in `make seeds`; a parameter to build without the port |
-| `sys_regs` | a bit that says the port is there; byte and error counters |
+| `Makefile` | `ft245.lpf` and the pin check for the whole design too; the third clock counts in `make seeds`; `FT_LINK=0` builds without the port |
+| `sys_regs` | `LINKS`: the port is there; `FT_TAKEN`, `FT_GIVEN`: bytes each way. No error counter: the bus has nothing to count but the bytes |
 
 Checks, as for everything else here (the first two and the faults are done, see
 `hist/2026-12-21-ft245-link-in-simulation.md`):
@@ -380,24 +385,21 @@ Checks, as for everything else here (the first two and the faults are done, see
 - deliberate faults: OE# and RD# in the same clock, the byte at TXE# going high not given
   again, data after RXF# high taken, the bus driven during a read.
 
-Open on the gateware side, to be measured before promising a rate:
-
-- how many system clocks `host_bridge` and a block write into the SDRAM or to `RAST_PARAM` take a byte. 14
-  MB/s is a byte every 6 clocks at 83.33 MHz. The link will not be faster than the
-  bridge.
-- every command waits for the drawing before it (`command-stream.md`, rough edge 1), so on this design a faster line alone fills
-  the FIFO sooner and no more. How far that is the next limit is to be measured with it.
+Measured with it: 12.9 MB/s in a block to the SDRAM, of the link's 14.8, so the bridge keeps up. Every command still waits for the drawing before
+it (`command-stream.md`, rough edge 1); how far that is what limits the triangle rate now was not measured.
 
 ## Software changes
 
 `sw/host/hostlink.py`:
 
-- the serial port behind a small transport class with `read`, `write`, `flush`; two of
-  them, the UART as now and the FT232H (open by URL, mode on, the settings of step 4);
-- `--link uart|ft245`;
+- `--link uart|ft245` in every program, `HostLink(link="ft245")` in Python. The transport is `sw/host/ft232h.py`, which behaves as `serial.Serial` does;
+- short writes are gathered until something is read; `flush()` before a pause;
+- before closing it waits for a reply, since closing stops the FT232H's clock with bytes still inside;
 - the count of unanswered bytes (`UNANSWERED_MAX`) is for the UART only: over the FT232H a
   full FIFO makes the PC's write wait, nothing is lost. That settles DEF-07 for this link;
-- larger blocks a command where the protocol allows (today 65,536 values).
+- a hang: the chip is reset and `LinkWasReset` raised; a memory block with nothing unanswered before it is done again by itself.
+
+Not done: larger blocks a command (65,536 values is what the count's 16 bits hold); one block is 9 ms of the link.
 
 `sw/host/ft245_test.py`: step 4's test.
 
@@ -409,9 +411,9 @@ Open on the gateware side, to be measured before promising a rate:
    2026-12-21 in pvrfpga, brought here on 2026-12-22.)
 4. Wire, loopback on the board (step 4). (Done 2026-12-28: 14.8 MB/s to the FPGA, no wrong byte.)
 5. `host_ft245`, the second port in `vgafpga_core`, `hostlink.py --link ft245`; the bench and
-   cocotb; 16 seeds with the third clock.
-6. Step 5 on the board; the demo over it.
-7. `gpu-spec.md`: CMD-08 and DEF-07 get the port and its measured rate.
+   cocotb; 16 seeds with the third clock. (Done 2026-12-28.)
+6. Step 5 on the board; the demo over it. (Done 2026-12-28.)
+7. `gpu-spec.md`: CMD-08 and DEF-07 get the port and its measured rate. (Done.)
 
 The board and the breakout are shared with pvrfpga: steps 4 and 6 need it, and the wires stay
 on J1 between runs, where they do not disturb a design that leaves those pins alone.

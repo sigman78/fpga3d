@@ -1,4 +1,5 @@
-"""PC side of the host port: read and write the design's registers over USB serial.
+"""PC side of the host ports: read and write the design's registers over USB
+serial, or over the FT232H link (docs/ft232h-link.md), some 45 times as fast.
 
 As a library:
 
@@ -6,6 +7,8 @@ As a library:
     with HostLink() as link:
         link.write(SCRATCH, 0x12345678)
         print(hex(link.read(SCRATCH)))
+    with HostLink(link="ft245") as link:     # over the FT232H
+        ...
 
 From the shell (after `source scripts/env.sh`):
 
@@ -19,6 +22,7 @@ From the shell (after `source scripts/env.sh`):
     python sw/host/hostlink.py fb image cat.png  # any picture Pillow can open
     python sw/host/hostlink.py fb scroll         # move the picture with FB_BASE
     python sw/host/hostlink.py fb off            # back to the built-in test pattern
+    python sw/host/hostlink.py --link ft245 test # any of them over the FT232H
 
 Drawing with the 2D accelerator is in sw/host/gfx.py, on top of this.
 
@@ -37,12 +41,17 @@ import time
 
 import serial
 
+import ft232h
+
 ID = 0x0000
 SCRATCH = 0x0004
 LED = 0x0008
 BUTTONS = 0x000C
 FRAMES = 0x0010
 STATUS = 0x0014
+LINKS = 0x0018       # bit 0: the design has the FT232H link
+FT_TAKEN = 0x001C    # bytes that came over it since reset, and
+FT_GIVEN = 0x0020    #   bytes that went back, modulo 2^32
 
 MEM_ADDR = 0x0100
 MEM_DATA = 0x0104
@@ -74,7 +83,7 @@ QUIET_S = 0.15
 # built in (UART_BAUD in the Makefile); both ends must agree.
 BAUD = 3_000_000
 
-# The FPGA cannot tell the PC to wait. What it has not got to yet (a write to
+# Over the serial line the FPGA cannot tell the PC to wait. What it has not got to yet (a write to
 # one of the drawing units waits for the drawing before it, for as long as
 # that takes) is kept in a FIFO of this many bytes, and a byte that finds it
 # full is lost. But the FIFO cannot hold more than has been sent since the
@@ -82,6 +91,8 @@ BAUD = 3_000_000
 # before it. So the link never has more than UNANSWERED_MAX bytes out without
 # one, and asks for one when it would (HostLink._send). No guess of how long
 # anything takes is needed.
+# (Over the FT232H it can: a write there waits until there is room, and none
+# of this is needed.)
 FIFO_BYTES = 4096
 UNANSWERED_MAX = FIFO_BYTES - 96
 
@@ -94,8 +105,19 @@ BLOCK_MAX = 65536
 BLOCK_READ_MAX = 16384
 
 
+LINK_NAMES = ("uart", "ft245")
+
+
 class HostLinkError(Exception):
     pass
+
+
+class LinkWasReset(HostLinkError):
+    """The FT232H had hung and was reset. The link works again, but what was on
+    its way is lost, and nobody knows how much that is: commands sent since
+    the last read may or may not have been carried out. Start again from a
+    known state (HostLink.mem_write and mem_read do so by themselves where
+    they can)."""
 
 
 def ask_for_the_board(port):
@@ -103,19 +125,26 @@ def ask_for_the_board(port):
     `fpga-lease --help`) knows who has it. HostLinkError if somebody else does;
     if nobody has, it is taken for five minutes. Where there is no such
     command, or no real port, nobody is asked."""
-    if str(port).startswith("/dev/tty") and shutil.which("fpga-lease"):
+    if str(port).startswith(("/dev/tty", "/dev/serial", "ftdi:")) and shutil.which("fpga-lease"):
         answer = subprocess.run(["fpga-lease", "guard"], capture_output=True, text=True)
         if answer.returncode:
             raise HostLinkError(answer.stderr.strip() or "fpga-lease guard failed")
 
 
 class HostLink:
-    def __init__(self, port="/dev/ttyUSB0", baud=BAUD):
-        ask_for_the_board(port)
-        self.ser = serial.Serial(port, baud, timeout=1.0)
+    """`link`: which of the two ways to the board, "uart" (`port`, `baud`) or
+    "ft245". They reach the same registers with the same commands."""
+
+    def __init__(self, port="/dev/ttyUSB0", baud=BAUD, link="uart"):
+        assert link in LINK_NAMES, link
+        self.kind = link
+        self._waits = link == "ft245"     # a write waits while the FPGA is busy: no counting of unanswered bytes
+        ask_for_the_board(ft232h.URL if self._waits else port)
+        self.ser = self._open_ft245() if self._waits else serial.Serial(port, baud, timeout=1.0)
         self.sent = 0        # bytes sent so far,
         self._answered = 0   #   and when the last reply had come back
         self.catch_ups = 0   # times the link has had to stop and ask
+        self.resets = 0      # times the FT232H hung and was reset
         self._midway = False # a read or a write was cut short: see _send
         try:
             # Without this the USB serial chip holds replies back for up to
@@ -125,23 +154,76 @@ class HostLink:
         except (AttributeError, OSError, ValueError):
             self.low_latency = False
         self.sync()
+        if self._waits:
+            try:
+                self._usb(self.ser.wake)
+                self.read(LINKS)
+            except LinkWasReset:
+                pass        # found hung, and well again
+            except HostLinkError as error:
+                self.ser.close()
+                raise HostLinkError(f"nobody answers on the FT232H link ({error}): is a design with the link on the board (make prog), "
+                                    "and the breakout on J1? Over the serial line, `hostlink.py info` says whether the design has it") from error
+
+    @staticmethod
+    def _open_ft245():
+        try:
+            return ft232h.Ft232hPort()
+        except Exception as error:  # noqa: BLE001 (pyftdi's, pyusb's: not there, not allowed, no answer)
+            raise HostLinkError(f"cannot open the FT232H: {error} (docs/ft232h-link.md, step 1)") from error
 
     def __enter__(self):
         return self
 
-    def __exit__(self, *exc):
-        self.ser.close()
+    def __exit__(self, kind, *_more):
+        try:
+            # Closing the FT232H stops its clock, and what is still in it would
+            # be lost: wait for a reply first, which comes after everything
+            # else has been taken. (Not after an error: that one matters.)
+            if self._waits and kind is None and self.sent != self._answered:
+                self.read(ID)
+        finally:
+            self.ser.close()
+
+    def _usb(self, call, *args):
+        """A call to the port. If the FT232H turns out to have hung, it is reset
+        and the link is in step again when LinkWasReset is raised."""
+        try:
+            return call(*args)
+        except ft232h.NotTaken as error:
+            raise HostLinkError(f"the FPGA does not take what is sent: {error}") from error
+        except ft232h.Hung as error:
+            try:
+                self.ser.reset()
+                self._drain()       # (the bridge is waiting for a command now, and ignores a zero there)
+                self.ser.wake()
+            except Exception as again:  # noqa: BLE001
+                raise HostLinkError(f"the FT232H hung ({error}) and a USB reset did not bring it back: {again}") from again
+            self._answered, self._midway = self.sent, False
+            self.resets += 1
+            raise LinkWasReset(f"the FT232H hung ({error}) and has been reset; what was on its way is lost") from error
+
+    def flush(self):
+        """Send what was written now. For before a pause: over the FT232H,
+        short writes are gathered until something is read."""
+        self._midway = True
+        self._usb(self.ser.flush)
+        self._midway = False
 
     def sync(self):
         """Get in step with the bridge: wait until nothing has arrived for
         longer than its timeout, and discard what did arrive. Returns the
         number of bytes discarded."""
+        discarded = self._usb(self._drain)
+        self._midway = False
+        return discarded
+
+    def _drain(self):
         discarded = 0
         self.ser.timeout = QUIET_S
         while chunk := self.ser.read(4096):
             discarded += len(chunk)
         self.ser.timeout = 1.0
-        self._midway = False
         return discarded
 
     def write(self, addr, value):
@@ -160,7 +242,7 @@ class HostLink:
         step again here before it sends anything more."""
         if self._midway:
             self.sync()
-        if self.sent - self._answered + len(data) > UNANSWERED_MAX:
+        if not self._waits and self.sent - self._answered + len(data) > UNANSWERED_MAX:
             self.catch_ups += 1
             self._put(_read_cmd(ID))
             if len(self._get(4)) != 4:
@@ -171,13 +253,13 @@ class HostLink:
     def _put(self, data):
         self._midway = True
         self.sent += len(data)
-        self.ser.write(data)
+        self._usb(self.ser.write, data)
         self._midway = False
 
     def _get(self, count):
         """Up to `count` bytes of reply; fewer if they do not come in time."""
         self._midway = True
-        reply = self.ser.read(count)
+        reply = self._usb(self.ser.read, count)
         self._midway = len(reply) != count
         return reply
 
@@ -227,13 +309,30 @@ class HostLink:
 
     def mem_write(self, addr, words):
         """Write 16-bit words to the SDRAM, starting at word address addr."""
-        self.write(MEM_ADDR, addr)
-        self.write_block(MEM_DATA, words)
+        def write():
+            self.write(MEM_ADDR, addr)
+            self.write_block(MEM_DATA, words)
+        self._again_after_reset(write)
 
     def mem_read(self, addr, count):
         """Read count 16-bit words from the SDRAM, starting at word address addr."""
-        self.write(MEM_ADDR, addr)
-        return self.read_block(MEM_DATA, count)
+        def read():
+            self.write(MEM_ADDR, addr)
+            return self.read_block(MEM_DATA, count)
+        return self._again_after_reset(read)
+
+    def _again_after_reset(self, action):
+        """Do `action`, which can be done twice, and once more if the FT232H
+        hung in it. Only if a reply had shown before it that everything
+        earlier was done: else that may be what was lost, and the caller
+        has to know."""
+        nothing_before = self.sent == self._answered
+        try:
+            return action()
+        except LinkWasReset:
+            if not nothing_before:
+                raise
+            return action()
 
 
     def fb_size(self):
@@ -288,6 +387,19 @@ def _read_cmd(addr):
     return b"R" + addr.to_bytes(2, "little")
 
 
+def add_link_options(parser):
+    """The options that say how to reach the board, the same for every program."""
+    parser.add_argument("--link", choices=LINK_NAMES, default="uart",
+                        help="the ULX3S's own USB serial port, or the FT232H breakout on J1 (docs/ft232h-link.md)")
+    parser.add_argument("--port", default="/dev/ttyUSB0", help="the serial port, for --link uart")
+    parser.add_argument("--baud", type=int, default=BAUD,
+                        help="for --link uart, as the bitstream was built: UART_BAUD in the Makefile")
+
+
+def open_link(args):
+    return HostLink(args.port, args.baud, args.link)
+
+
 def cmd_info(link, _args):
     ident, scratch, led, buttons, frames, status = link.read_many([ID, SCRATCH, LED, BUTTONS, FRAMES, STATUS])
     # PWR is wired active low; the others read 1 while pressed.
@@ -298,6 +410,9 @@ def cmd_info(link, _args):
     print(f"BUTTONS  0b{buttons:07b}   pressed: {', '.join(pressed) or 'none'}")
     print(f"FRAMES   {frames}  ({frames / 59.52 / 60:.1f} min of video since reset)")
     print(f"STATUS   0x{status:x}         {'a received byte was dropped' if status & 1 else 'ok'}")
+    links, taken, given = link.read_many([LINKS, FT_TAKEN, FT_GIVEN])
+    print(f"LINKS    0x{links:x}         " + (f"serial line and FT232H; {taken} bytes came over the FT232H, {given} went back"
+                                       if links & 1 else "serial line only") + f"; this is over the {'FT232H' if link.kind == 'ft245' else 'serial line'}")
     return 0 if ident == ID_VALUE else 1
 
 
@@ -322,7 +437,10 @@ def cmd_test(link, args):
             failures.append(name)
 
     rng = random.Random(args.seed)
-    print(f"low-latency mode: {'on' if link.low_latency else 'not available'}")
+    if link.kind == "uart":
+        print(f"low-latency mode: {'on' if link.low_latency else 'not available'}")
+    else:
+        taken, sent_before = link.read(FT_TAKEN), link.sent
 
     ident = link.read(ID)
     check("ID register", ident == ID_VALUE, f"0x{ident:08x}")
@@ -370,18 +488,27 @@ def cmd_test(link, args):
     # A light runs across the LEDs and back, then they go dark again.
     for bit in list(range(8)) + list(range(6, -1, -1)):
         link.write(LED, 1 << bit)
+        link.flush()
         time.sleep(0.04)
     led = link.read(LED)
     link.write(LED, 0)
     check("LED register", led == 1 and link.read(LED) == 0, "did a light run across the LEDs?")
 
     # Half a command, then silence: the bridge must drop it and stay in step.
-    link.ser.write(_write_cmd(SCRATCH, 0xDEADBEEF)[:5])
+    link._put(_write_cmd(SCRATCH, 0xDEADBEEF)[:5])
     link.sync()
     check("half a command is abandoned", link.read(ID) == ID_VALUE and link.read(SCRATCH) == values[-1])
 
     status = link.read(STATUS)
     check("no bytes dropped so far", status == 0, f"STATUS 0x{status:x}")
+
+    # Over the FT232H nothing can overflow, but a byte could be lost or doubled
+    # on the wires: the FPGA counts them. (Read again, it counts its own command.)
+    if link.kind == "ft245":
+        came = (link.read(FT_TAKEN) - taken) & 0xFFFFFFFF
+        check("as many bytes arrived as were sent", came == link.sent - sent_before, f"{came} of {link.sent - sent_before}")
+        print("FAILED: " + ", ".join(failures) if failures else "all ok")
+        return 1 if failures else 0
 
     # Now overflow the FPGA's FIFO on purpose: thousands of reads with nobody
     # waiting for replies. Every byte is 'R', so however the stream is cut up
@@ -416,6 +543,7 @@ def cmd_memtest(link, args):
 
     rng = random.Random(args.seed)
     check("SDRAM start-up finished", link.read(MEM_STATUS) == 1)
+    taken, sent_before = link.read(FT_TAKEN), link.sent
 
     # Data lines: one bit set, then one bit clear, in a single word.
     patterns = [1 << bit for bit in range(16)] + [0xFFFF ^ (1 << bit) for bit in range(16)] + [0x0000, 0xFFFF]
@@ -467,6 +595,21 @@ def cmd_memtest(link, args):
     check(f"block still intact after {args.wait:.0f} s", back == block, first_difference(block, back))
     back = [link.mem_read(addr, 1)[0] for addr in scattered]
     check(f"random words intact after {args.wait:.0f} s", back == list(scattered.values()))
+
+    if link.kind == "ft245":
+        # Memory writes wait while the self-test runs: far more of them than
+        # all buffers hold, so that the PC's write has to wait too.
+        link.write(BIST_END, 1 << 22)
+        link.write(BIST_CTRL, 1)
+        start = time.perf_counter()
+        link.mem_write(base, block)
+        back = link.mem_read(base, args.words)
+        took = time.perf_counter() - start
+        ctrl = link.read(BIST_CTRL)
+        check("block sent while the FPGA is busy", back == block and ctrl == BIST_FINISHED,
+              first_difference(block, back) or f"{took:.2f} s, self-test {'ok' if ctrl == BIST_FINISHED else f'0x{ctrl:x}'}")
+        came = (link.read(FT_TAKEN) - taken) & 0xFFFFFFFF
+        check("as many bytes arrived as were sent", came == link.sent - sent_before, f"{came} of {link.sent - sent_before}")
 
     status = link.read(STATUS)
     check("no bytes dropped on the link", status == 0, f"STATUS 0x{status:x}")
@@ -561,6 +704,7 @@ def cmd_fb(link, args):
         started = time.perf_counter()
         for step in range(args.frames):
             link.fb_show(args.base + (step % height) * width)
+            link.flush()
             time.sleep(max(0.0, started + (step + 1) / 60 - time.perf_counter()))
         link.fb_show(args.base)
         print(f"{args.frames} base changes over {link.read(FRAMES) - frames_before} frames")
@@ -574,8 +718,7 @@ def cmd_fb(link, args):
 def main():
     number = lambda text: int(text, 0)  # accepts 0x.. as well as decimal
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--port", default="/dev/ttyUSB0")
-    parser.add_argument("--baud", type=int, default=BAUD, help="as the bitstream was built: UART_BAUD in the Makefile")
+    add_link_options(parser)
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("info", help="show all system registers").set_defaults(func=cmd_info)
@@ -617,7 +760,7 @@ def main():
 
     args = parser.parse_args()
     try:
-        with HostLink(args.port, args.baud) as link:
+        with open_link(args) as link:
             return args.func(link, args)
     except (HostLinkError, serial.SerialException) as error:
         print(f"error: {error}", file=sys.stderr)

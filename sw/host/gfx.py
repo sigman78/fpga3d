@@ -308,11 +308,10 @@ def check(link, rounds, seed=1):
 def main():
     import argparse
 
-    from hostlink import BAUD, HostLink
+    from hostlink import add_link_options, open_link
 
     parser = argparse.ArgumentParser(description="Draw with the FPGA's 2D accelerator.")
-    parser.add_argument("--port", default="/dev/ttyUSB0")
-    parser.add_argument("--baud", type=int, default=BAUD, help="as the bitstream was built: UART_BAUD in the Makefile")
+    add_link_options(parser)
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("demo", help="sprites bouncing over a background; Ctrl-C stops it")
     p.add_argument("--frames", type=int, default=None, help="stop after this many (default: run on)")
@@ -322,7 +321,7 @@ def main():
     p.add_argument("--seed", type=int, default=1)
     args = parser.parse_args()
 
-    with HostLink(args.port, args.baud) as link:
+    with open_link(args) as link:
         if args.command == "demo":
             return demo(link, args.frames, args.sprites)
         return check(link, args.rounds, args.seed)

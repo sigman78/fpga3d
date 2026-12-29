@@ -15,11 +15,11 @@ export UV_PYTHON_PREFERENCE := only-managed
 BUILD     := build
 TOP       := top_ulx3s
 LPF       := boards/ulx3s/ulx3s_v20.lpf
-# The FT232H link's test design (`make loop`) is a top of its own; the link is not in the main design yet.
+FT_LPF    := boards/ulx3s/ft245.lpf
+# The pins of the FT232H link (docs/ft232h-link.md), and its test design (`make loop`), a top of its own.
 LOOP_TOP  := top_ft245_loop
 LOOP_RTL  := boards/ulx3s/$(LOOP_TOP).sv boards/ulx3s/ft245_pads.sv boards/ulx3s/pll_sys.sv
-LOOP_LPF  := boards/ulx3s/ft245.lpf
-BOARD_RTL := $(filter-out boards/ulx3s/$(LOOP_TOP).sv boards/ulx3s/ft245_pads.sv,$(sort $(wildcard boards/ulx3s/*.sv)))
+BOARD_RTL := $(filter-out boards/ulx3s/$(LOOP_TOP).sv,$(sort $(wildcard boards/ulx3s/*.sv)))
 RTL       := $(shell find rtl -name '*.sv' | sort)
 
 # Port declarations of the ECP5 primitives (PLL, DDR cells), for lint only.
@@ -43,8 +43,8 @@ SDRAM_READ_DELAY ?= 6
 # Place and route starts from a random arrangement, and the clock frequency it
 # reaches varies by several percent with the seed of that randomness. If a
 # build misses the clock frequency by a little, another seed may well meet it:
-#   make bit SEED=7
-SEED ?= 7
+#   make bit SEED=1
+SEED ?= 6
 
 # Delay on the FT232H link's inputs, in steps of about 25 ps, 0 to 127 (boards/ulx3s/ft245_pads.sv).
 # On the board 0 to 96 work and 127 does not.
@@ -53,6 +53,10 @@ FT_DELAY ?= 32
 # The FPGA takes a byte from the FT232H every so many clocks of 60 MHz (rtl/host/ft245_bus.sv; a power of two).
 # 4: 14.8 MB/s. With 2 bytes are lost, with 1 the FT232H hangs, on this breakout and these wires.
 FT_READ_CLOCKS ?= 4
+
+# The FT232H link in the main design: 1 with it, 0 without (its pins then do nothing).
+#   make -B bit FT_LINK=0
+FT_LINK ?= 1
 
 # How many lint runs, test files and formal jobs to run side by side.
 JOBS ?= $(shell nproc)
@@ -179,7 +183,7 @@ bit:   $(BUILD)/$(TOP).bit
 $(BUILD)/$(TOP).json: $(BOARD_RTL) $(RTL)
 	@mkdir -p $(BUILD)
 	yosys -m slang -q -l $(BUILD)/yosys.log \
-	    -p "read_slang --top $(TOP) -G SYS_DIV=$(SYS_DIV) -G UART_BAUD=$(UART_BAUD) -G SDRAM_PHASE_DEG=$(SDRAM_PHASE_DEG) -G SDRAM_READ_DELAY=$(SDRAM_READ_DELAY) $^ $(ECP5_CELLS); \
+	    -p "read_slang --top $(TOP) -G SYS_DIV=$(SYS_DIV) -G UART_BAUD=$(UART_BAUD) -G SDRAM_PHASE_DEG=$(SDRAM_PHASE_DEG) -G SDRAM_READ_DELAY=$(SDRAM_READ_DELAY) -G FT_LINK=$(FT_LINK) -G FT_DELAY=$(FT_DELAY) -G FT_READ_CLOCKS=$(FT_READ_CLOCKS) $^ $(ECP5_CELLS); \
 	        synth_ecp5 -top $(TOP) -json $@"
 
 # Place and route with several seeds side by side, and print each one's worst
@@ -196,22 +200,23 @@ $(BUILD)/$(TOP).json: $(BOARD_RTL) $(RTL)
 SEEDS ?= 1 2 3 4 5 6 7 8
 SEED_MINUTES ?= 15
 
-seeds: $(BUILD)/$(TOP).json $(LPF) $(FLOORPLAN)
+seeds: $(BUILD)/$(TOP).json $(LPF) $(FT_LPF) $(FLOORPLAN)
 	@mkdir -p $(BUILD)/seeds
 	@for n in $(SEEDS); do \
 	    rm -f $(BUILD)/seeds/$$n.log $(BUILD)/seeds/$$n.json; \
-	    timeout $(SEED_MINUTES)m nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --seed $$n \
+	    timeout $(SEED_MINUTES)m nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --lpf $(FT_LPF) --seed $$n \
 	        --pre-place $(FLOORPLAN) \
 	        --textcfg $(BUILD)/seeds/$$n.config --report $(BUILD)/seeds/$$n.json --detailed-timing-report \
 	        -q -l $(BUILD)/seeds/$$n.log > /dev/null 2>&1 & \
 	done; wait
 	@python scripts/seed_table.py $(patsubst %,$(BUILD)/seeds/%.log,$(SEEDS))
 
-$(BUILD)/$(TOP).config: $(BUILD)/$(TOP).json $(LPF) $(FLOORPLAN)
-	nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --seed $(SEED) --pre-place $(FLOORPLAN) \
+$(BUILD)/$(TOP).config: $(BUILD)/$(TOP).json $(LPF) $(FT_LPF) $(FLOORPLAN) scripts/ft245_pins.py
+	nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --lpf $(FT_LPF) --seed $(SEED) --pre-place $(FLOORPLAN) \
 	    --textcfg $@ --report $(BUILD)/$(TOP).report.json -q -l $(BUILD)/nextpnr.log
 	@grep -E "TRELLIS_(FF|COMB|IO):|DP16KD:|MULT18X18D:|EHXPLLL:" $(BUILD)/nextpnr.log | tail -n 6
 	@grep -E "Max frequency" $(BUILD)/nextpnr.log | tail -n 4
+	$(if $(filter 1,$(FT_LINK)),python scripts/ft245_pins.py --lpf $(FT_LPF) --delay $(FT_DELAY) $@)
 
 $(BUILD)/$(TOP).bit: $(BUILD)/$(TOP).config
 	ecppack --compress $< $@
@@ -243,13 +248,13 @@ $(BUILD)/$(LOOP_TOP).json: $(LOOP_RTL) $(RTL)
 	    -p "read_slang --top $(LOOP_TOP) -G SYS_DIV=$(SYS_DIV) -G UART_BAUD=$(UART_BAUD) -G FT_DELAY=$(FT_DELAY) -G FT_READ_CLOCKS=$(FT_READ_CLOCKS) $^ $(ECP5_CELLS); \
 	        synth_ecp5 -top $(LOOP_TOP) -json $@"
 
-$(BUILD)/$(LOOP_TOP).config: $(BUILD)/$(LOOP_TOP).json $(LPF) $(LOOP_LPF) scripts/ft245_pins.py
+$(BUILD)/$(LOOP_TOP).config: $(BUILD)/$(LOOP_TOP).json $(LPF) $(FT_LPF) scripts/ft245_pins.py
 	@mkdir -p $(BUILD)/loop
 	@pids=; for n in $(LOOP_SEEDS); do \
-	    nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --lpf $(LOOP_LPF) --seed $$n \
+	    nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --lpf $(FT_LPF) --seed $$n \
 	        --textcfg $(BUILD)/loop/$$n.config -q -l $(BUILD)/loop/$$n.log & pids="$$pids $$!"; \
 	done; for p in $$pids; do wait $$p || exit 1; done
-	python scripts/ft245_pins.py --lpf $(LOOP_LPF) --delay $(FT_DELAY) $(patsubst %,$(BUILD)/loop/%.config,$(LOOP_SEEDS))
+	python scripts/ft245_pins.py --lpf $(FT_LPF) --delay $(FT_DELAY) $(patsubst %,$(BUILD)/loop/%.config,$(LOOP_SEEDS))
 	cp $(BUILD)/loop/$(firstword $(LOOP_SEEDS)).config $@
 
 $(BUILD)/$(LOOP_TOP).bit: $(BUILD)/$(LOOP_TOP).config

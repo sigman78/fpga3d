@@ -10,17 +10,25 @@ of the video output with the memory contents, while the PC and the self-test
 use the memory at the same time. And it draws with the 2D accelerator through
 the PC-side library, and compares memory and screen with the reference model.
 Every test ends by checking that the SDRAM model saw no rule broken.
+
+All of it runs twice, side by side in parts (PARTS): with the PC on the serial line, and with
+the PC on the FT232H link (rtl/host/host_ft245.sv, against the model of the
+FT232H). In the second run come the tests of the two ports together.
 """
 
+import os
 import random
+import re
 from pathlib import Path
 
 import cocotb
 import cocotb.utils
+import pytest
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer
 from cocotb_tools.runner import get_runner
 
+from ft245_pc import Ft245Pc, idle
 from serial_pc import SerialPc
 from test_blit_model import Memory  # also puts the model and gfx on the path
 import blit_model
@@ -29,6 +37,7 @@ import raster
 import raster_model
 
 ROOT = Path(__file__).resolve().parents[2]
+LINK = os.environ.get("CORE_LINK", "uart")    # which of the two runs this is
 
 CLK_HZ = 100_000_000
 CLK_NS = 10
@@ -39,6 +48,7 @@ FB_W, FB_H = 320, 240
 
 ID, SCRATCH, BUTTONS, FRAMES = 0x0000, 0x0004, 0x000C, 0x0010
 STATUS = 0x0014   # [0]: a byte from the PC was lost
+LINKS, FT_TAKEN, FT_GIVEN = 0x0018, 0x001C, 0x0020
 MEM_ADDR, MEM_DATA, MEM_STATUS = 0x0100, 0x0104, 0x0108
 BIST_CTRL, BIST_END, BIST_SEED, BIST_ERRORS, BIST_ADDR, BIST_DATA = (
     0x0200, 0x0204, 0x0208, 0x020C, 0x0210, 0x0214)
@@ -61,13 +71,16 @@ def sequence(seed, count):
 
 
 async def start(dut):
+    """Clocks, reset, and the PC on the link this run is for."""
     cocotb.start_soon(Clock(dut.clk, CLK_NS, unit="ns").start())
     cocotb.start_soon(Clock(dut.clk_pix, PIX_NS, unit="ns").start())
     dut.rst.value = 1
     dut.rst_pix.value = 1
     dut.buttons.value = 0
     dut.fault_stuck0.value = 0
-    pc = SerialPc(dut.uart_rxd, dut.uart_txd, BIT_NS)
+    dut.uart_rxd.value = 1
+    idle(dut)
+    pc = Ft245Pc(dut) if LINK == "ft245" else SerialPc(dut.uart_rxd, dut.uart_txd, BIT_NS)
     pc.start_receiver()
     await ClockCycles(dut.clk_pix, 3)
     await FallingEdge(dut.clk)
@@ -79,6 +92,7 @@ async def start(dut):
     for _ in range(10):
         if await pc.read(MEM_STATUS) & 1:
             break
+        await Timer(25, unit="us")
     else:
         raise AssertionError("memory never became ready")
     return pc
@@ -110,11 +124,14 @@ async def run_bist(pc, end, seed):
             assert ctrl & FINISHED
             assert seen_running, "the run was over before the first look"
             return ctrl
+        if LINK == "ft245":
+            await Timer(20, unit="us")      # its reads take a fraction of the serial line's time
     raise AssertionError("self-test never finished")
 
 
 def no_model_errors(dut):
     assert int(dut.model_errors.value) == 0, "the SDRAM model saw a rule broken"
+    assert int(dut.ft_errors.value) == 0, "the FT232H model saw a rule broken"
 
 
 @cocotb.test()
@@ -328,6 +345,7 @@ async def framebuffer_on_screen(dut):
     for _ in range(2000):
         if await pc.read(BIST_CTRL) != RUNNING:
             break
+        await Timer(5, unit="us")
     assert await pc.read(BIST_CTRL) == FINISHED
     assert await pc.read(BIST_ERRORS) == 0
 
@@ -579,8 +597,144 @@ async def triangles_and_rectangles(dut):
     no_model_errors(dut)
 
 
-def test_core():
-    build_dir = ROOT / "build" / "cocotb" / "core"
+# ---- the two host ports together -----------------------------------------------------
+
+two_ports_test = cocotb.test(skip=LINK != "ft245")
+
+
+async def start_both(dut):
+    ft = await start(dut)
+    uart = SerialPc(dut.uart_rxd, dut.uart_txd, BIT_NS)
+    uart.start_receiver()
+    return ft, uart
+
+
+@two_ports_test
+async def link_counts_its_bytes(dut):
+    """The FT232H link says that it is there, and its counters agree with what
+    the PC sent and got: only so does a byte too many or too few show."""
+    ft, uart = await start_both(dut)
+    assert await uart.read(LINKS) == 1
+    before, ft.sent = await uart.read(FT_TAKEN), 0
+    given = await uart.read(FT_GIVEN)
+    await ft.write_block(SCRATCH, list(range(300)))
+    assert await ft.read_block(SCRATCH, 50) == [299] * 50
+    await Timer(1, unit="us")
+    assert await uart.read(FT_TAKEN) - before == ft.sent == 5 + 600 + 5
+    assert await uart.read(FT_GIVEN) - given == 100
+    # Read over the link itself, the command that reads it is counted too.
+    assert await ft.read(FT_TAKEN) - before == ft.sent
+    no_model_errors(dut)
+
+
+@two_ports_test
+async def two_ports_at_once(dut):
+    """Both PCs ask all the time, one for memory words and one for a register:
+    each gets its own answers, all of them."""
+    ft, uart = await start_both(dut)
+    rng = random.Random(4)
+    done = []
+
+    async def over_ft():
+        for turn in range(12):
+            at, block = 0x040000 + 0x1000 * turn, [rng.getrandbits(16) for _ in range(150)]
+            await ft.write(MEM_ADDR, at)
+            await ft.write_block(MEM_DATA, block)
+            await ft.write(MEM_ADDR, at)
+            assert await ft.read_block(MEM_DATA, len(block)) == block, f"block {turn}"
+        done.append("ft")
+
+    async def over_uart():
+        turns = 0
+        while not done or turns < 10:
+            value = rng.getrandbits(32)
+            await uart.write(SCRATCH, value)
+            assert await uart.read(SCRATCH) == value, f"turn {turns}"
+            assert await uart.read(ID) == ID_VALUE
+            turns += 1
+
+    tasks = [cocotb.start_soon(over_ft()), cocotb.start_soon(over_uart())]
+    for task in tasks:
+        await task
+    assert await uart.read(STATUS) == 0
+    no_model_errors(dut)
+
+
+@two_ports_test
+async def one_port_waits_for_a_drawing(dut):
+    """The FT232H link is sent far more than its buffers hold while a clear
+    runs (0.8 ms): the PC has to wait, nothing is lost, and what was sent is
+    drawn. The bus is taken meanwhile by the command that waits, so the
+    serial line's read waits as well, and gets its answer after."""
+    ft, uart = await start_both(dut)
+    mem = Memory()
+    link = DrawLink((gfx.BLT, blit_model.BlitModel(mem)))
+    g = gfx.Gfx(link)
+    g.clear(0x1234)
+    for i in range(300):
+        g.fill(3 * (i % 100), i // 100, 2, 1, 0x4000 + i)
+    started = cocotb.utils.get_sim_time("us")
+    before, ft.sent = await uart.read(FT_TAKEN), 0
+    sending = cocotb.start_soon(link.send(ft))
+    await Timer(100, unit="us")
+    assert ft.out, "the PC is not made to wait"
+    assert await uart.read(ID, timeout_us=2000) == ID_VALUE
+    await sending
+    assert ft.sent > 4 * (64 + 1024), "less than the buffers hold: this shows nothing"
+    assert cocotb.utils.get_sim_time("us") - started > 700, "nobody waited"
+    await ft.write(MEM_ADDR, 0)
+    assert await ft.read_block(MEM_DATA, 4 * FB_W, timeout_us=3000) == [mem[i] for i in range(4 * FB_W)]
+    await Timer(1, unit="us")
+    assert await uart.read(FT_TAKEN) - before == ft.sent
+    assert await uart.read(STATUS) == 0
+    no_model_errors(dut)
+
+
+@two_ports_test
+async def replies_nobody_fetches(dut):
+    """A PC that asks for a block over the FT232H link and goes away: its
+    replies stop in the buffers, and the serial line goes on working. When
+    they are fetched after all, they are right."""
+    ft, uart = await start_both(dut)
+    await ft.write(SCRATCH, 0xBEEF)
+    ft.taking = False
+    ft.received.clear()
+    await ft.send(bytes([0x72]) + SCRATCH.to_bytes(2, "little") + (1999).to_bytes(2, "little"))
+    await Timer(200, unit="us")
+    for turn in range(5):
+        assert await uart.read(ID) == ID_VALUE, f"turn {turn}"
+    ft.taking = True
+    for _ in range(400):
+        if len(ft.received) >= 4000:
+            break
+        await Timer(1, unit="us")
+    assert bytes(ft.received) == b"\xef\xbe" * 2000
+    assert await ft.read(ID) == ID_VALUE
+    no_model_errors(dut)
+
+
+# Which tests run together, by name. Each part has its own simulation.
+PARTS = {
+    "registers": "registers_answer",
+    "memory": "memory_|self_test_|pc_access_",
+    "framebuffer": "framebuffer_",
+    "accelerator": "accelerator_draws",
+    "triangles": "triangles_and_rectangles",
+    "ports": "link_counts_|two_ports_at_|one_port_waits_|replies_nobody_",
+}
+
+
+def test_every_test_is_in_a_part():
+    names = re.findall(r"^@(?:cocotb\.test\(\)|two_ports_test)\nasync def (\w+)", Path(__file__).read_text(), re.M)
+    assert len(names) >= 12
+    for name in names:
+        assert sum(bool(re.search(part, name)) for part in PARTS.values()) == 1, name
+
+
+@pytest.mark.parametrize("link, part", [(link, part) for link in ("uart", "ft245") for part in PARTS
+                                        if (link, part) != ("uart", "ports")])
+def test_core(link, part):
+    build_dir = ROOT / "build" / "cocotb" / f"core_{link}_{part}"
     rtl = ROOT / "rtl"
     runner = get_runner("verilator")
     runner.build(
@@ -590,6 +744,14 @@ def test_core():
             rtl / "vgafpga_core.sv",
             rtl / "host" / "host_uart.sv",
             rtl / "host" / "host_bridge.sv",
+            rtl / "host" / "host_arbiter.sv",
+            rtl / "host" / "host_ft245.sv",
+            rtl / "host" / "ft245_sync.sv",
+            rtl / "host" / "ft245_bus.sv",
+            rtl / "common" / "fifo_async.sv",
+            rtl / "common" / "reset_sync.sv",
+            ROOT / "sim" / "models" / "ft232h_model.sv",
+            ROOT / "sim" / "models" / "ft_wires.sv",
             rtl / "host" / "sys_regs.sv",
             rtl / "uart" / "uart_rx.sv",
             rtl / "uart" / "uart_tx.sv",
@@ -637,7 +799,7 @@ def test_core():
             rtl / "rast" / "rast_depth.sv",
         ],
         hdl_toplevel="tb_core",
-        build_args=["-Wall"],
+        build_args=["-Wall", "--timing", "--assert"],
         build_dir=build_dir,
         always=True,
         timescale=("1ns", "1ps"),
@@ -647,4 +809,6 @@ def test_core():
         test_module="test_core",
         build_dir=build_dir,
         test_dir=build_dir,
+        test_filter=PARTS[part],
+        extra_env={"CORE_LINK": link},
     )

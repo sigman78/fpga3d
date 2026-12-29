@@ -18,6 +18,7 @@ module tb_host #(
     logic [15:0] bus_addr;
     logic [31:0] bus_wdata, bus_rdata;
     logic        rx_overflow;
+    wire         ft_rx_byte = 1'b0, ft_tx_byte = 1'b0;
 
     host_uart #(
         .CLK_HZ(CLK_HZ), .BAUD(BAUD), .FIFO_DEPTH(FIFO_DEPTH), .TIMEOUT_CLOCKS(TIMEOUT_CLOCKS)

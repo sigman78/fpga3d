@@ -35,6 +35,7 @@ import time
 import zlib
 
 import hostlink
+from ft232h import CHUNK, URL, Ft232h, Hung
 
 FT_ID = 0x0000
 FT_CTRL = 0x0500
@@ -48,80 +49,12 @@ CTRL_DROP, CTRL_CLEAR = 1, 2
 MB = 1_000_000
 NEEDED_MB_S = 6.0          # 60 frames of 4,050 triangles a second (docs/ft232h-link.md)
 PATTERNS = ["00ff", "55aa", "007f", "00fe", "003f", "ff000f", "0000ffff", "000f"]   # hex, repeated
-CHUNK = 65536
 SILENCE_S = 2.0            # no byte for this long: the rest is not coming
 
 
 def ticks_to_mhz(ticks):
     """FT_CLOCK counts how often 8 clocks went by in a hundredth of a second."""
     return ticks * 8 * 100 / 1e6
-
-
-class Hung(Exception):
-    """The FT232H does not answer on the USB any more. Only a USB reset helps."""
-
-
-class Ft232h:
-    """The FT232H in synchronous FIFO mode, through pyftdi: write(data) and
-    read(). One thread may write while another reads."""
-
-    def __init__(self, url):
-        from pyftdi.ftdi import Ftdi
-        self.url = url
-        self.ftdi = ftdi = Ftdi()
-        try:
-            ftdi.open_from_url(url)
-            ftdi.set_bitmode(0xFF, Ftdi.BitMode.RESET)
-        except Exception:  # noqa: BLE001 (hung since an earlier program: it says so in many ways)
-            self.reset_usb()
-            self.ftdi = ftdi = Ftdi()
-            ftdi.open_from_url(url)
-            ftdi.set_bitmode(0xFF, Ftdi.BitMode.RESET)
-        time.sleep(0.01)
-        ftdi.set_bitmode(0xFF, Ftdi.BitMode.SYNCFF)     # the clock runs from here on
-        # AN_130's settings.
-        ftdi.set_latency_timer(2)
-        ftdi.read_data_set_chunksize(16384)
-        ftdi.write_data_set_chunksize(CHUNK)
-        ftdi.set_flowctrl("hw")
-        self.purge()
-
-    def reset_usb(self):
-        """Bring a hung FT232H back: a USB reset, which is as good as pulling
-        its plug. This object is of no use afterwards; make a new one."""
-        import usb.core
-        try:
-            self.ftdi.close()
-        except Exception:  # noqa: BLE001 (it is hung)
-            pass
-        device = usb.core.find(idVendor=0x0403, idProduct=0x6014)
-        if device is None:
-            raise RuntimeError("no FT232H on the USB: pull its plug and put it back")
-        device.reset()
-        time.sleep(1.5)
-
-    @staticmethod
-    def _usb(call, *args):
-        try:
-            return call(*args)
-        except OSError as error:       # pyftdi's and pyusb's errors are both of this kind
-            raise Hung(f"{type(error).__name__}: {error}") from error
-
-    def purge(self):
-        self._usb(self.ftdi.purge_buffers)
-
-    def write(self, data):
-        self._usb(self.ftdi.write_data, data)
-
-    def read(self):
-        """What has arrived, maybe nothing; does not wait longer than the
-        latency timer."""
-        return bytes(self._usb(self.ftdi.read_data, CHUNK))
-
-    def close(self):
-        from pyftdi.ftdi import Ftdi
-        self.ftdi.set_bitmode(0xFF, Ftdi.BitMode.RESET)  # the clock stops
-        self.ftdi.close()
 
 
 class Result:
@@ -346,7 +279,7 @@ class Test:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Test the FT232H link with the loopback design in the FPGA.")
-    parser.add_argument("--url", default="ftdi://ftdi:232h/1", help="the FT232H, as pyftdi names it")
+    parser.add_argument("--url", default=URL, help="the FT232H, as pyftdi names it")
     parser.add_argument("--port", default="/dev/ttyUSB0", help="the ULX3S's serial port, for the counters")
     parser.add_argument("--mb", type=float, default=100, help="megabytes in the main run")
     parser.add_argument("--only", choices=Test.ORDER)
@@ -359,6 +292,7 @@ def main(argv=None):
             return 1
         port = Ft232h(args.url)
         try:
+            port.wake()
             return 0 if Test(port, regs, args.mb).run(args.only) else 1
         except Hung as error:
             print(f"FAIL   the FT232H hung: {error}")

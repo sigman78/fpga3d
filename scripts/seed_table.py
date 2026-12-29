@@ -25,12 +25,21 @@ WORST = 20      # a register counts as slow in a placement if it is among this m
 SHOWN = 16      # rows of the second table
 
 CLOCK = "$glbnet$u_core.clk"
+FREQUENCY = re.compile(r"Max frequency for clock\s+'([^']+)': ([\d.]+) MHz \((PASS|FAIL) at ([\d.]+) MHz\)")
 
 
 def short(name):
     """A cell's name without what the tools add to it."""
     name = re.sub(r"_(TRELLIS_FF_Q|LUT4_[A-Z]|PFUMX_\w+|CCU2C_\w+|L6MUX21_\w+)(_\d+)?", "", name)
     return name.replace("u_core.", "")
+
+
+def other_clocks(text):
+    """The clocks beside the system clock that are too slow in this placement,
+    by nextpnr's last word on each: {name: "MHz of MHz"}."""
+    last = {name: (mhz, verdict, target) for name, mhz, verdict, target in FREQUENCY.findall(text)}
+    return {name.replace("$glbnet$", ""): f"{mhz} of {target} MHz"
+            for name, (mhz, verdict, target) in last.items() if name != CLOCK and verdict == "FAIL"}
 
 
 def worst_path(text):
@@ -47,7 +56,7 @@ def worst_path(text):
     times = re.search(r"([\d.]+) ns logic, ([\d.]+) ns routing", block)
     logic, routing = (float(times.group(1)), float(times.group(2))) if times else (0.0, 0.0)
     return {
-        "mhz": float(mhz), "met": verdict == "PASS", "target": float(target),
+        "mhz": float(mhz), "met": verdict == "PASS" and not other_clocks(text), "others": other_clocks(text), "target": float(target),
         "from": short(source.group(1)) if source else "?", "to": short(sinks[-1]) if sinks else "?",
         "elements": len(re.findall(r"^Info:\s+logic", block, re.M)), "logic": logic, "routing": routing,
     }
@@ -130,6 +139,8 @@ def main(paths):
         share = 100 * r["routing"] / max(r["logic"] + r["routing"], 1e-9)
         print(f"{seed:>4}  {r['mhz']:6.2f}  {'ok  ' if r['met'] else 'FAIL'} {r['from'][:44]:44}  {r['to'][:44]:44}  {r['elements']:2d}  "
               f"{r['logic']:.2f} + {r['routing']:.2f} ns ({share:.0f}% routing)")
+        for name, speed in r["others"].items():
+            print(f"      FAIL on another clock: {name}, {speed}")
     for seed in unfinished:
         print(f"{seed:>4}       -  FAIL no result: placing and routing did not finish")
     speeds = [r["mhz"] for _seed, r in rows]

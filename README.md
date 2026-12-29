@@ -31,6 +31,7 @@ python sw/host/hostlink.py fb pattern          # test picture in the 320x240 fra
 python sw/host/hostlink.py fb image cat.png    # any picture, scaled to fit
 python sw/host/hostlink.py fb scroll           # roll the picture by moving its address
 python sw/host/hostlink.py fb off              # back to the built-in test pattern
+python sw/host/hostlink.py --link ft245 test   # any of these over the FT232H breakout, if there is one (docs/ft232h-link.md)
 python scripts/sdram_scan.py         # try a range of SDRAM pin timings on the board
 ```
 

@@ -76,7 +76,7 @@ Each phase ends with something visible on the board and a set of tests that stay
   texture traffic, and block RAM totals 208 × 18 kbit, less than one 640×480×16 frame. The
   roadmap deals with this in stages: Z-buffer in block RAM at 320×240 (Phase 5), textures in block
   RAM (Phase 6), then SDRAM textures with a cache and band rendering (Phase 7).
-- **UART is enough until Phase 7.** At 3 Mbaud a 320×240 frame upload takes about half a second and
+- **UART is enough until Phase 7.** (Since 2026-12-28 there is the FT232H link too, 14.8 MB/s: `ft232h-link.md`.) At 3 Mbaud a 320×240 frame upload takes about half a second and
   roughly 3000 triangles per second fit down the link.
 - **Formal in the open-source flow** is built around immediate `assert`/`assume`/`cover` in clocked
   blocks with `$past`. Treat SVA sequence and property syntax as something to try, not rely on.
@@ -386,7 +386,8 @@ them (`refresh_due` as a flip-flop; the cache's fetch started from the registere
 row as before" worked out where requests enter the pipe), eight seeds after each, with a rule
 set beforehand for what counts as met; then the flip-flops that only carry values (1,430 past the division, 400 of
 constants in `rast_attr`). Its word on the 2D accelerator: keep it (6.5% of the logic, on no
-slow path, and the clear of every frame). And ahead of anything for fill rate, the serial line:
+slow path, and the clear of every frame). And ahead of anything for fill rate, the serial line (a faster one is done since
+2026-12-28, the FT232H link, `docs/ft232h-link.md`):
 triangle setup in Python with whole numbers, then edge setup in the FPGA. Collected for it before
 the review: the three timing paths of Phase 6 item 7 (a register stage each); flushing only an
 address range of the texture cache and not all of it (a texture drawn every frame costs 311 fetches

@@ -7,6 +7,9 @@
 //
 // `fault_stuck0` forces chosen data lines to 0 on the way back from the chip,
 // like a broken trace, so that the self-test has something to find.
+//
+// The FT232H link is wired to the model of the FT232H, with the PC behind it
+// as in tb_ft245.sv.
 module tb_core #(
     parameter int unsigned CLK_HZ      = 100_000_000,
     parameter int unsigned UART_BAUD   = 3_000_000,  // 33 clocks a bit: 1 % faster than the PC end of the test
@@ -19,6 +22,19 @@ module tb_core #(
 
     input  logic        uart_rxd,
     output logic        uart_txd,
+    // the PC behind the FT232H, see sim/models/ft232h_model.sv
+    input  logic        run,
+    output logic        clkout,
+    input  logic [7:0]  pc_out_data,
+    input  logic        pc_out_valid,
+    output logic        pc_out_ready,
+    output logic [7:0]  pc_in_data,
+    output logic        pc_in_valid,
+    input  logic        pc_in_ready,
+    input  logic [7:0]  gap_rx,
+    input  logic [7:0]  gap_tx,
+    output int unsigned ft_errors,
+
     input  logic [6:0]  buttons,
     output logic [7:0]  led_value,
 
@@ -38,10 +54,28 @@ module tb_core #(
     logic [15:0] sdram_dq_out, sdram_dq_in;
     logic        sdram_dq_oe;
 
+    logic       ft_clk, ft_data_oe, ft_rxf_n, ft_txe_n, ft_rd_n, ft_wr_n, ft_oe_n;
+    logic [7:0] ft_data_in, ft_data_out;
+    logic       pin_rxf_n, pin_txe_n, pin_rd_n, pin_wr_n, pin_oe_n, pin_fpga_oe, pin_data_oe;
+    logic [7:0] pin_data, pin_fpga_data;
+    int unsigned reads, writes, refused;
+    wire        _unused_ft = &{1'b0, pin_data_oe, reads, writes, refused};
+
+    ft_wires u_wires (.*);
+
+    ft232h_model u_ft232h (
+        .run, .clkout,
+        .data_o(pin_data), .data_o_oe(pin_data_oe), .data_i(pin_fpga_data), .data_i_oe(pin_fpga_oe),
+        .rxf_n(pin_rxf_n), .txe_n(pin_txe_n), .rd_n(pin_rd_n), .wr_n(pin_wr_n), .oe_n(pin_oe_n),
+        .pc_out_data, .pc_out_valid, .pc_out_ready, .pc_in_data, .pc_in_valid, .pc_in_ready,
+        .gap_rx, .gap_tx, .errors(ft_errors), .reads, .writes, .refused
+    );
+
     vgafpga_core #(
         .CLK_HZ           (CLK_HZ),
         .UART_BAUD        (UART_BAUD),
         .HOST_FIFO_DEPTH  (64),
+        .FT_FIFO_DEPTH    (64),
         .SDRAM_CAS_LATENCY(CAS_LATENCY),
         .SDRAM_READ_DELAY (CAS_LATENCY + 3)
     ) u_core (.*);

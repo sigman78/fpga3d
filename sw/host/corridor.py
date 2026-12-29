@@ -315,10 +315,10 @@ def save(words, path):
 
 
 def main():
-    from hostlink import HostLink
+    from hostlink import add_link_options, open_link
 
     parser = argparse.ArgumentParser(description="A corridor with light maps, drawn in two passes or in one.")
-    parser.add_argument("--port", default="/dev/ttyUSB0")
+    add_link_options(parser)
     parser.add_argument("--show", choices=("both", "walls", "lights"), default="both")
     parser.add_argument("--eye", type=float, default=EYE, help=f"how far along the corridor the eye is (default {EYE})")
     parser.add_argument("--trilinear", action="store_true", help="trilinear filtering on the walls")
@@ -334,7 +334,7 @@ def main():
     if args.model:
         words = draw(ModelLink(), *what, one_pass=args.one_pass)
     else:
-        with HostLink(args.port) as link:
+        with open_link(args) as link:
             if not raster.has_blend_modes(link) or not raster.has_depth_state(link):
                 sys.exit("the design on the board has no multiplying blend mode")
             if args.one_pass and not raster.has_two_textures(link):

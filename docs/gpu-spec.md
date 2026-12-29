@@ -65,8 +65,8 @@ does triangle setup itself and has a small vertex buffer with indexed lists, str
 | --- | --- |
 | Device | ULX3S, Lattice ECP5 LFE5U-85F; 32 MB SDRAM (16 M words of 16 bits) |
 | System clock | 83.33 MHz |
-| Size | about 28,700 LUTs placed, carries and small memories among them (18,400 as synthesised), 16,900 flip-flops, 157 of 208 block RAMs, 42 of 156 multipliers. As of 2026-12-22, colour in perspective |
-| Host interface | registers over USB serial at 3 Mbaud (`command-stream.md`) |
+| Size | about 29,300 LUTs placed, carries and small memories among them (18,400 as synthesised), 17,300 flip-flops, 159 of 208 block RAMs, 42 of 156 multipliers. As of 2026-12-28, with the FT232H link; before it, colour in perspective |
+| Host interface | registers over USB serial at 3 Mbaud, or over the FT232H link at 14.8 MB/s (`command-stream.md`, `ft232h-link.md`) |
 | Display | 640x480 at 60 Hz, DVI |
 
 ## 2. Limits
@@ -313,7 +313,7 @@ alpha test and depth test; depth write; blend; dither; write.
 | CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (2, since `RAST_MODE` bit 11 alone is triangle setup, and no triangle LOD is sent with triangle setup or after an index) and a bit for each capability a design might lack (fifteen so far); `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
 | CMD-06 | Several state items in one command | **Missing** | 7 bytes an item (`command-stream.md`, rough edge 5) |
 | CMD-07 | Packets, a command FIFO, display lists in the SDRAM | **Missing** | Notes in `command-stream.md`; nothing decided |
-| CMD-08 | A faster link than 3 Mbaud | **Planned** | `ft232h-link.md`: an FT232H breakout in synchronous FIFO mode, running on the board on its own since 2026-12-28 (`make loop`): 14.8 MB/s to the FPGA, 9.8 MB/s each way in the loop; not in the main design yet. `plan.md` phase 7. The link is what limits the triangle rate today: the FPGA is busy 9 % of the time at 17,200 triangles a second |
+| CMD-08 | A faster link than 3 Mbaud | **Done** | `ft232h-link.md`: an FT232H breakout in synchronous FIFO mode, beside the serial line, `--link ft245`. 12.9 MB/s into the SDRAM; 120,000 to 216,000 indexed triangles a second against 15,000 to 50,000, with the FPGA busy 62 to 81 % of the time. System register `LINKS` says whether a design has it |
 | CMD-09 | Compatibility with Glide's registers | **No** | `plan.md`: a possible later project, not a goal |
 
 ## 12. Speed, as measured on the board
@@ -324,8 +324,8 @@ alpha test and depth test; depth write; blend; dither; write.
 | SPD-02 | Pixels, blended | 2.59 clocks a pixel: 32 million a second |
 | SPD-03 | Pixels, trilinear | 2 clocks a pixel before blending |
 | SPD-04 | Setup of an indexed triangle, depth only / everything on | about 200 / 310 clocks |
-| SPD-05 | Triangles a second over the link, indexed strips, depth only | 50,013 (the FPGA busy 18 % of the time) |
-| SPD-06 | The same with shading, texture, perspective, mip levels | 17,202 (busy 9 %) |
+| SPD-05 | Triangles a second over the link, indexed strips, depth only | 50,013 over the serial line (the FPGA busy 18 % of the time); 215,600 over the FT232H link (busy 81 %) |
+| SPD-06 | The same with shading, texture, perspective, mip levels | 19,500 over the serial line (busy 10 %); 119,900 over the FT232H link (busy 64 %), as lists 145,900 |
 | SPD-07 | Demo, 104 triangles and 110,100 pixels a frame | 3.30 ms busy a frame at 60 frames a second (with the shadows, BLD-10) |
 
 | ID | Item | Status | Notes |
@@ -344,9 +344,9 @@ restart, culling in every submission format, single triangles, setup in the FPGA
 positions, guard band; Gouraud and constant colour, alpha at the vertices, both linear or in perspective; one texture of up to 256x256 in three
 formats, repeat, nearest, bilinear, mip levels, trilinear, perspective correction; table fog;
 alpha test; a second texture with mip levels of its own, multiplied with the first, added or mixed by an alpha; five ways to combine a texture with the vertex colour; four blend modes (alpha, additive, multiplying, premultiplied alpha); dithering; 2D fill, box and copy; counters; a
-scissor rectangle; clamp addressing for each of u and v; a capability and version register.
+scissor rectangle; clamp addressing for each of u and v; a capability and version register; a link of 14.8 MB/s beside the serial line.
 
-**Planned:** 640x480 with its depth buffer (TGT-04, DEP-07); a faster link (CMD-08); 10,000 triangles a
+**Planned:** 640x480 with its depth buffer (TGT-04, DEP-07); 10,000 triangles a
 frame with overlapping setup (SPD-08, SPD-09, SPD-12); more pixels a clock (SPD-10).
 
 **Missing**, in the order proposed for the plan:
@@ -396,12 +396,13 @@ None of them is reached by the library, the demos or the checks as they are.
 | DEF-04 | A byte with a bad stop bit is dropped without a flag | **Open** | `review-2026-12-19.md`. One more sticky bit in `STATUS` |
 | DEF-05 | Many long 2D copies inside one window of 4,000 bytes take more than the reply's time limit of a second: "no reply" with nothing wrong | **Open** | `review-2026-12-19.md` |
 | DEF-06 | An edge at x = -32768 walked to the left: the hardware draws a row from the right, the model nothing | **Open** | `review-2026-12-19.md`. Only the `pc_setup` format, which is obsolete, can say it, and the library does not |
-| DEF-07 | Flow control is by replies: every 4,000 bytes the PC waits for a read to come back. Most likely what limits strips with attributes | **Open** | `command-stream.md`, rough edge 6. Goes with the faster link (CMD-08) |
+| DEF-07 | Flow control is by replies: every 4,000 bytes the PC waits for a read to come back | **Open** | On the serial line only. Over the FT232H link (CMD-08) the PC's write waits by itself and nothing is counted |
 | DEF-08 | A filtered pixel at a clamped edge (TEX-12) still reads the texel of the opposite edge, with a weight of 0: on textures above 8x8 a cache block can be fetched for nothing | **Open** | `hist/2026-12-21-scissor-and-clamp.md`. Not measured. Two more bits through the pixel queue would stop the neighbour at the edge |
 | DEF-09 | A target of more than 76,800 pixels has no depth beyond that many (LIM-02): pixels there are drawn as if the depth test were off, and nothing says so | **Open** | The model does the same, so it is defined. Since CMD-05 a program can read the buffer's size (`RAST_DEPTH_WORDS`); the library does not yet hold a target against it. Goes with DEP-07 |
 | DEF-10 | The index stream is not only indices: with texture and mip levels on, a triangle LOD word follows each index that completes a triangle, so its layout depends on the mode | **Fixed** | 2026-12-22, by GEO-18: triangle setup makes that number |
 | DEF-11 | What a triangle covers left or right of the target costs a clock a pixel (TGT-12), which a scene with walls beside the eye has much of: a corridor clipped at the near plane only took 527,000 clocks for 76,800 pixels, and 149,000 clipped to the view | **Open** | `two-textures.md`, "The reference, measured". The program clips to the view's sides meanwhile (`sw/host/corridor.py`). In the FPGA the interpolants would have to jump to the target's edge: a product for each |
 | DEF-12 | An indexed triangle drawn with `RAST_MODE` bit 11 off (a program that sends its other triangles as `pc_setup`) had level 0 for the second texture, whatever its size on the screen: since TEX-36 | **Fixed** | 2026-12-22, with ATT-06: found by reading, because vertex alpha needed the same question answered. An indexed triangle goes through triangle setup whatever bit 11 says. A test of its own, which fails on the design before |
+| DEF-13 | A program stopped with Ctrl-C in the middle of an upload over the FT232H link can leave up to about 540 bytes that reach the FPGA when the link is opened next, and are read as commands there: a false write to any register is possible | **Open** | Seen twice in the first 28 stops, not once in 248 more; purging more often made no difference that could be measured. `hist/2026-12-28-ft245-link-in-the-main-design.md`. A packet layer (CMD-07) would bound it |
 
 The review's list of where a fault could hide with every test passing (verification gaps,
 not defects) is in `review-2026-12-19.md` and has no references here yet.
