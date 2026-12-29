@@ -25,6 +25,7 @@ module vgafpga_core #(
     parameter int unsigned HOST_FIFO_DEPTH   = 4096,
     parameter bit          FT_LINK           = 1'b1,   // 0: without the FT232H link, its outputs idle
     parameter int unsigned FT_FIFO_DEPTH     = 2048,   // each way
+    parameter int unsigned FT_RX_DEPTH       = 32768,  // and behind it, from the PC: 16 block RAMs
     parameter int unsigned FT_READ_CLOCKS    = 4,      // see rtl/host/ft245_bus.sv
     parameter int unsigned SDRAM_CAS_LATENCY = 2,
     parameter int unsigned SDRAM_READ_DELAY  = SDRAM_CAS_LATENCY,
@@ -127,7 +128,7 @@ module vgafpga_core #(
 
     logic ft_rx_byte, ft_tx_byte;
     if (FT_LINK) begin : g_ft
-        host_ft245 #(.CLK_HZ(CLK_HZ), .FIFO_DEPTH(FT_FIFO_DEPTH), .READ_CLOCKS(FT_READ_CLOCKS)) u_host_ft (
+        host_ft245 #(.CLK_HZ(CLK_HZ), .FIFO_DEPTH(FT_FIFO_DEPTH), .RX_DEPTH(FT_RX_DEPTH), .READ_CLOCKS(FT_READ_CLOCKS)) u_host_ft (
             .clk, .rst,
             .ft_clk, .ft_data_in, .ft_data_out, .ft_data_oe,
             .ft_rxf_n, .ft_txe_n, .ft_rd_n, .ft_wr_n, .ft_oe_n,

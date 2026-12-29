@@ -13,7 +13,8 @@
 module tb_core #(
     parameter int unsigned CLK_HZ      = 100_000_000,
     parameter int unsigned UART_BAUD   = 3_000_000,  // 33 clocks a bit: 1 % faster than the PC end of the test
-    parameter int unsigned CAS_LATENCY = 2
+    parameter int unsigned CAS_LATENCY = 2,
+    parameter int unsigned FT_RX_DEPTH = 64          // small, so that it fills
 ) (
     input  logic        clk,
     input  logic        rst,
@@ -76,6 +77,7 @@ module tb_core #(
         .UART_BAUD        (UART_BAUD),
         .HOST_FIFO_DEPTH  (64),
         .FT_FIFO_DEPTH    (64),
+        .FT_RX_DEPTH      (FT_RX_DEPTH),
         .SDRAM_CAS_LATENCY(CAS_LATENCY),
         .SDRAM_READ_DELAY (CAS_LATENCY + 3)
     ) u_core (.*);

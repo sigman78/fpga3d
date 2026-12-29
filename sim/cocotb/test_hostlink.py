@@ -378,7 +378,7 @@ def test_ft245_short_writes_are_gathered(board):
         before = board.usb_writes
         for n in range(5000):
             link.write(0x300, n)
-        assert board.usb_writes - before == 2      # 35,000 bytes, 16,384 at a time
+        assert board.usb_writes - before == 8      # 35,000 bytes, 4,096 at a time
         assert board.regs[0x300] < 4999
         link.flush()
         assert board.regs[0x300] == 4999

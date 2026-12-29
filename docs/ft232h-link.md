@@ -363,6 +363,7 @@ For the main design:
 | file | what |
 |---|---|
 | `rtl/host/host_ft245.sv` | `ft245_sync` and a `host_bridge`, the counterpart of `host_uart.sv`. `host_bridge` already takes and gives bytes with valid and ready, so it is used unchanged, and the pause the UART never had comes for free: when the bridge is busy the FIFO fills, RD# stays high, and the PC's write waits |
+| `rtl/common/fifo_deep.sv` | 32 KB between the two, since 2026-12-29: what the PC sends while the rasteriser is busy. Proved: `formal/fifo_deep.sby` |
 | `rtl/host/host_arbiter.sv` | two bridges, one register bus: whichever has a request gets it, the other waits, and is passed at most once. Proved: `formal/host_arbiter.sby` |
 
 Changed:

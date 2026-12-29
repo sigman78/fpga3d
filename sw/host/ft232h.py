@@ -119,7 +119,7 @@ class Ft232hPort:
     libraries send a command at a time. (The kernel does this for a serial
     port.)"""
 
-    GATHER = 16384
+    GATHER = 4096           # not more: the FPGA is to begin with a frame while the PC still works on the rest of it
 
     def __init__(self, url=URL, chip=Ft232h):
         self.url, self._open = url, chip

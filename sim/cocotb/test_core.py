@@ -749,6 +749,7 @@ def test_core(link, part):
             rtl / "host" / "ft245_sync.sv",
             rtl / "host" / "ft245_bus.sv",
             rtl / "common" / "fifo_async.sv",
+            rtl / "common" / "fifo_deep.sv",
             rtl / "common" / "reset_sync.sv",
             ROOT / "sim" / "models" / "ft232h_model.sv",
             ROOT / "sim" / "models" / "ft_wires.sv",

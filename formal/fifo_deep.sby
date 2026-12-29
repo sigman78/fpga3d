@@ -1,0 +1,32 @@
+# SymbiYosys job for rtl/common/fifo_deep.sv, at 4 words of 2 bits in the RAM
+# and the 8 that are read ahead.
+#   prove - order, data integrity, room for every word fetched and the output
+#           handshake rule hold for all time
+#   bmc   - the same for the first 25 clocks, with a real trace on failure
+#   cover - it fills completely and drains again; a push, a fetch and a pop coincide
+
+[tasks]
+prove
+bmc
+cover
+
+[options]
+prove: mode prove
+bmc:   mode bmc
+cover: mode cover
+prove: depth 3
+bmc:   depth 25
+cover: depth 45
+
+[engines]
+smtbmc yices
+
+[script]
+read_slang --top fifo_deep -D FORMAL -G WIDTH=2 -G DEPTH=4 fifo_deep.sv fifo_sync.sv ram_dual_clock.sv promise.sv
+prep -top fifo_deep
+
+[files]
+rtl/common/fifo_deep.sv
+rtl/common/fifo_sync.sv
+rtl/common/ram_dual_clock.sv
+rtl/common/promise.sv

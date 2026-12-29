@@ -25,6 +25,9 @@
 | `hist/2026-12-29-quake-level-on-the-board.md` | The same live on the board: how fast, what the frame's time goes into, trilinear filtering only where it matters |
 | `hist/2026-12-29-graphics-api.md` | How the graphics interface came about, what it cost and how it was checked |
 | `hist/2026-12-29-walking-and-lag.md` | Walking through the Quake 2 level with collisions and doors; a route to measure on; the lag from key to light, and what did not shorten it |
+| `hist/2026-12-29-where-the-time-goes.md` | Bottlenecks in the Quake 2 level, measured: the sky, the link that does not overlap the drawing, triangle setup, the late depth test; and what each change would bring |
+| `hist/2026-12-29-sky-and-input-buffer.md` | The sky only where it shows, and 32 KB of input buffer: what they brought, and why the buffer needed a FIFO of its own to meet the clock |
+| `hist/2026-12-29-oblique-walls.md` | Why oblique walls were blurred with a seam at the corner, and the LOD bias that makes them sharper; compared with 36 samples a pixel |
 | `timing-notes.md` | Reference, all measured: how to find the path to fix, which RTL changes raised the clock, memories of many block RAMs and the placement hook for them, running place and route, measuring congestion, and what was tried and did not work |
 | `speedup-loop.md` | Where the time of a change-check-place round goes, and the plan to shorten it |
 | `worklog.md` | Append-only log, one line per completed step |

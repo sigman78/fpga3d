@@ -1,11 +1,16 @@
 // Host port over the FT232H link: the FT232H's pins in, register bus out. The
 // counterpart of host_uart.sv, with the same commands (host_bridge.sv).
 //
-//   pins <-> ft245_sync -> host_bridge -> register bus
-//                       <-
+//   pins <-> ft245_sync -> fifo_deep -> host_bridge -> register bus
+//                       <--------------
+//
+// fifo_deep is where the link and the drawing overlap: what fits in it can be
+// sent while the rasteriser is still busy with what came before. A frame of the
+// Quake 2 level is 32 KB in the mean. (It is not ft245_sync's own FIFO that is
+// so deep: with 16 block RAMs that one did not meet the clock.)
 //
 // Nothing is ever dropped here. While the bridge waits (a write to a drawing
-// unit waits for the drawing before it) the FIFO fills, then the FT232H, and
+// unit waits for the drawing before it) the FIFOs fill, then the FT232H, and
 // then the PC's write waits.
 //
 // The replies have to be fetched, though: a PC that sends reads and never
@@ -19,7 +24,8 @@
 // (rtl/host/sys_regs.sv, FT_TAKEN).
 module host_ft245 #(
     parameter int unsigned CLK_HZ         = 25_000_000,
-    parameter int unsigned FIFO_DEPTH     = 2048,        // each way
+    parameter int unsigned FIFO_DEPTH     = 2048,        // ft245_sync's, each way
+    parameter int unsigned RX_DEPTH       = 32768,       // and behind it, from the PC: one block RAM holds 2048
     parameter int unsigned READ_CLOCKS    = 4,           // see ft245_bus.sv
     parameter int unsigned TIMEOUT_CLOCKS = CLK_HZ / 10  // 100 ms
 ) (
@@ -49,6 +55,8 @@ module host_ft245 #(
 );
     logic [7:0] cmd_data, reply_data;
     logic       cmd_valid, cmd_ready, reply_valid, reply_ready;
+    logic [7:0] link_data;
+    logic       link_valid, link_ready;
 
     // The link's reset acts on ft_clk too, at once: from a flip-flop of its
     // own, which starts high, so the link is reset from power-up.
@@ -59,10 +67,16 @@ module host_ft245 #(
 
     ft245_sync #(.FIFO_DEPTH(FIFO_DEPTH), .READ_CLOCKS(READ_CLOCKS)) u_link (
         .clk, .arst(link_arst),
-        .rx_data(cmd_data), .rx_valid(cmd_valid), .rx_ready(cmd_ready),
+        .rx_data(link_data), .rx_valid(link_valid), .rx_ready(link_ready),
         .tx_data(reply_data), .tx_valid(reply_valid), .tx_ready(reply_ready),
         .ft_clk, .ft_data_in, .ft_data_out, .ft_data_oe,
         .ft_rxf_n, .ft_txe_n, .ft_rd_n, .ft_wr_n, .ft_oe_n
+    );
+
+    fifo_deep #(.WIDTH(8), .DEPTH(RX_DEPTH)) u_deep (
+        .clk, .rst,
+        .in_data(link_data), .in_valid(link_valid), .in_ready(link_ready),
+        .out_data(cmd_data), .out_valid(cmd_valid), .out_ready(cmd_ready)
     );
 
     host_bridge #(.TIMEOUT_CLOCKS(TIMEOUT_CLOCKS)) u_bridge (

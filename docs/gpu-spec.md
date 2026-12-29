@@ -65,7 +65,7 @@ does triangle setup itself and has a small vertex buffer with indexed lists, str
 | --- | --- |
 | Device | ULX3S, Lattice ECP5 LFE5U-85F; 32 MB SDRAM (16 M words of 16 bits) |
 | System clock | 83.33 MHz |
-| Size | about 29,300 LUTs placed, carries and small memories among them (18,400 as synthesised), 17,300 flip-flops, 159 of 208 block RAMs, 42 of 156 multipliers. As of 2026-12-28, with the FT232H link; before it, colour in perspective |
+| Size | about 29,500 LUTs placed, carries and small memories among them (18,400 as synthesised), 17,400 flip-flops, 175 of 208 block RAMs, 42 of 156 multipliers. As of 2026-12-29, with the FT232H link and its 32 KB of input buffer; before it, colour in perspective |
 | Host interface | registers over USB serial at 3 Mbaud, or over the FT232H link at 14.8 MB/s (`command-stream.md`, `ft232h-link.md`) |
 | Display | 640x480 at 60 Hz, DVI |
 
@@ -243,7 +243,7 @@ Perspective has an effect only with texture, but for VTX-11.
 | TEX-19 | Trilinear filter | **Done** | `RAST_MODE` bit 10; two clocks a pixel |
 | TEX-20 | LOD bias, a forced level | **Done** | `RAST_TEX_LOD` (+0x80), in sixteenths of a level, for each of the two textures. A forced level holds in perspective too |
 | TEX-21 | LOD kept within the levels there are | **Done** | |
-| TEX-22 | Anisotropic filter | **No?** | |
+| TEX-22 | Anisotropic filter | **No?** | The PC's library makes up for a part of it with TEX-20: a sharper level for surfaces seen obliquely (`hist/2026-12-29-oblique-walls.md`) |
 | TEX-23 | Perspective correction per pixel | **Done** | `RAST_MODE` bit 6; one division a pixel, within 1/16 texel |
 | TEX-24 | Colour combine: texture times colour (modulate) | **Done** | What it is after a reset. With a white colour it is "replace". The others: TEX-26 |
 | TEX-25 | Alpha combine: constant alpha times the texture's | **Done** | |
@@ -312,7 +312,7 @@ alpha test and depth test; depth write; blend; dither; write.
 | CMD-04 | Counters: triangles, pixels, pixels written, texture blocks fetched, busy clocks, cache clocks | **Done** | `RAST_TRIANGLES` and on |
 | CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (2, since `RAST_MODE` bit 11 alone is triangle setup, and no triangle LOD is sent with triangle setup or after an index) and a bit for each capability a design might lack (fifteen so far); `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
 | CMD-06 | Several state items in one command | **Missing** | 7 bytes an item (`command-stream.md`, rough edge 5) |
-| CMD-07 | Packets, a command FIFO, display lists in the SDRAM | **Missing** | Would let the link and the drawing overlap: about 3 of 18 ms in a view of Quake 2 (estimate, `hist/2026-12-29-quake-level-on-the-board.md`). Notes in `command-stream.md`; nothing decided |
+| CMD-07 | Packets, a command FIFO, display lists in the SDRAM | **Missing** | The link and the drawing overlap without it since 2026-12-29, for up to 34 KB behind the FT232H (`rtl/common/fifo_deep.sv`, `hist/2026-12-29-sky-and-input-buffer.md`). Notes in `command-stream.md`; nothing decided |
 | CMD-08 | A faster link than 3 Mbaud | **Done** | `ft232h-link.md`: an FT232H breakout in synchronous FIFO mode, beside the serial line, `--link ft245`. 12.9 MB/s into the SDRAM; 120,000 to 216,000 indexed triangles a second against 15,000 to 50,000, with the FPGA busy 62 to 81 % of the time. System register `LINKS` says whether a design has it |
 | CMD-09 | Compatibility with Glide's registers | **No** | `plan.md`: a possible later project, not a goal |
 
