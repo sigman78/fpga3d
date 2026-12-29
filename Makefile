@@ -12,6 +12,17 @@ export UV_CACHE_DIR := $(TOOLS)/cache/uv
 export UV_PYTHON_INSTALL_DIR := $(TOOLS)/python
 export UV_PYTHON_PREFERENCE := only-managed
 
+# FAST=1: yosys and nextpnr of ecp5-fast-tools (https://github.com/sigman78/ecp5-fast-tools), in one folder for all projects of this PC.
+# The number is their version. Everything else still comes from .tools/.
+ECP5_FAST := $(HOME)/.local/share/ecp5-fast/1
+ifdef FAST
+  ifeq ($(wildcard $(ECP5_FAST)/bin/nextpnr-ecp5),)
+    $(error FAST=1 needs the tools in $(ECP5_FAST): https://github.com/sigman78/ecp5-fast-tools)
+  endif
+  export PATH := $(ROOT)/.venv/bin:$(ECP5_FAST)/bin:$(PATH)
+  PNR_FAST := --router fast --parallel-refine
+endif
+
 BUILD     := build
 TOP       := top_ulx3s
 LPF       := boards/ulx3s/ulx3s_v20.lpf
@@ -58,6 +69,7 @@ help:
 	@echo "         test and formal pass over what has not changed since it passed; FRESH=1 runs all"
 	@echo "view:    live window showing the simulated video output (needs libsdl2-dev)"
 	@echo "build:   synth  pnr  bit;  seeds (place with 8 seeds, print each one's worst path)"
+	@echo "         FAST=1 with any of them: patched yosys and nextpnr, less time (see ECP5_FAST in the Makefile)"
 	@echo "board:   prog (load into SRAM, lost at power-off)  flash (write SPI flash)"
 	@echo "other:   clean"
 
@@ -185,7 +197,7 @@ seeds: $(BUILD)/$(TOP).json $(LPF) $(FLOORPLAN)
 	@mkdir -p $(BUILD)/seeds
 	@for n in $(SEEDS); do \
 	    rm -f $(BUILD)/seeds/$$n.log $(BUILD)/seeds/$$n.json; \
-	    timeout $(SEED_MINUTES)m nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --seed $$n \
+	    timeout $(SEED_MINUTES)m nextpnr-ecp5 $(NEXTPNR_DEVICE) $(PNR_FAST) --json $< --lpf $(LPF) --seed $$n \
 	        --pre-place $(FLOORPLAN) \
 	        --textcfg $(BUILD)/seeds/$$n.config --report $(BUILD)/seeds/$$n.json --detailed-timing-report \
 	        -q -l $(BUILD)/seeds/$$n.log > /dev/null 2>&1 & \
@@ -193,7 +205,7 @@ seeds: $(BUILD)/$(TOP).json $(LPF) $(FLOORPLAN)
 	@python scripts/seed_table.py $(patsubst %,$(BUILD)/seeds/%.log,$(SEEDS))
 
 $(BUILD)/$(TOP).config: $(BUILD)/$(TOP).json $(LPF) $(FLOORPLAN)
-	nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --seed $(SEED) --pre-place $(FLOORPLAN) \
+	nextpnr-ecp5 $(NEXTPNR_DEVICE) $(PNR_FAST) --json $< --lpf $(LPF) --seed $(SEED) --pre-place $(FLOORPLAN) \
 	    --textcfg $@ --report $(BUILD)/$(TOP).report.json -q -l $(BUILD)/nextpnr.log
 	@grep -E "TRELLIS_(FF|COMB|IO):|DP16KD:|MULT18X18D:|EHXPLLL:" $(BUILD)/nextpnr.log | tail -n 6
 	@grep -E "Max frequency" $(BUILD)/nextpnr.log | tail -n 4
