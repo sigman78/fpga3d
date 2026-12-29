@@ -88,7 +88,7 @@ A capability that the design on the board lacks is `missing` there, whatever the
 | `sampler.filters` | approximate | TEX-17 | one filter for enlarging and reducing: that for enlarging |
 | `sampler.mirror` | approximate | TEX-13 | repeats and does not mirror |
 | `sampler.border` | approximate | TEX-14 | the edge's colour goes on |
-| `sampler.anisotropy` | approximate | TEX-22 | trilinear |
+| `sampler.anisotropy` | approximate | TEX-22 | one sample, from a sharper mip level the more obliquely a surface is seen |
 | `sampler.lod_range` | approximate | TEX-21 | all levels are used |
 | `target.texture` | native | TGT-08 | drawing into a texture of 565 colours |
 | `target.alpha` | missing | TGT-09 | a texture that is drawn into has no alpha |

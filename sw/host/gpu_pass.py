@@ -202,6 +202,28 @@ def lod_range(points, w, texels, counts):
     return np.minimum.reduceat(lod, starts), np.maximum.reduceat(lod, starts)
 
 
+def squeezes(points, w, texels, counts):
+    """How obliquely each polygon is seen, in mip levels: log2 of how many texels the FPGA's level is chosen for, over how many a pixel covers the other way,
+    where it covers fewest; the mean over its corners. 0: as many both ways."""
+    changes = []
+    for gradient in gradients(points, np.stack([texels[:, 0] / w, texels[:, 1] / w, 1 / w], axis=1), counts):
+        gradient = np.repeat(gradient, counts, axis=0)
+        changes.append((gradient[:, :2] - texels * gradient[:, 2:3]) * w[:, None])
+    right, down = changes
+    longer = np.maximum((right ** 2).sum(axis=1), (down ** 2).sum(axis=1))
+    # The pixel's shape on the texture is an ellipse: its longer and shorter half squared are the two values of a 2 x 2 matrix.
+    total = (right ** 2).sum(axis=1) + (down ** 2).sum(axis=1)
+    area = (right[:, 0] * down[:, 1] - right[:, 1] * down[:, 0]) ** 2
+    long = (total + np.sqrt(np.maximum(total ** 2 - 4 * area, 0))) / 2
+    short = area / np.maximum(long, 1e-30)
+    squeeze = np.log2(np.maximum(longer, 1e-12) / np.maximum(short, 1e-12)) / 2
+    return np.add.reduceat(np.clip(squeeze, 0, 8), np.cumsum(counts) - counts) / counts
+
+
+SHARPER = 0.6          # of a surface's squeeze: how many levels sharper it is drawn. Compared with 36 samples a pixel in four views (docs/hist/2026-12-29-oblique-walls.md)
+BIAS_STEPS = 2         # to a level. Surfaces with the same bias are drawn in one go; each change between them costs the PC 0.03 ms
+
+
 LOD_MARGIN = 0.15      # the FPGA works the LOD out at a triangle's middle, and with a few bits
 
 

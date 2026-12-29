@@ -96,7 +96,7 @@ FEATURES = {
     "sampler.filters": Feature(APPROXIMATE, "TEX-17", "one filter for enlarging and reducing: that for enlarging"),
     "sampler.mirror": Feature(APPROXIMATE, "TEX-13", "repeats and does not mirror"),
     "sampler.border": Feature(APPROXIMATE, "TEX-14", "the edge's colour goes on"),
-    "sampler.anisotropy": Feature(APPROXIMATE, "TEX-22", "trilinear"),
+    "sampler.anisotropy": Feature(APPROXIMATE, "TEX-22", "one sample, from a sharper mip level the more obliquely a surface is seen"),
     "sampler.lod_range": Feature(APPROXIMATE, "TEX-21", "all levels are used"),
     "target.texture": Feature(NATIVE, "TGT-08", "drawing into a texture of 565 colours"),
     "target.alpha": Feature(MISSING, "TGT-09", "a texture that is drawn into has no alpha"),
@@ -159,7 +159,7 @@ def blend_mode(blend, alpha_counts=False):
 @dataclasses.dataclass(frozen=True)
 class Sampler:
     """How a texture is read. `min`, `mag`: "linear" or "nearest". `mip`: "linear" (trilinear filtering), "nearest", "none", or "auto": linear only on
-    surfaces where it shows, which is quicker. `lod_bias`: levels, above 0 is smoother."""
+    surfaces where it shows, which is quicker. `lod_bias`: levels, above 0 is smoother. `anisotropy`: above 1, surfaces that are seen obliquely are sharper, by at most log2 of it."""
     min: str = "linear"
     mag: str = "linear"
     mip: str = "linear"
@@ -678,17 +678,18 @@ class Pass:
         middle = (np.minimum.reduceat(texels, starts) + np.maximum.reduceat(texels, starts)) / 2
         texels -= np.repeat(np.where(clamps[draw_of], 0, sizes[draw_of] * np.floor(middle / sizes[draw_of] + 0.5)), counts, axis=0)
         table = raster.vertex_table(points, w, texels[:, :2], texels[:, 2:], corners[:, COLOR:] * 255, starts)
-        smooth = self._smooth(states, draw_of, groups, points, w, texels[:, :2], counts)
-        # Within a draw, those with trilinear filtering last: the filter is changed once. Only where the order does not matter.
+        smooth, bias = self._filters(states, draw_of, groups, points, w, texels[:, :2], counts)
+        # Within a draw, those with trilinear filtering last, and those with the same LOD bias together: each is changed as seldom as can be. Only
+        # where the order does not matter.
         natives = [state.pipeline.native for state in states]
         free = np.array([n.depth_test and n.depth_write and n.depth_func == "less" and n.blend is None for n in natives])
-        key = 2 * draw_of + (smooth & free[draw_of])
+        key = 1024 * draw_of + np.where(free[draw_of], 512 * smooth - bias, 0)
         if (np.diff(key) < 0).any():
             order = np.argsort(key, kind="stable")
             moved = np.cumsum(counts[order]) - counts[order]
             table = table[np.repeat(starts[order] - moved, counts[order]) + np.arange(len(table))]
-            counts, draw_of, smooth, starts = counts[order], draw_of[order], smooth[order], moved
-        return (polygons, len(counts), clipped, culled), states, table, counts, starts, draw_of, smooth
+            counts, draw_of, smooth, bias, starts = counts[order], draw_of[order], smooth[order], bias[order], moved
+        return (polygons, len(counts), clipped, culled), states, table, counts, starts, draw_of, smooth, bias
 
     def _planes(self):
         # A little more than the view, so that what is cut off ends outside the picture.
@@ -723,24 +724,38 @@ class Pass:
             points[:, 2] = np.clip(points[:, 2] + np.repeat(bias, counts), 0, 65535)
 
     @staticmethod
-    def _smooth(states, draw_of, groups, points, w, texels, counts):
-        """For each polygon, whether it is drawn with trilinear filtering."""
+    def _filters(states, draw_of, groups, points, w, texels, counts):
+        """For each polygon, whether it is drawn with trilinear filtering, and how much is added to the LOD because it is seen obliquely, in
+        parts of a level (gpu_pass.BIAS_STEPS). All polygons of a surface get the same, or there would be a seam."""
         wants = [state.samplers[0].mip if state.textures[0] is not None and state.textures[0].native.levels else "none" for state in states]
         smooth = np.array([mip in ("linear", "auto") for mip in wants])[draw_of]
         asks = np.array([mip == "auto" for mip in wants])[draw_of]
-        if not asks.any():
-            return smooth
-        low, high = gpu_pass.lod_range(points, w, texels, counts)
+        most = np.log2([state.samplers[0].anisotropy if mip != "none" else 1 for state, mip in zip(states, wants)])[draw_of]
+        bias = np.zeros(len(counts), int)
+        if not asks.any() and not most.any():
+            return smooth, bias
         _numbers, which = np.unique(groups, return_inverse=True)
+        if most.any():
+            after, starts = gpu_pass.nexts(counts)
+            size = np.abs(gpu_pass.areas(points, after, starts)) + 1e-3
+            mean = np.bincount(which, gpu_pass.squeezes(points, w, texels, counts) * size) / np.bincount(which, size)
+            bias = -np.rint(np.minimum(gpu_pass.SHARPER * mean[which], most) * gpu_pass.BIAS_STEPS).astype(int)
+        given = np.array([state.samplers[0].lod_bias for state in states])[draw_of]
+        low, high = (lod + given for lod in gpu_pass.lod_range(points, w, texels, counts))
         lowest, highest = np.full(which.max() + 1, np.inf), np.full(which.max() + 1, -np.inf)
         np.minimum.at(lowest, which, low)
         np.maximum.at(highest, which, high)
-        return smooth & (~asks | gpu_pass.level_changes(lowest, highest)[which])
+        bias[highest[which] <= 0] = 0                             # already from the largest level all over
+        if not asks.any():
+            return smooth, bias
+        lowest, highest = (np.bincount(which, bias, len(lod)) / np.bincount(which, minlength=len(lod)) / gpu_pass.BIAS_STEPS + lod for lod in (lowest, highest))
+        return smooth & (~asks | gpu_pass.level_changes(lowest, highest)[which]), bias
 
     # -- to the FPGA
-    def _send(self, states, table, counts, starts, draw_of, smooth):
+    def _send(self, states, table, counts, starts, draw_of, smooth, bias):
         triangles = words = 0
-        changes = np.flatnonzero((np.diff(draw_of) != 0) | (np.diff(smooth) != 0)) + 1
+        changes = np.flatnonzero((np.diff(draw_of) != 0) | (np.diff(smooth) != 0) | (np.diff(bias) != 0)) + 1
+        before = None
         for first, last in zip([0, *changes.tolist()], [*changes.tolist(), len(counts)]):
             state = states[draw_of[first]]
             begin, end = int(starts[first]), int(starts[last - 1] + counts[last - 1])
@@ -752,7 +767,8 @@ class Pass:
             one = bool((rows[:, 3:5] == rows[0, 3:5]).all())
             red_green, alpha_blue = int(rows[0, 3]), int(rows[0, 4])
             faded = not one and bool((rows[:, 4] >> 8 != 255).any())
-            self.device._apply(state, bool(smooth[first]), alpha_blue >> 8 if one else 255, self.width, self.height)
+            self.device._apply(state, bool(smooth[first]), int(bias[first]) / gpu_pass.BIAS_STEPS, alpha_blue >> 8 if one else 255, self.width, self.height, state is before)
+            before = state
             triangles += self.device.raster.draw_polygons(
                 rows, counts[first:last], not one, textured, two, faded, rgb(red_green >> 8, red_green & 255, alpha_blue & 255))
             words += (end - begin) * (1 + 3 + 2 * (not one) + 6 * textured + 4 * two)
@@ -804,6 +820,7 @@ class Device:
         self.page = 1 % pages                 # (what is on the screen may be the first)
         self._before = -1                     # FRAMES when the last picture was shown
         self._edge = None                     # a value of FRAMES, and when it began
+        self._seen = None                     # the last value of FRAMES that was read, and when
         self.gfx = Gfx(link, base, width, height)
         self.raster = raster.Raster(link, base, width, height, fmt)
         self.has = raster.capabilities(link).has
@@ -928,7 +945,14 @@ class Device:
         drawn = time.perf_counter()
         # At each start of a refresh the picture shown last gets on the screen. The next page of three is the one from before the last two: it is off the
         # screen once there has been a refresh since the last but one was shown.
-        quick = began is None or self._edge is None or drawn < self._refresh_after(began)
+        # Whether a refresh began during the frame, FRAMES says; when it began is only known to a millisecond, too little for a frame that just made it or
+        # just missed it. After a pause (a frame begun long after the last look at FRAMES) that has to do.
+        if began is None or self._edge is None:
+            quick = True
+        elif began - self._seen[1] < 0.002:
+            quick = frame == self._seen[0]
+        else:
+            quick = drawn < self._refresh_after(began)
         until = frame if quick or self.pages < 3 else self._before
         now, asked = frame, drawn
         while (now <= until and self.pages > 1) or self._edge is None:
@@ -936,7 +960,7 @@ class Device:
             asked = time.perf_counter()
             if now == last + 1:                                                 # it began between these two answers
                 self._edge = now, (before + asked) / 2
-        self._before = frame
+        self._before, self._seen = frame, (now, asked)
         refresh = self._edge[1] + (frame + 1 - self._edge[0]) * (REFRESH_MS / 1000)
         self.page = (self.page + 1) % self.pages
         self.raster.clear_stats()
@@ -953,19 +977,19 @@ class Device:
         self._applied[name] = value
         return True
 
-    def _apply(self, state, smooth, alpha, width, height):
-        """The FPGA's registers as a draw wants them. (The library sends only what changes.)"""
+    def _apply(self, state, smooth, bias, alpha, width, height, again=False):
+        """The FPGA's registers as a draw wants them. (The library sends only what changes.) `again`: more of the draw before, with the same textures."""
         r, pipeline, native = self.raster, state.pipeline, state.pipeline.native
         (first, second), (sampler, sampler2) = state.textures, state.samplers
         if first is not None:
-            linear = sampler.mag == "linear"
-            r.texture(first.native._replace(levels=first.native.levels and sampler.mip != "none"), filter=linear, clamp=sampler.clamps)
+            if not again:
+                r.texture(first.native._replace(levels=first.native.levels and sampler.mip != "none"), filter=sampler.mag == "linear", clamp=sampler.clamps)
             r.trilinear(smooth)
-            if second is not None:
+            if second is not None and not again:
                 r.texture2(second.native._replace(levels=second.native.levels and sampler2.mip != "none"), filter=sampler2.mag == "linear",
                            combine=native.texture_combine, clamp=sampler2.clamps, trilinear=sampler2.mip in ("linear", "auto"))
-            if self._changed("bias", (sampler.lod_bias, sampler2.lod_bias)):
-                r.mip(True, bias=sampler.lod_bias, bias2=sampler2.lod_bias)
+            if self._changed("bias", (sampler.lod_bias + bias, sampler2.lod_bias)):
+                r.mip(True, bias=sampler.lod_bias + bias, bias2=sampler2.lod_bias)
         if self._changed("pipeline", pipeline):
             r.depth(native.depth_test, native.depth_write, native.depth_func, only=native.depth_only)
             r.alpha_test(*native.alpha_test)

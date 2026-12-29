@@ -307,6 +307,32 @@ def test_the_sky_has_no_seams_and_is_behind_everything(level):
                 assert not seen or side == "up" and pitch > -60, (yaw, pitch, side)
 
 
+def test_the_sky_is_drawn_only_where_it_shows(level):
+    """The same picture as with all of it, for a fraction of the pixels; and nothing of it when none is in view."""
+    rnd = random.Random(6)
+    part = nothing = 0
+    for _n in range(10):
+        eye, yaw, pitch = (rnd.uniform(70, 185), rnd.uniform(-55, 55), rnd.uniform(10, 118)), rnd.uniform(0, 360), rnd.uniform(-50, 80)
+        pictures, pixels = [], []
+        for everywhere in (True, False):
+            link, device = new_device()
+            view = walk.View(device, level)
+            view.projection = gpu.perspective(90, W / H, walk.NEAR)
+            seen = view._sky_seen
+            if everywhere:
+                view._sky_seen = lambda faces, transform: (0, 0, W, H)
+            device.raster.clear_stats()
+            view.draw(np.array(eye), yaw, pitch)
+            pixels.append(device.raster.stats()["pixels"])
+            pictures.append(picture(link))
+        assert pictures[0] == pictures[1] and pixels[1] <= pixels[0]
+        faces = view.faces(np.array(eye))
+        where = seen(faces[level.kind[faces] == bsp.SKY], view.projection @ walk.view_matrix(np.array(eye), yaw, pitch))
+        nothing += where is None
+        part += where is not None and pixels[1] < pixels[0] - 100
+    assert part > 1 and nothing > 1
+
+
 def test_each_side_of_the_sky_is_where_it_belongs(level):
     link, device = new_device()
     view = walk.View(device, level)
@@ -320,11 +346,13 @@ def test_each_side_of_the_sky_is_where_it_belongs(level):
 
 # ---- what moves, and flying --------------------------------------------------------------------------
 class ScreenLink(ModelLink):
-    """The model with what the live program also needs: a screen. FRAMES counts on at every third read, and what is on the screen then changes."""
+    """The model with what the live program also needs: a screen. FRAMES counts on at every third read, and what is on the screen then changes;
+    and with `slow` also during each frame, before it is shown."""
 
     def __init__(self):
         super().__init__()
-        self.reads = self.wanted = self.clashes = 0
+        self.reads = self.looks = self.wanted = self.clashes = 0
+        self.slow = False
         self.on_screen, self.drawn_into = [], []
 
     def write(self, addr, value):
@@ -333,11 +361,15 @@ class ScreenLink(ModelLink):
             self.drawn_into.append(value)
             self.clashes += bool(self.on_screen) and value == self.on_screen[-1]
         if addr == gfx.FB_BASE:
+            if self.slow:
+                self.reads += 3
+                self.on_screen.append(self.wanted)
             self.wanted = value
 
     def read(self, addr):
         if addr != gpu.FRAMES:
             return super().read(addr)
+        self.looks += 1
         self.reads += 1
         if self.reads % 3 == 0:
             self.on_screen.append(self.wanted)
@@ -353,13 +385,14 @@ class ScreenLink(ModelLink):
 @pytest.mark.parametrize("slow", [False, True])
 def test_a_frame_is_drawn_where_nobody_looks_and_then_shown(level, monkeypatch, slow):
     """Whether or not it takes longer than a refresh of the screen."""
-    monkeypatch.setattr(gpu, "REFRESH_MS", 1e-6 if slow else 1e9)
+    monkeypatch.setattr(gpu, "REFRESH_MS", 1e9)
     monkeypatch.setattr(walk, "W", 64)
     monkeypatch.setattr(walk, "H", 48)
     link = ScreenLink()
     size = walk.W * walk.H
     view = walk.View(gpu.Device(link, walk.W, walk.H, pages=walk.PAGES, fmt="indexed"), level)
     link.drawn_into.clear()
+    link.slow, link.looks = slow, 0
     for n in range(8):
         page = view.device.page
         given, present = [], view.device.present
@@ -373,7 +406,7 @@ def test_a_frame_is_drawn_where_nobody_looks_and_then_shown(level, monkeypatch, 
         assert abs(timing.total - sum(timing[:5])) < 0.01                 # the parts are all of it
     assert len(link.drawn_into) == 8 and len(set(link.drawn_into)) == 3 and link.clashes == 0
     if slow:
-        assert link.reads < 8 * 3                                         # and a slow one is not
+        assert link.looks < 8 * 2                                         # and a slow one is not
     assert all(any(link.mem_read(base * size, size)) for base in range(3))
 
 
@@ -438,6 +471,7 @@ class ClockLink(ScreenLink):
     def __init__(self, period):
         super().__init__()
         self.now, self.period, self.shown = 0.0, period, [(0.0, 0)]
+        self.there, self.back = 0.000125, 0.000125            # how long a read takes to the FPGA, and its answer
 
     def refresh(self, moment):
         return int((moment + 7) / self.period)
@@ -450,9 +484,9 @@ class ClockLink(ScreenLink):
     def read(self, addr):
         if addr != gpu.FRAMES:
             return super().read(addr)
-        self.now += 0.000125
+        self.now += self.there
         answer = self.refresh(self.now)
-        self.now += 0.000125
+        self.now += self.back
         return answer
 
     def taken(self):
@@ -488,6 +522,37 @@ def test_pictures_get_on_the_screen_in_time(clocked, busy, frames):
         assert device.page * 256 not in link.taken()
         count += 1
     assert abs(count - frames) <= 2
+
+
+@pytest.mark.parametrize("busy", np.arange(14.6, 17.4, 0.2).round(1).tolist())
+def test_a_frame_that_just_misses_does_not_wait(clocked, busy):
+    """Answers that are on their way for most of a millisecond, as the FT232H's are: when a refresh began is then known less well than whether one did."""
+    link, device = clocked
+    link.there, link.back = 0.0001, 0.0009
+    device.present()
+    for _ in range(100):
+        link.now += 0.0002
+        began = link.now
+        link.now += busy / 1000
+        shown = link.now
+        done = device.present(began)
+        if link.refresh(shown) > link.refresh(began):
+            assert done.ended - shown < 0.0015
+        assert device.page * 256 not in link.taken()
+
+
+def test_after_a_pause_a_quick_frame_waits(clocked):
+    """The refreshes of a pause between two frames are not taken for one during the frame."""
+    link, device = clocked
+    device.present()
+    for n in range(50):
+        link.now += 0.04 + n / 3000
+        began = link.now
+        link.now += 0.003
+        shown = link.now
+        done = device.present(began)
+        if link.refresh(began + 0.001) == link.refresh(shown + 0.001) == link.refresh(began - 0.001):
+            assert done.ended >= (link.refresh(shown) + 1) * link.period - 7
 
 
 def test_nothing_is_drawn_where_somebody_looks(clocked):

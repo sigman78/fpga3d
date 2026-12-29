@@ -30,6 +30,7 @@ import time
 import numpy as np
 
 import gpu
+import gpu_pass
 import raster
 from bsp import CLEAR, LIT, PLAIN, SKY, Level, Pak, vector
 from gpu import Device, Sampler, perspective
@@ -41,6 +42,7 @@ W, H = 320, 240
 NEAR = 4.0
 GAMMA = 1.7            # the game is dark, and was made for monitors set brighter
 FILTERS = {"auto": "auto", "trilinear": "linear", "bilinear": "nearest"}      # and gpu.Sampler's `mip` for each
+OBLIQUE = 4            # gpu.Sampler's `anisotropy`: walls that are seen obliquely are sharper, by up to two mip levels
 FAR_AWAY = 1e6         # the sky: so far that its depth is the farthest there is
 
 # The sky's six sides: which of (across, up, away) x, y and z are, and with which sign, counted from 1 (the game's own table).
@@ -143,8 +145,10 @@ class View:
                 self._draw(frame, opaque[level.thing_of[opaque] == n])
         else:
             self._draw(frame, opaque)
-        if self.sky and (kinds == SKY).any():
-            self._draw_sky(frame, view)
+        # Only where the faces that show the sky are: behind everything else it would be drawn for nothing, and it was, over all of the picture.
+        where = self._sky_seen(faces[kinds == SKY], self.projection @ view) if self.sky and (kinds == SKY).any() else None
+        if where:
+            self._draw_sky(frame, view, where)
         if len(clear):
             things = level.thing_of[clear]
             order = np.argsort(-((level.middles[clear] + self.offsets[things] - eye) ** 2).sum(axis=1), kind="stable")
@@ -174,7 +178,7 @@ class View:
         """Draw these faces in this order: a draw call for each run of them with the same textures."""
         if not len(faces):
             return
-        level, sampler = self.level, Sampler(mip=FILTERS[self.filter])
+        level, sampler = self.level, Sampler(mip=FILTERS[self.filter], anisotropy=OBLIQUE)
         starts, counts, surfaces = level.starts[faces], level.counts[faces], level.surfaces[faces]
         like = np.stack([level.texture[faces], level.page[faces], np.rint(100 * level.alpha[faces]).astype(int)])
         firsts = np.append(0, np.flatnonzero((like[:, 1:] != like[:, :-1]).any(axis=0)) + 1).tolist()
@@ -186,17 +190,35 @@ class View:
                 frame.set_uniforms(color=(1, 1, 1, alpha / 100))
             frame.multi_draw(starts[first:last], counts[first:last], groups=surfaces[first:last])
 
-    def _draw_sky(self, frame, view):
-        """The sky is always as far away: it only turns."""
+    def _sky_seen(self, faces, transform):
+        """The rectangle of the picture, x, y, width and height, that these faces of the sky are in; None if none is in view."""
+        level = self.level
+        counts = level.counts[faces]
+        rows = np.repeat(level.starts[faces] - (np.cumsum(counts) - counts), counts) + np.arange(int(counts.sum()))
+        corners = level.points[rows] @ transform[:, :3].T + transform[:, 3]
+        corners = gpu_pass.in_view(corners, counts, np.arange(len(faces)), np.array([[0, 0, 1, 1], [1, 0, 0, 1], [-1, 0, 0, 1], [0, 1, 0, 1], [0, -1, 0, 1]], float))[0]
+        if not len(corners):
+            return None
+        width, height = self.device.width, self.device.height
+        x, y = (corners[:, 0] / corners[:, 3] + 1) * width / 2, (1 - corners[:, 1] / corners[:, 3]) * height / 2
+        # (A pixel more on each side: the FPGA's corners are on a grid of sixteenths.)
+        left, top = max(int(x.min()) - 1, 0), max(int(y.min()) - 1, 0)
+        return left, top, min(int(x.max()) + 2, width) - left, min(int(y.max()) + 2, height) - top
+
+    def _draw_sky(self, frame, view, where=None):
+        """The sky is always as far away: it only turns. `where`: the only part of the picture that it is drawn in."""
         turned = np.eye(4)
         turned[:3, :3] = view[:3, :3]
         frame.set_pipeline(self.behind)
         frame.set_vertex_buffer(self.sky_box)
         frame.set_uniforms(transform=self.projection @ turned)
         frame.set_texture(1, None)
+        if where:
+            frame.set_scissor(*where)
         for n, side in enumerate(SKY_SIDES):
             frame.set_texture(0, self.sky[side], Sampler(mip="none", wrap_u="clamp", wrap_v="clamp"))
             frame.draw(4 * n, 4)
+        frame.set_scissor()
 
 
 Timing = collections.namedtuple("Timing", "choose prepare send draw wait total fpga pixels fetched triangles kbytes lit")

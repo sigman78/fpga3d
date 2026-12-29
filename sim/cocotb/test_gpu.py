@@ -293,8 +293,14 @@ def test_trilinear_only_where_the_level_changes():
 def test_parts_of_one_surface_get_one_filter(monkeypatch):
     """The near half of a floor alone would not need trilinear filtering; as part of a surface whose far half does, it gets it."""
     at = np.array([(0, 0), (.1, 0), (.1, .01), (0, .01), (0, .01), (4, .01), (4, 30), (0, 30)], float)
-    smooth, was = [], gpu.Pass._smooth
-    monkeypatch.setattr(gpu.Pass, "_smooth", staticmethod(lambda *what: smooth.append(was(*what).tolist()) or np.array(smooth[-1])))
+    smooth, was = [], gpu.Pass._filters
+
+    def filters(*what):
+        out = was(*what)
+        smooth.append(out[0].tolist())
+        return out
+
+    monkeypatch.setattr(gpu.Pass, "_filters", staticmethod(filters))
     for groups in ([7, 7], [7, 8], None):
         _link, device = new_device()
         frame = device.begin_pass()
@@ -305,6 +311,134 @@ def test_parts_of_one_surface_get_one_filter(monkeypatch):
         frame.multi_draw([0, 4], [4, 4], groups=groups)
         frame.end()
     assert smooth == [[True, True], [False, True], [False, True]]
+
+
+def turned_wall(degrees, tall=3.0, width=2.0, away=12.0):
+    """A wall that is turned away by so much, and texture coordinates with as many texels to a unit both ways."""
+    a = np.radians(degrees)
+    along = np.array([np.cos(a), 0, -np.sin(a)]) * width
+    middle = np.array([0, 0, -away])
+    places = np.array([middle - along + (0, -tall, 0), middle + along + (0, -tall, 0), middle + along + (0, tall, 0), middle - along + (0, tall, 0)])
+    return places, np.array([(-width, tall), (width, tall), (width, -tall), (-width, -tall)]) / 2
+
+
+def test_how_obliquely_a_surface_is_seen():
+    """Far away, where the view changes little across it, a wall turned by an angle is squeezed by its cosine; however the texture lies on it."""
+    for degrees in (0, 45, 60, 75, 83):
+        for turned in (0, 30, 45):
+            places, at = turned_wall(degrees, 1, 1, 400)
+            t = np.radians(turned)
+            at = at @ np.array([[np.cos(t), np.sin(t)], [-np.sin(t), np.cos(t)]])
+            w = -places[:, 2]
+            points = np.stack([32 + 32 * places[:, 0] / w, 24 - 32 * places[:, 1] / w, 0 * w], axis=1)
+            assert abs(gpu_pass.squeezes(points, w, at * 64, np.array([4]))[0] + np.log2(np.cos(np.radians(degrees)))) < 0.03
+
+
+def lod_words(link, call):
+    """What is written to the register of the LOD biases meanwhile, the first texture's in sixteenths of a level."""
+    words, write = [], link.write
+    link.write = lambda addr, value: (words.append((value & 0xFFF ^ 0x800) - 0x800) if addr == raster.RAST_TEX_LOD else None, write(addr, value))
+    call()
+    link.write = write
+    return words
+
+
+def test_oblique_surfaces_are_sharper():
+    """A wall seen from the side comes from a sharper mip level, by 0.6 of how much it is squeezed, in half levels, and at most by log2 of `anisotropy`; one seen straight on does not."""
+    for degrees, most, want in ((0, 4, 0), (60, 1, 0), (60, 4, -8), (75, 4, -16), (86, 4, -32), (86, 2, -16), (86, 16, -40)):
+        link, device = new_device()
+        texture = noise(device)
+        places, at = turned_wall(degrees, 1, 1, 60)
+
+        def one_pass():
+            frame = device.begin_pass(clear_color=(0, 0, 0), clear_depth=1.0)
+            draw(device, frame, {"position": places, "uv0": at * 8}, uniforms={"transform": VIEW}, textures=[(texture, Sampler(anisotropy=most))], **QUAD)
+            frame.end()
+
+        assert abs((lod_words(link, one_pass) or [0])[-1] - want) == 0, (degrees, most)
+
+
+def test_a_surface_in_parts_has_one_sharpness():
+    """A long floor in two parts: as one surface they are drawn with the same bias, the larger part's nearly; as two each with its own. And the other way round
+    in one draw call: walls with different biases, that only the depth test decides about, are the same picture as in calls of their own."""
+    at = np.array([(0, 0), (4, 0), (4, 1), (0, 1), (0, 1), (4, 1), (4, 30), (0, 30)], float)
+    biases = {}
+    for name, groups in (("one", [7, 7]), ("two", [7, 8])):
+        link, device = new_device()
+        texture = noise(device)
+
+        def one_pass():
+            frame = device.begin_pass()
+            frame.set_pipeline(device.create_pipeline(**QUAD, depth_compare="less"))
+            frame.set_uniforms(transform=VIEW)
+            frame.set_vertex_buffer(device.create_buffer({"position": np.concatenate([floor(5, 8), floor(8, 200)]), "uv0": at}))
+            frame.set_texture(0, texture, Sampler(anisotropy=1024))
+            frame.multi_draw([0, 4], [4, 4], groups=groups)
+            frame.end()
+
+        biases[name] = lod_words(link, one_pass)
+    assert len(biases["one"]) == 1 and len(biases["two"]) == 2 and min(biases["two"]) < biases["one"][0] < max(biases["two"])
+    walls = [turned_wall(degrees, 2, 1.5) for degrees in (80, 0, 70, 80, 30)]
+    pictures = []
+    for together in (True, False):
+        link, device = new_device()
+        texture = noise(device)
+        frame = device.begin_pass(clear_color=(0, 0, 0), clear_depth=1.0)
+        all_of_them = {"position": np.concatenate([places + (n - 2, 0, n / 3) for n, (places, _at) in enumerate(walls)]), "uv0": np.concatenate([at / 4 for _places, at in walls])}
+        for first, count in [(0, 20)] if together else [(4 * n, 4) for n in range(5)]:
+            draw(device, frame, all_of_them, first, count, {"transform": VIEW}, [(texture, Sampler(mip="auto", anisotropy=8))], topology="quad_list", depth_compare="less")
+        frame.end()
+        pictures.append(picture(link))
+    assert (pictures[0] == pictures[1]).all() and len(np.unique(pictures[0])) > 50
+
+    # Those with the same bias are drawn together: five walls and two biases, one change.
+    link, device = new_device()
+    texture = noise(device)
+    walls = [turned_wall(degrees, 1, 1, 60) for degrees in (75, 0, 75, 0, 75)]
+
+    def one_call():
+        frame = device.begin_pass(clear_color=(0, 0, 0), clear_depth=1.0)
+        draw(device, frame, {"position": np.concatenate([places for places, _at in walls]), "uv0": np.concatenate([at * 8 for _places, at in walls])}, 0, 20,
+             {"transform": VIEW}, [(texture, Sampler(anisotropy=8))], topology="quad_list", depth_compare="less")
+        frame.end()
+
+    assert len([word for word in lod_words(link, one_call) if word]) == 1 and len(lod_words(link, one_call)) <= 2
+
+
+def test_auto_looks_at_the_level_that_is_drawn():
+    """A bias moves the lines between the levels, and "auto" has to know: trilinear filtering where two levels are to be seen, and only there."""
+    matters = {"given": 0, "oblique": 0}
+    for given, squeezed, scale in itertools.product((-0.75, 0, 0.5), (1, 8), (0.5, 0.75, 1.1, 1.6)):
+        places, at = turned_wall(55, 2, 1.5, 20)
+        at = at * scale
+        low, high, oblique = levels_drawn(places, at * 64, given, squeezed)
+        two = lambda bias: int(max(low + bias, 0) + 0.5) != int(max(high + bias, 0) + 0.5)  # noqa: E731
+        pictures = {}
+        for mip in ("auto", "linear") if two(given + oblique) else ("auto", "nearest"):
+            link, device = new_device()
+            texture = noise(device)
+
+            def one_pass():
+                frame = device.begin_pass(clear_color=(0, 0, 0), clear_depth=1.0)
+                draw(device, frame, {"position": places, "uv0": at}, uniforms={"transform": VIEW}, textures=[(texture, Sampler(mip=mip, lod_bias=given, anisotropy=squeezed))], **QUAD)
+                frame.end()
+
+            assert (lod_words(link, one_pass) or [0])[-1] == 16 * (given + oblique)
+            pictures[mip] = picture(link)
+        assert (pictures["auto"] == pictures["linear" if two(given + oblique) else "nearest"]).all(), (given, squeezed, scale)
+        matters["given"] += two(given + oblique) != two(oblique)
+        matters["oblique"] += two(given + oblique) != two(given)
+    assert min(matters.values()) >= 2, matters
+
+
+def levels_drawn(places, texels, given, squeezed):
+    """A wall's least and most LOD, with the margin that "auto" keeps, and the bias it gets for being seen obliquely."""
+    w = -places[:, 2]
+    points = np.stack([W / 2 + W / 2 * places[:, 0] / w, H / 2 - W / 2 * places[:, 1] / w, 0 * w], axis=1)
+    counts = np.array([4])
+    low, high = (float(lod[0]) for lod in gpu_pass.lod_range(points, w, texels, counts))
+    steps = np.rint(gpu_pass.BIAS_STEPS * min(gpu_pass.SHARPER * gpu_pass.squeezes(points, w, texels, counts)[0], np.log2(squeezed)))
+    return low - gpu_pass.LOD_MARGIN, high + gpu_pass.LOD_MARGIN, -steps / gpu_pass.BIAS_STEPS if high + given > 0 else 0.0
 
 
 @pytest.mark.parametrize("state", [{}, {"depth_compare": "less", "depth_write": False}, {"depth_compare": "lequal"}, {"depth_compare": "less", "blend": "alpha"}])
