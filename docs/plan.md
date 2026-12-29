@@ -522,4 +522,4 @@ In work since 2026-12-29 (`docs/hist/2026-12-29-quake-level-on-the-model.md`): *
 speed and lag and to find what a game misses. Steps: 1. still views on the reference model (done); 2. flying through it on the board, with timings (done the
 same day, `docs/hist/2026-12-29-quake-level-on-the-board.md`: 58 frames a second on average);
 between 2 and 3, the same day, a graphics interface like today's, which can also ask for what the FPGA has not (`docs/graphics-api.md`);
-3. walking with collisions, and a recorded route to measure on. Later: flickering lights, moving water, monsters; and then, perhaps, a substitute for a real game's OpenGL.
+3. walking with collisions, and a route to measure on (done the same day, `docs/hist/2026-12-29-walking-and-lag.md`: 57 frames a second, 36 ms from key to light). Later: flickering lights, moving water, monsters; and then, perhaps, a substitute for a real game's OpenGL.

@@ -19,6 +19,7 @@ are drawn: `kind`, then texture, then light map page. So the faces of any
 choice, taken in rising order, already lie together as they are best drawn.
 """
 
+import collections
 import io
 import re
 import struct
@@ -29,7 +30,9 @@ import numpy as np
 # What a surface is (texinfo flags).
 SURF_SKY, SURF_WARP, SURF_TRANS33, SURF_TRANS66, SURF_NODRAW = 0x4, 0x8, 0x10, 0x20, 0x80
 
-CONTENTS_SOLID = 1     # what a leaf is: rock, in which nothing can be
+# What a leaf or a brush is: rock, in which nothing can be; glass; lava, slime and water; what only stops players; what can be climbed.
+CONTENTS_SOLID, CONTENTS_WINDOW, CONTENTS_LAVA, CONTENTS_SLIME, CONTENTS_WATER = 0x1, 0x2, 0x8, 0x10, 0x20
+CONTENTS_PLAYERCLIP, CONTENTS_LADDER = 0x10000, 0x20000000
 
 # How a face is drawn: with its light map; as it is (water, lava); what is behind shows through; not at all, the sky shows.
 LIT, PLAIN, CLEAR, SKY, HIDDEN = range(5)
@@ -47,6 +50,8 @@ FACE = np.dtype([("plane", "<u2"), ("side", "<i2"), ("first_edge", "<i4"), ("edg
                  ("styles", "u1", 4), ("light", "<i4")])
 LEAF = np.dtype([("contents", "<i4"), ("cluster", "<i2"), ("area", "<i2"), ("mins", "<3i2"), ("maxs", "<3i2"),
                  ("first_face", "<u2"), ("faces", "<u2"), ("first_brush", "<u2"), ("brushes", "<u2")])
+BRUSH = np.dtype([("first", "<i4"), ("count", "<i4"), ("contents", "<i4")])
+SIDE = np.dtype([("plane", "<u2"), ("texinfo", "<i2")])
 MODEL = np.dtype([("mins", "<3f4"), ("maxs", "<3f4"), ("origin", "<3f4"), ("head", "<i4"), ("first_face", "<i4"), ("faces", "<i4")])
 
 
@@ -81,6 +86,21 @@ def entities(text):
 
 def vector(text):
     return np.array([float(part) for part in text.split()])
+
+
+# A part of the level that is a thing of its own, as it is at the start: its number, its entity, its faces, the corners of its box, and the clusters it can be
+# in (None: in none). `travel`: how far and in which direction it goes when it opens.
+Thing = collections.namedtuple("Thing", "number entity faces low high places travel")
+
+
+def travel(entity, low, high):
+    """Where a door or a button goes: the way its angle says (-1 up, -2 down), as far as it is long, but for its lip."""
+    lips = {"func_door": 8, "func_button": 4}
+    if entity["classname"] not in lips:
+        return np.zeros(3)
+    angle = float(entity.get("angle", 0))
+    way = np.array([0, 0, 1.0] if angle == -1 else [0, 0, -1.0] if angle == -2 else [np.cos(np.radians(angle)), np.sin(np.radians(angle)), 0]).round(6)
+    return way * max(np.abs(way) @ (high - low) - float(entity.get("lip", lips[entity["classname"]])), 0)
 
 
 def flags(entity):
@@ -118,11 +138,13 @@ class Level:
         def read(lump, dtype):
             return np.frombuffer(lumps[lump], dtype)
 
-        self.pak = pak
+        self.pak, self.name = pak, name
         self.entities = entities(lumps["entities"].decode("latin1"))
         self.planes, self.nodes, self.leaves = read("planes", PLANE), read("nodes", NODE), read("leaves", LEAF)
         self.models = read("models", MODEL)
         self.leaf_faces = read("leaf_faces", "<u2")
+        self.leaf_brushes, self.brushes = read("leaf_brushes", "<u2"), read("brushes", BRUSH)
+        self.side_planes = self.planes[read("brush_sides", SIDE)["plane"]]                     # one after the other for each brush
         self.vis = lumps["visibility"]
         self.clusters = struct.unpack_from("<i", self.vis)[0] if self.vis else 0
         texinfo, faces = read("texinfo", TEXINFO), read("faces", FACE)
@@ -291,15 +313,15 @@ class Level:
             leaves = self.leaves[(self.leaves["cluster"] >= 0) & np.append(seen, False)[self.leaves["cluster"]]]
             rows = [self.leaf_faces[first:first + count] for first, count in zip(leaves["first_face"].tolist(), leaves["faces"].tolist())]
             here = [self.place_of[np.concatenate(rows)]] if rows else []
-            here += [faces for faces, places in self.things if places is None or seen[places].any()]
+            here += [thing.faces for thing in self.things if thing.places is None or seen[thing.places].any()]
             faces = np.unique(np.concatenate(here)) if here else np.empty(0, int)
             self._seen[clusters] = faces[self.kind[faces] != HIDDEN]
         return self._seen[clusters]
 
     def _things(self):
-        """The parts of the level that are things of their own (doors, lifts, glass that breaks), where they are at the start:
-        their faces, and the clusters they are in. What only triggers something is not seen."""
-        self.things = []
+        """The parts of the level that are things of their own (doors, lifts, glass that breaks), where they are at the start.
+        What only triggers something is not seen. `thing_of`: for each face, its place in `things`; -1: of the level itself."""
+        self.things, self.thing_of = [], np.full(len(self.counts), -1)
         for thing in self.entities:
             name = thing.get("model", "")
             waits = thing.get("classname") in ("func_wall", "func_explosive", "func_object") and flags(thing) & 1
@@ -313,7 +335,22 @@ class Level:
                 self.points[np.isin(np.repeat(np.arange(len(self.counts)), self.counts), faces)] += origin
                 self.dists[faces] += self.normals[faces] @ origin
                 self.middles[faces] += origin
-            self.things.append((faces, self._clusters_in(model["mins"] + origin, model["maxs"] + origin)))
+            self.thing_of[faces] = len(self.things)
+            low, high = model["mins"] + origin, model["maxs"] + origin
+            way = travel(thing, model["mins"] + 1, model["maxs"] - 1)                          # (the file's boxes are larger by 1)
+            self.things.append(Thing(int(name[1:]), thing, faces, low, high, self._clusters_in(np.minimum(low, low + way), np.maximum(high, high + way)), way))
+
+    def brushes_of(self, number):
+        """The brushes of a part of the level: 0 is the level itself, others are Thing.number."""
+        out, todo = [], [int(self.models["head"][number])]
+        while todo:
+            node = todo.pop()
+            if node >= 0:
+                todo += self.nodes["children"][node].tolist()
+            else:
+                leaf = self.leaves[-1 - node]
+                out.append(self.leaf_brushes[leaf["first_brush"]:leaf["first_brush"] + leaf["brushes"]])
+        return np.unique(np.concatenate(out)).astype(int)
 
     def _clusters_in(self, mins, maxs):
         """The clusters that a box touches. None if it is in no cluster at all."""

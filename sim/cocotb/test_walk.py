@@ -6,6 +6,7 @@ import io
 import random
 import struct
 import sys
+import types
 from pathlib import Path
 
 import numpy as np
@@ -36,7 +37,7 @@ def picture(link):
 SKY_COLOURS = {"rt": (255, 0, 0), "lf": (0, 255, 0), "bk": (255, 255, 0), "ft": (0, 255, 255), "up": (0, 0, 255), "dn": (255, 0, 255)}
 
 
-def small_level():
+def small_level(door="-40 0 8", angle="90", lip="8"):
     """A .pak with a level of two rooms side by side, open to each other: A, x from -64 to 64, and B, from 64 to 192. Both are 128
     wide and high. B has sky for a ceiling and glass across it. From A only A is seen (so the file says), from B both. In A there is a door, whose place is
     given by its origin, and a trigger; and a light that is switched off lights A's floor."""
@@ -93,23 +94,30 @@ def small_level():
     walls = [plane((1, 0, 0), -64), plane((-1, 0, 0), -192), plane((0, 1, 0), -64), plane((0, -1, 0), -64), plane((0, 0, 1), 0), plane((0, 0, -1), -128)]
     middle = plane((1, 0, 0), 64)
     nodes = [struct.pack("<3i6h2H", wall, n + 1, -1, *[0] * 6, 0, 0) for n, wall in enumerate(walls)] + [struct.pack("<3i6h2H", middle, -3, -2, *[0] * 6, 0, 0)]
-    leaves = [(1, -1, 0, 0), (0, 0, 0, 5), (0, 1, 5, 6)]              # rock, A, B
+    leaves = [(1, -1, 0, 0, 0, 1), (0, 0, 0, 5, 0, 0), (0, 1, 5, 6, 0, 0), (1, -1, 0, 0, 1, 1), (1, -1, 0, 0, 2, 1)]     # rock, A, B, and what the door and the trigger are
     # 26 clusters, of which only two are somewhere. A row has four bytes, and two of them that are 0 are packed: a 0 and how many.
     vis = struct.pack("<i52i", 26, 212, 212, *[216, 216] * 25) + bytes([1, 0, 2, 2, 3, 0, 2, 2])
     things = """{ "classname" "worldspawn" "sky" "s_" } { "classname" "info_player_start" "origin" "0 0 24" "angle" "180" }
         { "classname" "info_player_start" "origin" "128 0 24" "targetname" "back" }
         { "classname" "light" "origin" "0 0 90" "style" "32" "spawnflags" "1" "targetname" "lamp" }
-        { "classname" "func_door" "model" "*1" "origin" "-40 0 8" } { "classname" "trigger_once" "model" "*2" }"""
+        { "classname" "func_door" "angle" "ANGLE" "lip" "LIP" "model" "*1" "origin" "DOOR" } { "classname" "trigger_once" "model" "*2" }""".replace("DOOR", door).replace("ANGLE", angle).replace("LIP", lip)
+    # Brushes: the rock under the floor, the door (8 thick, 32 wide and high), and the trigger.
+    brushes, sides = [], []
+    for low, high in (((-64, -64, -40), (192, 64, 0)), ((-8, -16, 0), (0, 16, 32)), ((-8, -16, 0), (0, 16, 32))):
+        brushes.append((len(sides), 6, 1))
+        sides += [plane([sign * (n == axis) for n in range(3)], high[axis] if sign > 0 else -low[axis]) for axis in range(3) for sign in (1, -1)]
     axes = [((0, 1, 0, 0), (0, 0, -1, 0)), ((1, 0, 0, 0), (0, 0, -1, 0)), ((1, 0, 0, 0), (0, -1, 0, 0))]
     lumps = {
         "entities": things.encode(), "planes": b"".join(planes), "vertices": b"".join(struct.pack("<3f", *p) for p in points), "visibility": vis,
         "nodes": b"".join(nodes), "faces": b"".join(faces), "lighting": bytes(lighting),
         "texinfo": b"".join(struct.pack("<8f2i32si", *s, *t, what, 0, name.encode(), -1) for s, t in axes for name, what in texinfo),
-        "leaves": b"".join(struct.pack("<i2h6h4H", contents, cluster, 0, *[0] * 6, first, count, 0, 0) for contents, cluster, first, count in leaves),
+        "leaves": b"".join(struct.pack("<i2h6h4H", contents, cluster, 0, *[0] * 6, *rest) for contents, cluster, *rest in leaves),
+        "leaf_brushes": struct.pack("<3H", 0, 1, 2), "brushes": b"".join(struct.pack("<3i", *brush) for brush in brushes),
+        "brush_sides": b"".join(struct.pack("<Hh", side, 0) for side in sides),
         "leaf_faces": struct.pack("<11H", *range(11)), "edges": b"".join(struct.pack("<2H", *edge) for edge in edges),
         "surf_edges": struct.pack(f"<{len(surf_edges)}i", *surf_edges),
-        "models": b"".join(struct.pack("<9f3i", *box, 0, 0, 0, 0, first, count)
-                           for box, first, count in (((-64, -64, 0, 192, 64, 128), 0, 11), ((0, -16, 0, 0, 16, 32), 11, 1), ((0, -16, 0, 0, 16, 32), 12, 1))),
+        "models": b"".join(struct.pack("<9f3i", *box, 0, 0, 0, head, first, count)
+                           for box, head, first, count in (((-64, -64, 0, 192, 64, 128), 0, 0, 11), ((-9, -17, -1, 1, 17, 33), -4, 11, 1), ((-9, -17, -1, 1, 17, 33), -5, 12, 1))),
     }
     head, body = b"IBSP" + struct.pack("<i", 38), b""
     for name in bsp.LUMPS:
@@ -162,8 +170,15 @@ def test_what_is_seen_from_where(level):
     assert numbers(level, level.visible(1)) == list(range(11)) + [door]
     assert numbers(level, level.visible(0, 1)) == list(range(11)) + [door]
     assert (np.diff(level.visible(1)) > 0).all()
-    ((faces, clusters),) = level.things
-    assert numbers(level, faces) == [door] and clusters.tolist() == [0]
+    (thing,) = level.things
+    assert numbers(level, thing.faces) == [door] and thing.places.tolist() == [0]
+    assert np.allclose(thing.travel, (0, 24, 0))                       # it is 32 wide, less a lip of 8
+
+
+def test_a_door_is_seen_from_where_it_goes(tmp_path):
+    """It stands in A, and opens into B."""
+    (tmp_path / "other.pak").write_bytes(small_level("50 0 8", "0", "-40"))
+    assert bsp.Level(bsp.Pak(tmp_path / "other.pak"), "small").things[0].places.tolist() == [0, 1]
 
 
 def test_an_eye_near_water_looks_from_both_sides(level):
@@ -303,7 +318,7 @@ def test_each_side_of_the_sky_is_where_it_belongs(level):
         assert set(picture(link)) == {gpu.rgb(*SKY_COLOURS[side])}, side
 
 
-# ---- flying --------------------------------------------------------------------------
+# ---- what moves, and flying --------------------------------------------------------------------------
 class ScreenLink(ModelLink):
     """The model with what the live program also needs: a screen. FRAMES counts on at every third read, and what is on the screen then changes."""
 
@@ -338,7 +353,7 @@ class ScreenLink(ModelLink):
 @pytest.mark.parametrize("slow", [False, True])
 def test_a_frame_is_drawn_where_nobody_looks_and_then_shown(level, monkeypatch, slow):
     """Whether or not it takes longer than a refresh of the screen."""
-    monkeypatch.setattr(gpu, "REFRESH_MS", 0 if slow else 1e9)
+    monkeypatch.setattr(gpu, "REFRESH_MS", 1e-6 if slow else 1e9)
     monkeypatch.setattr(walk, "W", 64)
     monkeypatch.setattr(walk, "H", 48)
     link = ScreenLink()
@@ -347,7 +362,11 @@ def test_a_frame_is_drawn_where_nobody_looks_and_then_shown(level, monkeypatch, 
     link.drawn_into.clear()
     for n in range(8):
         page = view.device.page
+        given, present = [], view.device.present
+        monkeypatch.setattr(view.device, "present", lambda began: given.append(present(began)) or given[-1])
         timing = walk.timed_frame(view, np.array([180.0, 0, 60]), 70 * n, 0)
+        monkeypatch.setattr(view.device, "present", present)
+        assert abs(timing.lit - given[0].refresh - (35 + 240) * 0.032 / 1000) < 1e-6        # 35 lines before the picture, and half of it
         assert link.wanted == link.drawn_into[-1] == page * size
         assert slow or link.on_screen[-1] == link.wanted                  # a quick one is waited for
         assert timing.triangles > 0 and timing.pixels >= size
@@ -366,6 +385,185 @@ def test_in_a_wall_the_view_is_what_it_was_before(level):
     seen = view.level.visible(*view.clusters)
     view.faces(np.array([0.0, 0, -5000]))
     assert view.level.visible(*view.clusters) is seen and len(inside)
+
+
+@pytest.mark.parametrize("kind", [bsp.LIT, bsp.CLEAR])
+def test_a_door_is_drawn_where_it_is_now(tmp_path, level, kind):
+    """The same picture as of a level whose door is there from the start; and none when it is gone."""
+    (tmp_path / "other.pak").write_bytes(small_level("-20 10 28"))
+    pictures = []
+    for one, offset in ((bsp.Level(bsp.Pak(tmp_path / "other.pak"), "small"), None), (level, (20, 10, 20)), (level, None), (level, "gone")):
+        faces = one.things[0].faces
+        was = one.kind[faces].copy(), one.alpha[faces].copy(), one.texture[faces].copy()
+        one.texture[faces] = one.texture_names.index("glass")                      # another colour than the wall behind it
+        one.kind[faces], one.alpha[faces] = kind, 0.66 if kind == bsp.CLEAR else 1
+        link, device = new_device()
+        view = walk.View(device, one)
+        view.projection = gpu.perspective(90, W / H, walk.NEAR)
+        solids = walk.Solids(one)
+        if offset == "gone":
+            solids.remove(0)
+        elif offset:
+            solids.place(0, offset)
+        view.follow(solids)
+        view.draw(np.array([20.0, 0, 40]), 180)
+        pictures.append(picture(link))
+        one.kind[faces], one.alpha[faces], one.texture[faces] = was
+    assert pictures[0] == pictures[1] != pictures[2] != pictures[3] != pictures[0]
+
+
+def test_a_door_that_moved_past_the_eye_turns_its_back(level):
+    """Which side of a face the eye is on is that of where it is now."""
+    view, solids = walk.View(new_device()[1], level), walk.Solids(level)
+    eye, door = np.array([-30.0, 0, 40]), level.things[0].faces[0]
+    assert door in view.faces(eye)
+    solids.place(0, (20, 0, 0))
+    view.follow(solids)
+    assert door not in view.faces(eye)
+
+
+def test_brushes_of_the_level_and_its_things(level):
+    solids = walk.Solids(level)
+    assert solids.there.tolist() == [True, True, False] and solids.owner.tolist() == [-1, 0, -1]          # what only triggers is not in the way
+    assert solids.low[1].tolist() == [-48, -16, 8] and solids.high[1].tolist() == [-40, 16, 40]           # the door, at its origin
+    assert solids.low[0].tolist() == [-64, -64, -40]
+    assert np.allclose(bsp.travel({"classname": "func_door", "angle": "90", "lip": "4"}, np.zeros(3), np.array([8.0, 32, 32])), (0, 28, 0))
+    assert np.allclose(bsp.travel({"classname": "func_door", "angle": "-2"}, np.zeros(3), np.array([8.0, 32, 30])), (0, 0, -22))
+    assert not bsp.travel({"classname": "func_wall", "angle": "90"}, np.zeros(3), np.array([8.0, 32, 32])).any()
+
+
+class ClockLink(ScreenLink):
+    """A screen with a clock of its own, in seconds, of which each read of FRAMES takes a quarter of a millisecond; and what is on it and what will be next."""
+
+    def __init__(self, period):
+        super().__init__()
+        self.now, self.period, self.shown = 0.0, period, [(0.0, 0)]
+
+    def refresh(self, moment):
+        return int((moment + 7) / self.period)
+
+    def write(self, addr, value):
+        super().write(addr, value)
+        if addr == gfx.FB_BASE:
+            self.shown.append((self.now, value))
+
+    def read(self, addr):
+        if addr != gpu.FRAMES:
+            return super().read(addr)
+        self.now += 0.000125
+        answer = self.refresh(self.now)
+        self.now += 0.000125
+        return answer
+
+    def taken(self):
+        """The pictures that are on the screen or will be at the next refresh."""
+        before = [base for when, base in self.shown if self.refresh(when) < self.refresh(self.now)]
+        return {before[-1] if before else 0, self.shown[-1][1]}
+
+
+@pytest.fixture
+def clocked(monkeypatch):
+    link = ClockLink(gpu.REFRESH_MS / 1000)
+    monkeypatch.setattr(gpu, "time", types.SimpleNamespace(perf_counter=lambda: link.now))
+    return link, gpu.Device(link, 16, 16, pages=3, fmt="indexed")
+
+
+@pytest.mark.parametrize("busy, frames", [(5, 60), (14, 60), (16.3, 59), (25, 38), (40, 24)])
+def test_pictures_get_on_the_screen_in_time(clocked, busy, frames):
+    """Frames of which each takes `busy` ms, beginning half a millisecond after the last: `refresh` is when the one with the picture begins; and how many there are in 60 refreshes."""
+    link, device = clocked
+    device.present()
+    start, count = link.now, 0
+    while link.now < start + 60 * link.period:
+        link.now += 0.0005
+        began = link.now
+        link.now += busy / 1000
+        shown = link.now
+        done = device.present(began)
+        assert abs(done.refresh - ((link.refresh(shown) + 1) * link.period - 7)) < 0.0005
+        if link.refresh(shown) == link.refresh(began):
+            assert done.ended >= done.refresh - 0.0005                    # in time: waits for its refresh
+        else:
+            assert done.ended - shown < 0.0006                            # too late: does not wait
+        assert device.page * 256 not in link.taken()
+        count += 1
+    assert abs(count - frames) <= 2
+
+
+def test_nothing_is_drawn_where_somebody_looks(clocked):
+    """Whatever frames take."""
+    link, device = clocked
+    rnd = random.Random(4)
+    for _ in range(600):
+        began = link.now
+        link.now += rnd.choice([1, 8, 15, 17, 20, 50]) * rnd.uniform(0.8, 1.2) / 1000
+        device.present(began)
+        assert device.page * 256 not in link.taken()
+
+
+def test_a_window_with_keys(level, monkeypatch, tmp_path, capsys):
+    """Walk, fly, print the place, end: with keys from here and a window that nobody sees; the way is kept."""
+    pygame = pytest.importorskip("pygame")
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    monkeypatch.setattr(walk, "W", 64)
+    monkeypatch.setattr(walk, "H", 48)
+    view = walk.View(gpu.Device(ScreenLink(), 64, 48, pages=walk.PAGES, fmt="indexed"), level)
+    somebody = walk.Visit(view, (0, 0, 46.5), 180)
+    presses = {2: [pygame.K_n], 4: [pygame.K_n, pygame.K_f], 6: [pygame.K_p], 12: [pygame.K_ESCAPE]}
+    flying, flashes, frames, was = [], [], [], walk.timed_frame
+
+    def timed_frame(view, eye, yaw, pitch, flash=False):
+        flying.append(somebody.flying)
+        flashes.append(flash)
+        frames.append(eye)
+        for key in presses.get(len(frames), ()):
+            pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=key))
+        return was(view, eye, yaw, pitch, flash)
+
+    monkeypatch.setattr(walk, "timed_frame", timed_frame)
+    walk.visit(view, somebody, str(tmp_path / "way.txt"), flash=True)
+    assert flying == [False] * 2 + [True] * 2 + [False] * 8 and flashes == [n in (2, 4, 6) for n in range(12)]
+    said = capsys.readouterr().out
+    assert "--at 0 0 46 --yaw 180 --pitch 0" in said and "way.txt" in said and view.filter == "trilinear"
+    assert np.allclose(walk.Route.load(tmp_path / "way.txt").eyes, (0, 0, 46), atol=0.6)
+
+
+def test_walking_and_flying_go_on_from_each_other(level):
+    view = walk.View(new_device()[1], level)
+    somebody = walk.Visit(view, (0, 0, 46.5), 180)
+    for _ in range(12):
+        somebody.move(1 / 60, forward=1)
+    walked = somebody.eye.copy()
+    assert walked[0] < -10 and np.isclose(walked[2], 46, atol=0.6)
+    somebody.change()
+    assert np.allclose(somebody.eye, walked)
+    for _ in range(12):
+        somebody.move(1 / 60, up=1)
+    assert np.isclose(somebody.eye[2], walked[2] + 0.2 * walk.Flyer.SPEED)
+    assert view.offsets[0].any()                                          # the door opens, and is drawn so
+    somebody.change()
+    assert np.allclose(somebody.eye[:2], walked[:2]) and np.isclose(somebody.eye[2], walked[2] + 0.2 * walk.Flyer.SPEED)
+
+
+def test_a_ride(level, capsys):
+    """Each frame shows where one is on the route when it begins."""
+    view = walk.View(gpu.Device(ScreenLink(), 64, 48, pages=walk.PAGES, fmt="indexed"), level)
+    way = walk.Route([0, 0.5], [(50, 0, 40), (-30, 0, 40)], [(180, 0), (180, 0)])
+    walk.ride(view, way)
+    said = capsys.readouterr().out.splitlines()
+    assert "frames in 0." in said[0] and said[5].startswith("key to light") and view.offsets[0].any()      # the door has opened
+    # A ride that we know all about: 60 frames, each lit 20 ms after its look, and one that took two refreshes and was slow.
+    period = gpu.REFRESH_MS / 1000
+    looks = np.append(np.arange(30), np.arange(31, 61)) * period
+    table = np.zeros((60, len(walk.Timing._fields)))
+    table[:, walk.Timing._fields.index("lit")] = looks + 0.020
+    table[29, walk.Timing._fields.index("fpga")] = 25
+    table[28, walk.Timing._fields.index("fpga")] = 24                                                       # (just before: the same place)
+    lines = walk.ridden(way, looks, table, 0.0, 61 * period)
+    assert "FPGA 24" not in "".join(lines)
+    assert lines[0].startswith("60 frames in 1.0 s: 58.5 a second; 98.3% of the pictures stood for one refresh of the screen, 1.7% for two, 0.0% for more")
+    assert abs(float(lines[5].split()[-1]) - (20 + 2 * gpu.REFRESH_MS)) < 2.5 and abs(float(lines[5].split()[3]) - (20 + gpu.REFRESH_MS / 2)) < 2
+    assert "FPGA 25.0 ms" in lines[7]
 
 
 def test_flying():

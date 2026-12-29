@@ -24,6 +24,7 @@
 | `hist/2026-12-29-quake-level-on-the-model.md` | A level of Quake 2 through a small OpenGL-like layer (`sw/host/walk.py`, `bsp.py`, and `gl.py`, which `gpu.py` has replaced): what a view of it takes |
 | `hist/2026-12-29-quake-level-on-the-board.md` | The same live on the board: how fast, what the frame's time goes into, trilinear filtering only where it matters |
 | `hist/2026-12-29-graphics-api.md` | How the graphics interface came about, what it cost and how it was checked |
+| `hist/2026-12-29-walking-and-lag.md` | Walking through the Quake 2 level with collisions and doors; a route to measure on; the lag from key to light, and what did not shorten it |
 | `timing-notes.md` | Reference, all measured: how to find the path to fix, which RTL changes raised the clock, memories of many block RAMs and the placement hook for them, running place and route, measuring congestion, and what was tried and did not work |
 | `speedup-loop.md` | Where the time of a change-check-place round goes, and the plan to shorten it |
 | `worklog.md` | Append-only log, one line per completed step |

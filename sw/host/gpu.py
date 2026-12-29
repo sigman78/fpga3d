@@ -32,6 +32,7 @@ Clip space is OpenGL's: x, y and z from -w to w. Depth goes from 0, near, to 1. 
 import collections
 import dataclasses
 import itertools
+import math
 import time
 
 import numpy as np
@@ -785,10 +786,13 @@ def fog_by_distance(amount, near):
 
 
 # ---- the device --------------------------------------------------------------------
-REFRESH_MS = 1000 / 59.52
+LINE_MS = 800 / 25000                        # of the screen: 525 of them are a refresh. FRAMES counts at the start of the vertical sync;
+REFRESH_MS = 525 * LINE_MS                   # the picture's first line comes 35 lines later, and its middle 240 after that.
+TOP_MS, MIDDLE_MS = 35 * LINE_MS, 275 * LINE_MS
 
-Presented = collections.namedtuple("Presented", "sent drawn ended counters")
-Presented.__doc__ = "When all was sent, when it was drawn, and when present() returned (time.perf_counter); and the FPGA's counters since the last time."
+Presented = collections.namedtuple("Presented", "sent drawn ended counters refresh")
+Presented.__doc__ = """When all was sent, when it was drawn, and when present() returned (time.perf_counter); the FPGA's counters since the last time; and when the refresh
+begins that has the picture (or began): TOP_MS later its first line is sent to the monitor, MIDDLE_MS later the middle one."""
 
 
 class Device:
@@ -799,6 +803,7 @@ class Device:
         self.link, self.width, self.height, self.base, self.pages, self.strict = link, width, height, base, pages, strict
         self.page = 1 % pages                 # (what is on the screen may be the first)
         self._before = -1                     # FRAMES when the last picture was shown
+        self._edge = None                     # a value of FRAMES, and when it began
         self.gfx = Gfx(link, base, width, height)
         self.raster = raster.Raster(link, base, width, height, fmt)
         self.has = raster.capabilities(link).has
@@ -910,8 +915,9 @@ class Device:
     def present(self, began=None):
         """Show the page that was drawn, and go on to the next one. Returns, with Presented, when that is off the screen.
 
-        `began` (time.perf_counter): when the frame was begun. One that is done within a refresh of the screen waits until it is on it, and then the next one begins: the least lag. One
-        that takes longer does not wait, or it would be seen for two or three whole refreshes; that is what a third page is for."""
+        `began` (time.perf_counter): when the frame was begun. One that is done before the next refresh of the screen begins waits for it, and then the next one begins: the least lag. One
+        during which a refresh began does not wait, or it would be seen for two or three whole refreshes; that is what a third page is for. (How long it took does not matter: a
+        frame of 16 ms that began a millisecond after a refresh is too late for the next one.)"""
         self._between_passes("a picture is shown")
         self.gfx.show(self.base + self.page * self.width * self.height)
         self.link.flush()
@@ -922,15 +928,24 @@ class Device:
         drawn = time.perf_counter()
         # At each start of a refresh the picture shown last gets on the screen. The next page of three is the one from before the last two: it is off the
         # screen once there has been a refresh since the last but one was shown.
-        quick = began is None or 1000 * (drawn - began) < REFRESH_MS
+        quick = began is None or self._edge is None or drawn < self._refresh_after(began)
         until = frame if quick or self.pages < 3 else self._before
-        now = frame
-        while now <= until and self.pages > 1:
-            now = self.link.read(FRAMES)
+        now, asked = frame, drawn
+        while (now <= until and self.pages > 1) or self._edge is None:
+            before, last, now = asked, now, self.link.read(FRAMES)
+            asked = time.perf_counter()
+            if now == last + 1:                                                 # it began between these two answers
+                self._edge = now, (before + asked) / 2
         self._before = frame
+        refresh = self._edge[1] + (frame + 1 - self._edge[0]) * (REFRESH_MS / 1000)
         self.page = (self.page + 1) % self.pages
         self.raster.clear_stats()
-        return Presented(sent, drawn, time.perf_counter(), dict(zip(names, counted)))
+        return Presented(sent, drawn, time.perf_counter(), dict(zip(names, counted)), refresh)
+
+    def _refresh_after(self, moment):
+        """When the first refresh after `moment` begins."""
+        period = REFRESH_MS / 1000
+        return self._edge[1] + math.ceil((moment - self._edge[1]) / period) * period
 
     def _changed(self, name, value):
         if self._applied.get(name) == value:

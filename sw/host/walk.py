@@ -1,18 +1,25 @@
 """A level of Quake 2 drawn by the FPGA's rasteriser, through sw/host/gpu.py.
 
-    python sw/host/walk.py PAK --link ft245                                   # fly through it, on the board
+    python sw/host/walk.py PAK --link ft245                                   # walk through it, on the board
+    python sw/host/walk.py PAK --link ft245 --route sw/host/routes/demo1.txt  # ride along a route, and measure speed and lag
+    python sw/host/walk.py PAK --link ft245 --record my.txt                   # walk, and keep the way as a route
     python sw/host/walk.py PAK --link ft245 --bench 60                        # how long frames take, at 60 places
     python sw/host/walk.py PAK --link ft245 --compare                         # one picture, on the board and on the model
     python sw/host/walk.py PAK --model --out view.png                         # where the player starts
     python sw/host/walk.py PAK --model --at 128 -320 60 --yaw 90 --out view.png
+    python sw/host/walk.py PAK --find-route new.txt                           # a program finds a way past most things; no board
 
 PAK is the game's pak0.pak: the free demo's will do. It is not in this repository, and pictures made of it do not belong here (sw/host/bsp.py).
 
 The picture is on the board's monitor. A window on the PC takes the keys and the mouse and shows how long each part of a frame takes. W A S D
-move, the mouse or the arrow keys turn, Space and C go up and down, Shift is faster; F goes to the next filter (FILTERS), P prints where the eye
-is, as arguments for this program; Esc ends.
+move, the mouse or the arrow keys turn, Space jumps, C crouches; N flies through walls, and back (then Space and C go up and down, and Shift is
+faster). F goes to the next filter (FILTERS), P prints where the eye is, as arguments for this program; Esc ends.
 
-There are no walls to run into yet, the lights are steady, water stands still, and there are no monsters.
+Doors open when one comes near, buttons work when they are touched, and what must be shot in the game breaks at a touch (sw/host/player.py). The lights are
+steady, water stands still, lifts on rails too, and there are no monsters.
+
+Lag is worked out from when the keys were looked at and when the screen's refresh with the picture began. It does not have the keyboard's own time, nor the
+monitor's. For those: --flash lights the board's LEDs as soon as a key is seen, and a white square with the next picture. Film key, LEDs and monitor in slow motion.
 """
 
 import argparse
@@ -26,7 +33,9 @@ import gpu
 import raster
 from bsp import CLEAR, LIT, PLAIN, SKY, Level, Pak, vector
 from gpu import Device, Sampler, perspective
-from hostlink import HostLinkError, add_link_options, open_link
+from hostlink import LED, HostLinkError, add_link_options, open_link
+from player import Doors, Player, Solids
+from route import Explorer, Route, lags, percentile
 
 W, H = 320, 240
 NEAR = 4.0
@@ -73,8 +82,16 @@ class View:
         self.glass = device.create_pipeline(**wall, depth_compare="less", depth_write=False, blend="alpha")
         self.behind = device.create_pipeline(topology="convex_polygons", depth_compare="lequal")       # where nothing is: at the farthest depth
         self.sky_box = self._sky_box()
+        self.flash = device.create_pipeline(topology="convex_polygons")
+        self.square = device.create_buffer({"position": np.array([(-0.3, -0.3, 0), (0.3, -0.3, 0), (0.3, 0.3, 0), (-0.3, 0.3, 0)])})
         self.projection = perspective(90, W / H, NEAR)
         self.clusters = [-1]
+        self.offsets = np.zeros((len(level.things) + 1, 3))      # where each of the level's things is now, from where it was at the start; the last: the level itself
+        self.gone = np.zeros(len(level.things) + 1, bool)
+
+    def follow(self, solids):
+        """Draw the level's things where they are now."""
+        self.offsets[:-1], self.gone[:-1] = solids.offsets, solids.gone
 
     def _sky_box(self):
         """The sky's six sides around 0, four corners each, in the order of SKY_SIDES."""
@@ -90,10 +107,20 @@ class View:
         if clusters[0] >= 0:                         # inside a wall: what was seen before it (from nowhere, all of the level would be)
             self.clusters = clusters
         faces = level.visible(*self.clusters)
-        return faces[level.normals[faces] @ eye > level.dists[faces]]
+        moved = self.moved
+        if not moved.any():
+            return faces[level.normals[faces] @ eye > level.dists[faces]]
+        of = level.thing_of[faces]
+        faces, of = faces[~self.gone[of]], of[~self.gone[of]]
+        normals = level.normals[faces]
+        return faces[(normals * (eye - self.offsets[of])).sum(axis=1) > level.dists[faces]]
 
-    def draw(self, eye, yaw, pitch=0.0):
-        """Draw the level as seen from `eye`. Returns the Stats, and the seconds that it took to choose the faces and make the draw calls."""
+    @property
+    def moved(self):
+        return self.offsets.any(axis=1) | self.gone
+
+    def draw(self, eye, yaw, pitch=0.0, flash=False):
+        """Draw the level as seen from `eye`; `flash`: with a white square over it. Returns the Stats, and the seconds that it took to choose the faces and make the draw calls."""
         started = time.perf_counter()
         level = self.level
         eye = np.asarray(eye, float)
@@ -105,18 +132,43 @@ class View:
 
         frame.set_pipeline(self.solid)
         frame.set_vertex_buffer(self.vertices)
-        self._draw(frame, faces[kinds <= PLAIN])
+        opaque, clear = faces[kinds <= PLAIN], faces[kinds == CLEAR]
+        moved = self.moved
+        if moved.any():
+            away_from_home = moved[level.thing_of[opaque]]
+            self._draw(frame, opaque[~away_from_home])
+            opaque = opaque[away_from_home]
+            for n in np.unique(level.thing_of[opaque]).tolist():
+                frame.set_uniforms(transform=self._at(view, n))
+                self._draw(frame, opaque[level.thing_of[opaque] == n])
+        else:
+            self._draw(frame, opaque)
         if self.sky and (kinds == SKY).any():
             self._draw_sky(frame, view)
-        clear = faces[kinds == CLEAR]
         if len(clear):
-            away = ((level.middles[clear] - eye) ** 2).sum(axis=1)
+            things = level.thing_of[clear]
+            order = np.argsort(-((level.middles[clear] + self.offsets[things] - eye) ** 2).sum(axis=1), kind="stable")
+            clear, things = clear[order], np.where(moved[things], things, -1)[order]
             frame.set_pipeline(self.glass)
             frame.set_vertex_buffer(self.vertices)
-            frame.set_uniforms(transform=self.projection @ view)
-            self._draw(frame, clear[np.argsort(-away, kind="stable")], faded=True)
+            for part in np.split(np.arange(len(clear)), np.flatnonzero(np.diff(things)) + 1):          # in this order, whatever they belong to
+                frame.set_uniforms(transform=self._at(view, things[part[0]]))
+                self._draw(frame, clear[part], faded=True)
+        if flash:
+            frame.set_pipeline(self.flash)
+            frame.set_vertex_buffer(self.square)
+            frame.set_texture(0, None)
+            frame.set_texture(1, None)
+            frame.set_uniforms(transform=np.eye(4), color=(1, 1, 1, 1))
+            frame.draw(0, 4)
         made = time.perf_counter() - started
         return frame.end(), made
+
+    def _at(self, view, thing):
+        """The transform for what belongs to this thing."""
+        move = np.eye(4)
+        move[:3, 3] = self.offsets[thing]
+        return self.projection @ view @ move
 
     def _draw(self, frame, faces, faded=False):
         """Draw these faces in this order: a draw call for each run of them with the same textures."""
@@ -147,22 +199,22 @@ class View:
             frame.draw(4 * n, 4)
 
 
-Timing = collections.namedtuple("Timing", "choose prepare send draw wait total fpga pixels fetched triangles kbytes")
+Timing = collections.namedtuple("Timing", "choose prepare send draw wait total fpga pixels fetched triangles kbytes lit")
 Timing.__doc__ = """How long a frame took, in ms: to choose the faces, to transform and clip, to send, then until the FPGA had drawn it, then until the
-next could begin; and all of it. `fpga`: how long the rasteriser was busy. And how much it was."""
+next could begin; and all of it. `fpga`: how long the rasteriser was busy. And how much it was. `lit`: when the middle of the screen has the picture (time.perf_counter)."""
 
 PAGES = 3                    # pictures in the memory, in turn: see gpu.Device.present
 
 
-def timed_frame(view, eye, yaw, pitch):
+def timed_frame(view, eye, yaw, pitch, flash=False):
     """Draw a frame, show it, and return its Timing when the next one can begin."""
     started = time.perf_counter()
-    stats, choose = view.draw(eye, yaw, pitch)
+    stats, choose = view.draw(eye, yaw, pitch, flash)
     done = view.device.present(began=started)
     ms = [1000 * part for part in (choose, stats.prepare, done.sent - started - choose - stats.prepare, done.drawn - done.sent,
                                    done.ended - done.drawn, done.ended - started)]
     counted = done.counters
-    return Timing(*ms, 1000 * counted["clocks"] / raster.CLOCK_HZ, counted["pixels"], counted["fetched"], stats.triangles, 2 * stats.words / 1000)
+    return Timing(*ms, 1000 * counted["clocks"] / raster.CLOCK_HZ, counted["pixels"], counted["fetched"], stats.triangles, 2 * stats.words / 1000, done.refresh + gpu.MIDDLE_MS / 1000)
 
 
 class Flyer:
@@ -186,48 +238,157 @@ class Flyer:
             self.eye += way / max(length, 1) * self.SPEED * (3 if fast else 1) * seconds
 
 
-def fly(view, flyer):
-    """The window and its loop, until Esc."""
+class Visit:
+    """Somebody in the level: walking, or flying through its walls; and its doors, which open for both."""
+
+    def __init__(self, view, eye, yaw, pitch=0.0, flying=False):
+        self.view, self.flyer, self.flying = view, Flyer(eye, yaw, pitch), flying
+        self.solids = Solids(view.level)
+        self.doors, self.player = Doors(self.solids), Player(self.solids, self.flyer.eye - (0, 0, 22))
+
+    @property
+    def eye(self):
+        return self.flyer.eye if self.flying else self.player.eye
+
+    def change(self):
+        """From walking to flying, or back."""
+        if self.flying:
+            self.player = Player(self.solids, self.flyer.eye - (0, 0, 22))
+        else:
+            self.flyer.eye = self.player.eye.copy()
+        self.flying = not self.flying
+
+    def move(self, seconds, forward=0, right=0, up=0, fast=False):
+        flyer = self.flyer
+        if self.flying:
+            flyer.move(seconds, forward, right, up, fast)
+            self.doors.move(seconds, place=flyer.eye - (0, 0, 22))
+        else:
+            self.player.move(seconds, flyer.yaw, forward, right, up > 0, up < 0, flyer.pitch)
+            self.doors.move(seconds, self.player)
+        self.view.follow(self.solids)
+
+
+def visit(view, somebody, record=None, flash=False):
+    """The window and its loop, until Esc. `record`: a file for the way. `flash`: see above."""
     import pygame
 
     pygame.init()
-    window = pygame.display.set_mode((560, 300))
+    window = pygame.display.set_mode((560, 350))
     pygame.display.set_caption("walk: click here for keys and mouse")
     font = pygame.font.SysFont("monospace", 16)
     pygame.event.set_grab(True)
     pygame.mouse.set_visible(False)
     pygame.mouse.get_rel()
-    recent, then = collections.deque(maxlen=60), time.perf_counter()
+    flyer, recent, looks = somebody.flyer, collections.deque(maxlen=60), collections.deque(maxlen=60)
+    began = then = time.perf_counter()
+    kept, lit = [], False
     try:
         while True:
+            pressed = False
             for event in pygame.event.get():
                 if event.type == pygame.QUIT or event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
                     return
+                pressed |= event.type in (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN)
                 if event.type == pygame.KEYDOWN and event.key == pygame.K_f:
                     names = list(FILTERS)
                     view.filter = names[(names.index(view.filter) + 1) % len(names)]
                     recent.clear()
+                    looks.clear()
+                if event.type == pygame.KEYDOWN and event.key == pygame.K_n:
+                    somebody.change()
                 if event.type == pygame.KEYDOWN and event.key == pygame.K_p:
-                    print("--at " + " ".join(f"{part:.0f}" for part in flyer.eye) + f" --yaw {flyer.yaw:.0f} --pitch {flyer.pitch:.0f}", flush=True)
+                    print(arguments(somebody.eye, flyer.yaw, flyer.pitch), flush=True)
+            if flash and pressed != lit:
+                view.device.link.write(LED, 0xFF * pressed)
+                view.device.link.flush()
+                lit = pressed
             now = time.perf_counter()
             seconds, then = min(now - then, 0.1), now
             keys, (across, down) = pygame.key.get_pressed(), pygame.mouse.get_rel()
             held = lambda plus, minus: int(keys[plus]) - int(keys[minus])  # noqa: E731
             turn = flyer.TURN * seconds
             flyer.turn(-0.15 * across + turn * held(pygame.K_LEFT, pygame.K_RIGHT), -0.15 * down + turn * held(pygame.K_UP, pygame.K_DOWN))
-            flyer.move(seconds, held(pygame.K_w, pygame.K_s), held(pygame.K_d, pygame.K_a), held(pygame.K_SPACE, pygame.K_c), keys[pygame.K_LSHIFT])
-            recent.append(timed_frame(view, flyer.eye, flyer.yaw, flyer.pitch))
+            somebody.move(seconds, held(pygame.K_w, pygame.K_s), held(pygame.K_d, pygame.K_a), held(pygame.K_SPACE, pygame.K_c), keys[pygame.K_LSHIFT])
+            if record:
+                kept.append((now - began, somebody.eye.copy(), (flyer.yaw, flyer.pitch)))
+            looks.append(now)
+            recent.append(timed_frame(view, somebody.eye, flyer.yaw, flyer.pitch, flash and pressed))
             if len(recent) % 10 == 0:
                 window.fill((16, 16, 24))
-                for n, line in enumerate(report(recent, view.filter)):
+                for n, line in enumerate(report(recent, view.filter, looks)):
                     window.blit(font.render(line, True, (220, 220, 220)), (12, 10 + 22 * n))
                 pygame.display.flip()
     finally:
         pygame.quit()
+        if flash:
+            view.device.link.write(LED, 0)
+        if len(kept) > 1:
+            Route(*zip(*kept)).save(record, f"recorded with walk.py in {view.level.name}")
+            print(f"{record}: {kept[-1][0]:.0f} seconds")
 
 
-def report(timings, name):
-    """Lines of text about these frames: the middle one of each number, and the largest."""
+def arguments(eye, yaw, pitch):
+    return "--at " + " ".join(f"{part:.0f}" for part in eye) + f" --yaw {yaw:.0f} --pitch {pitch:.0f}"
+
+
+def ride(view, route):
+    """Along a route once, in its own time: a frame shows where one is when it begins, however long the last one took. Prints what came of it."""
+    solids = Solids(view.level)
+    doors, looks, timings = Doors(solids), [], []
+    timed_frame(view, *route.at(0))                                   # (the first one after loading takes longer)
+    began = now = time.perf_counter()
+    while now - began < route.seconds:
+        eye, yaw, pitch = route.at(now - began)
+        doors.move(now - looks[-1] if looks else 0, place=eye - (0, 0, 22))
+        view.follow(solids)
+        looks.append(now)
+        timings.append(timed_frame(view, eye, yaw, pitch))
+        now = time.perf_counter()
+    for line in ridden(route, np.array(looks), np.array(timings), began, now):
+        print(line)
+    for line in view.device.report():
+        print(line)
+
+
+def ridden(route, looks, table, began, ended):
+    """Lines of text about a ride."""
+    column = lambda name: table[:, Timing._fields.index(name)]  # noqa: E731
+    lit, whole = column("lit"), np.diff(np.append(looks, ended)) * 1000
+    # For how many refreshes each picture stood.
+    stood = np.rint(np.diff(lit) * 1000 / gpu.REFRESH_MS).astype(int)
+    seconds, (late, often) = ended - began, lags(looks, lit)
+    out = [f"{len(looks)} frames in {seconds:.1f} s: {len(looks) / seconds:.1f} a second; {(stood <= 1).mean():.1%} of the pictures stood for one refresh of the screen, "
+           f"{(stood == 2).mean():.1%} for two, {(stood > 2).mean():.1%} for more",
+           "ms          " + "".join(f"{name:>9}" for name in ("median", "95%", "99%", "most"))]
+    out += [f"{text:12}" + "".join(f"{number:9.1f}" for number in numbers) for text, numbers in (
+        ("a frame", np.percentile(whole, (50, 95, 99, 100))), ("FPGA busy", np.percentile(column("fpga"), (50, 95, 99, 100))),
+        ("PC works", np.percentile(whole - column("draw") - column("wait") - column("send"), (50, 95, 99, 100))),
+        ("key to light", [1000 * percentile(late, often, percent) for percent in (50, 95, 99, 100)]))]
+    out.append("slowest:")
+    order, chosen = np.argsort(-column("fpga")).tolist(), []
+    while order and len(chosen) < 3:                                  # not three times the same place
+        chosen.append(order[0])
+        order = [n for n in order if abs(looks[n] - looks[chosen[-1]]) > 2]
+    for n in chosen:
+        out.append(f"    after {looks[n] - began:5.1f} s: FPGA {column('fpga')[n]:.1f} ms, {column('triangles')[n]:.0f} triangles, {column('pixels')[n]:.0f} pixels   "
+                   + arguments(*route.at(looks[n] - began)))
+    return out
+
+
+def find_route(level, eye, yaw, path):
+    """A way past the level's things that can be reached, walked by a program."""
+    things = [vector(entity["origin"]) for entity in level.entities if "origin" in entity and entity["classname"].startswith(("monster_", "item_", "weapon_", "ammo_"))]
+    explorer = Explorer(level)
+    points, passed = explorer.tour(np.asarray(eye, float) - (0, 0, 22), things)
+    route, part = explorer.walk(points, yaw)
+    route.save(path, f"found by walk.py --find-route in {level.name}")
+    print(f"{path}: {route.seconds:.0f} seconds, past {len(passed)} of {len(things)} things" + ("" if part > 0.99 else f"; got stuck after {part:.0%} of the way"))
+    return 0 if part > 0.99 else 1
+
+
+def report(timings, name, looks=()):
+    """Lines of text about these frames: the middle one of each number, and the largest. `looks`: when each looked at the keys."""
     table = np.array(timings)
     middle, most = np.median(table, axis=0), table.max(axis=0)
     texts = {"choose": "PC: choose faces", "prepare": "PC: transform, clip", "send": "PC: send", "draw": "wait for drawing", "wait": "wait for the screen",
@@ -235,6 +396,9 @@ def report(timings, name):
     lines = [f"{1000 / middle[Timing._fields.index('total')]:.0f} frames a second, filter {name}", f"{'ms':22}{'middle':>8}{'most':>8}"]
     lines += [f"{text:22}{middle[Timing._fields.index(field)]:8.1f}{most[Timing._fields.index(field)]:8.1f}" for field, text in texts.items()]
     lines += [f"{field:22}{middle[Timing._fields.index(field)]:8.0f}{most[Timing._fields.index(field)]:8.0f}" for field in ("triangles", "kbytes", "pixels")]
+    if len(looks) > 1:
+        late, often = lags(looks, [timing.lit for timing in timings])
+        lines.insert(-3, f"{'key to light':22}{1000 * percentile(late, often, 50):8.1f}{1000 * percentile(late, often, 100):8.1f}")
     return lines
 
 
@@ -254,9 +418,9 @@ def bench(view, count):
         table = np.array([[timed_frame(view, eye, yaw + turn, 0) for turn in range(4)][1:] for eye, yaw in spots]).reshape(-1, len(Timing._fields))
         print(f"filter {name}, {len(table)} frames: {1000 * len(table) / table[:, 5].sum():.0f} a second, "
               f"{(table[:, 5] < gpu.REFRESH_MS + 1).mean():.0%} of them within one refresh of the screen")
-        print("            " + "".join(f"{field:>10}" for field in Timing._fields))
+        print("            " + "".join(f"{field:>10}" for field in Timing._fields[:-1]))
         for text, part in (("median", 50), ("95%", 95), ("most", 100)):
-            print(f"    {text:8}" + "".join(f"{number:10.1f}" for number in np.percentile(table, part, axis=0)))
+            print(f"    {text:8}" + "".join(f"{number:10.1f}" for number in np.percentile(table[:, :-1], part, axis=0)))
 
 
 def main():
@@ -273,6 +437,11 @@ def main():
     parser.add_argument("--filter", choices=list(FILTERS), default="auto", help="auto (default): trilinear only where a line would show without")
     parser.add_argument("--model", action="store_true", help="one picture, on the reference model: no board")
     parser.add_argument("--compare", action="store_true", help="one picture, on the board and on the model, and compare them")
+    parser.add_argument("--fly", action="store_true", help="begin flying, not walking")
+    parser.add_argument("--flash", action="store_true", help="LEDs and a white square when a key is pressed, to film the lag")
+    parser.add_argument("--route", metavar="FILE", help="on the board: ride along this route once, and say how fast it was")
+    parser.add_argument("--record", metavar="FILE", help="keep the way that is walked, as a route")
+    parser.add_argument("--find-route", metavar="FILE", help="let a program find a way through the level, and keep it as a route")
     parser.add_argument("--bench", type=int, metavar="N", help="on the board: how long frames take at N places, with each filter")
     parser.add_argument("--out", metavar="FILE", help="with --model or --compare: save the picture")
     args = parser.parse_args()
@@ -283,6 +452,10 @@ def main():
     level = Level(pak, args.map)
     eye, yaw = level.start()
     eye, yaw = args.at or eye, yaw if args.yaw is None else args.yaw
+
+    if args.find_route:
+        return find_route(level, eye, yaw, args.find_route)
+    route = Route.load(args.route) if args.route else None
 
     def ready(link, fmt, pages=1):
         started = time.perf_counter()
@@ -318,8 +491,10 @@ def main():
                 view = ready(link, fmt, PAGES)
                 if args.bench:
                     bench(view, args.bench)
+                elif route:
+                    ride(view, route)
                 else:
-                    fly(view, Flyer(eye, yaw, args.pitch))
+                    visit(view, Visit(view, eye, yaw, args.pitch, args.fly), args.record, args.flash)
                 return 0
         wrong = sum(a != b for a, b in zip(words, one_picture(ModelLink())))
         print(f"{wrong} of {len(words)} pixels differ from the model's" if wrong else "the same as the model's, every pixel")
