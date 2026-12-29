@@ -63,6 +63,9 @@ So: vertices and indices in, setup in the FPGA, and setup made fast.
   asks within those clocks compares against the old depth. (The engine has a check in
   simulation for exactly this, which cannot fire today.) It needs the written depth forwarded
   to the comparison, or the walk held for those few clocks on an address match.
+  *(Since 2026-12-29 the depth is read in front of the texture and still written at the end: some 50 clocks lie
+  between the two, not four. Going on without the wait then needs a list of the places that are on their way, or triangles that do not
+  overlap. In the Quake 2 level the wait is 0.2 to 0.5 ms a frame: `hist/2026-12-29-depth-test-first.md`.)*
 - **A row costs four clocks of preparation** before its pixels. For a triangle of 23 pixels in
   6 rows that is 24 clocks of preparation against 26 of pixels. One or two clocks a row would
   be worth as much as anything in the pixel path.

@@ -1613,6 +1613,7 @@ class RasterModel:
             func = self.depth_state >> DEPTH_FUNC_SHIFT
             if not known or not func >> (0 if depth < self.depth[at] else 1 if depth == self.depth[at] else 2) & 1:
                 return
+        self._visited(here, texture)
         # The vertices' colour and alpha: a part's whole number, or C / Q.
         part_of = (lambda v: perspective_colour(v, here[-1])) if self.persp_color else (lambda v: (v >> 16) & 0xFF)
         own_alpha = part_of(here[4]) if self.with_alpha else 255
@@ -1657,6 +1658,9 @@ class RasterModel:
                 parts = [d + (((c - d) * weight) >> 8) for c, d in zip(parts, there)]
         self.mem[addr] = to565(*parts, x, row, bool(self.mode & MODE_DITHER))
         self.counters[WRITTEN] += 1
+
+    def _visited(self, here, texture):
+        """A pixel has passed the depth test: for CachedRasterModel."""
 
     def last_level(self, second=False):
         """The last mip level that the texture (or with `second` the second
@@ -1801,8 +1805,8 @@ class BlockCache:
 
 class CachedRasterModel(RasterModel):
     """The model, and with it the blocks of TEX_BLOCK words that the
-    hardware fetches. Every pixel of a textured triangle on the surface asks
-    for its texels, whether the depth test then lets it pass or not; the
+    hardware fetches. A pixel of a textured triangle asks for its texels if
+    it passes the depth test (which comes first), whether the alpha test then lets it pass or not; the
     cache looks for them in the order of their addresses' lowest two bits.
     With a second texture it asks for that one's after its own."""
 
@@ -1823,14 +1827,13 @@ class CachedRasterModel(RasterModel):
     def read(self, addr):
         return self.since_flush if addr == TEX_FETCHES else super().read(addr)
 
-    def _pixel(self, x, row, here, shade, texture):
+    def _visited(self, here, texture):
         if texture:
             two = two_textures_on(self.mode)
             for point in self.texture_points(here)[0]:
                 self.looked_up(self._blocks(self.texels_around(*point)[0]), 0 if two else None)
             for point in self.texture_points(here, second=True)[0] if two else ():
                 self.looked_up(self._blocks(self.texels_around(*point, second=True)[0]), 1)
-        super()._pixel(x, row, here, shade, texture)
 
     @staticmethod
     def _blocks(where):

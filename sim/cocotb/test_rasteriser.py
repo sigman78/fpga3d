@@ -767,9 +767,10 @@ async def textured_triangles(dut, stall):
     without, going from one texture to another of any size, with their mip
     levels or without, drawn small and large."""
     def draw(r, rng):
-        r.clear_depth()
         textures = textures_for(r)
-        for n in range(40):
+        for n in range(80):
+            if n % 10 == 0:          # (or most pixels are hidden after a while, and those ask the cache for nothing)
+                r.clear_depth()
             if n == 0 or rng.random() < 0.2:
                 at = rng.choice(textures)
                 size = rng.choice(TEXTURE_SIZES[at])
@@ -1222,6 +1223,7 @@ async def drawn_textures(dut):
 
         r.target(0x4000, 64, 48)
         r.clear_depth()
+        r.depth(test=False)         # (a hidden pixel fetches nothing, and here the fetches count)
         for _ in range(14):
             r.texture(rng.choice([plain, mixed, wide, tall]), filter=rng.random() < 0.7)
             r.mip(rng.random() < 0.8)
@@ -2635,6 +2637,82 @@ async def depth_state(dut, stall):
 
 
 @cocotb.test()
+@cocotb.parametrize(stall=[0.0, 0.5])
+async def hidden_pixels(dut, stall):
+    """The depth test comes before the texture. What it stops costs the walk's
+    one clock a pixel, however many visits to textures a visible pixel takes,
+    and fetches nothing; also where hidden and visible pixels are mixed, and
+    with the alpha test, which comes behind the texture and decides whether the depth is
+    written. Said here, not asked of the model."""
+    def textured(r, z, size=46, **more):
+        r.texture(TEX_A, 16, filter=True, levels=True)
+        r.trilinear(True)
+        r.mip(True, level=0.5, level2=0.5)
+        r.texture2(TEX_B, 32, levels=True, trilinear=True)
+        for verts in ([(0, 0), (64, 0), (0, size)], [(64, 0), (64, size), (0, size)]):
+            r.triangle(*[(*at, z) for at in verts], uvs=verts, uvs2=verts, colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)], **more)
+
+    bench = Bench(dut, stall=stall, seed=8)
+    await bench.start()
+    pixels = 64 * 46         # (the depth buffer has 3000 places here)
+
+    async def costs(func, z, before=None):
+        """Clocks, pixels written and blocks fetched of the square at the depth z, before a buffer that holds 1000."""
+        def draw(r, rng):
+            r.clear_depth(1000)
+            if before:
+                before(r)
+            r.depth(func=func)
+            r.link.write(raster.RAST_CTRL, 0)
+            textured(r, z)
+        written = await compare(bench, draw, 0x800, 64, 46, textures=some_textures(random.Random(1)))
+        return bench.busy_clocks - 1024, written, len(bench.fetched)
+
+    seen, written, fetched = await costs("less", 999)
+    assert written == pixels and fetched > 16
+    hidden, written, none = await costs("less", 1001)
+    dut._log.info(f"{pixels} pixels with four visits each: {seen} clocks seen, {hidden} hidden, {seen / pixels:.2f} and {hidden / pixels:.2f} a pixel")
+    assert (written, none) == (0, 0)
+    assert seen > 4 * pixels and hidden < pixels + 2 * (5 * 46 + SET_UP + 200)
+
+    # Every other column hidden, by something nearer: the hidden ones are walked while the others are textured.
+    def fence(r):
+        for x in range(0, 64, 2):
+            r.scissor(x, 0, x + 1, 46)
+            r.triangle((0, 0, 10), (200, 0, 10), (0, 200, 10), color=7)
+        r.scissor()
+
+    def with_fence(square):
+        def draw(r, rng):
+            r.clear_depth(1000)
+            fence(r)
+            r.link.write(raster.RAST_CTRL, 0)
+            if square:
+                textured(r, 999)
+        return draw
+
+    assert await compare(bench, with_fence(False), 0x800, 64, 46) == pixels // 2
+    alone = bench.busy_clocks
+    assert await compare(bench, with_fence(True), 0x800, 64, 46, textures=some_textures(random.Random(1))) == pixels
+    half = bench.busy_clocks - alone
+    dut._log.info(f"every other column hidden: {half} clocks, {half / pixels:.2f} a pixel")
+    if stall == 0.0:
+        assert half < seen - 2 * pixels + 300
+
+    # What the alpha test stops has fetched its texels and leaves the depth as it was: the square behind it is drawn.
+    def cut_out(r, rng):
+        r.clear_depth(1000)
+        r.alpha_test("never")
+        textured(r, 500)
+        r.alpha_test("always")
+        textured(r, 700)
+        textured(r, 800)
+
+    assert await compare(bench, cut_out, 0x800, 64, 46, textures=some_textures(random.Random(1))) == pixels
+    assert len(bench.fetched) > 16
+
+
+@cocotb.test()
 async def the_farthest_depths(dut):
     """A cleared depth buffer holds 65535 everywhere. Depth 65534 is nearer
     than that and is drawn; 65535 is not."""
@@ -3007,7 +3085,10 @@ async def speed(dut):
     two = await clocks_for(trilinear=True)
     two_fetched = len(bench.fetched)
     dut._log.info(f"trilinear filtering: {two - one} clocks more for {2 * pixels} pixels")
-    assert one + 2 * pixels <= two <= one + 2 * pixels + BLOCK + 40
+    # (Or less: while pixels take their second clock the walk goes on to the next row, whose four or
+    # five clocks then cost nothing: four triangles of 46 rows.)
+    rows = 5 * 46 * 4
+    assert one + 2 * pixels - rows <= two <= one + 2 * pixels + BLOCK + 40
     assert await clocks_for(trilinear=True, levels=False) == one
     # (Nor does the triangle LOD, which triangle setup makes meanwhile.)
     assert await clocks_for(trilinear=True, mip=False) == one
@@ -3020,13 +3101,13 @@ async def speed(dut):
         dut._log.info(f"a second texture{' with trilinear filtering' if trilinear else ''}: {both - before} clocks more "
                       f"for {2 * pixels} pixels and {blocks} blocks")
         assert blocks == 32 * 32 // BLOCK
-        assert before + 2 * pixels <= both <= before + 2 * pixels + 4 * 24 + blocks * (BLOCK + 20)
+        assert before + 2 * pixels - rows <= both <= before + 2 * pixels + 4 * 24 + blocks * (BLOCK + 20)
         # And trilinear filtering of that one: a clock more again (and the blocks of its mip level 1), if it has mip levels.
         more = await clocks_for(trilinear=trilinear, second=True, trilinear2=True)
         level_1 = len(bench.fetched) - fetched - blocks
         dut._log.info(f"  and trilinear filtering of that: {more - both} clocks more, and {level_1} blocks")
         assert level_1 == 16 * 16 // BLOCK
-        assert both + 2 * pixels <= more <= both + 2 * pixels + level_1 * (BLOCK + 20)
+        assert both + 2 * pixels - rows <= more <= both + 2 * pixels + level_1 * (BLOCK + 20)
         assert await clocks_for(trilinear=trilinear, second=True, trilinear2=True, levels2=False) == both
     assert (await clocks_for(trilinear=False, second=True, trilinear2=True, mip=False)
             == await clocks_for(trilinear=False, second=True, mip=False))

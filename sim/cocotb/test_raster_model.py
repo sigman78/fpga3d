@@ -2851,6 +2851,10 @@ def test_counters():
     assert r.stats() == {**nothing, "triangles": 2, "pixels": 256, "written": 256, "fetched": 4}
     r.triangle((0, 0, 9), (16, 0, 9), (0, 16, 9), color=5)     # behind the first: 120 pixels, none written
     assert r.stats() == {**nothing, "triangles": 3, "pixels": 376, "written": 256, "fetched": 4}
+    put_texture(mem, random_texture(random.Random(71), 16), TEX_AT + 0x1000)
+    r.texture(TEX_AT + 0x1000, 16)
+    r.triangle((0, 0, 9), (16, 0, 9), (0, 16, 9), uvs=[(0, 0), (16, 0), (0, 16)])      # nor does it ask for a texel
+    assert r.stats() == {**nothing, "triangles": 4, "pixels": 496, "written": 256, "fetched": 4}
     assert len(mem.log) == 256
     r.clear_stats()
     assert r.stats() == nothing
@@ -4525,6 +4529,7 @@ def test_the_split_texture_cache():
     r.trilinear()
     r.mip(level=0.5)
     r.texture2(0x40000 + 1024 * rm.TEX_BLOCK, 8)
+    r.depth(test=False)             # (a pixel that fails it asks for nothing)
     r.triangle(*square, uvs=uvs, uvs2=uvs)
     pixels = model.counters[rm.PIXELS]
     # Each pixel: its own mip level, the next, then the second texture, in that order; three blocks are all there is.

@@ -504,21 +504,23 @@ pixels have to be in the memory before the next triangle starts. (Batches of 504
 2.13 clocks a blended pixel, for 3.7 MHz of timing margin. Not taken.)
 
 **Inside** (`rtl/rast/rast_engine.sv`). Per row, four clocks of preparation, in which the edges
-step on. Then one pixel per clock goes into a pipeline of 45 stages
+step on. Then one pixel per clock goes to the **depth test**: ask the depth buffer (three clocks), compare
+(nearer, unless `RAST_DEPTH` says otherwise). What does not pass ends there: a hidden pixel costs one clock, no
+texel and no memory access. What passes goes into a FIFO of 16 pixels with its interpolants, and from that into a pipeline of 43 stages
 (once more for each further mip level or texture that a pixel takes its colour from): divide for u and v and
 choose the mip level (20 clocks), split them into texel numbers and fractions, work out where the
 four texels are in the memory, ask the cache (three clocks), mix the four texels (bilinear
 filtering), with trilinear filtering mix that with the other level's, with two textures combine
 the two colours (two clocks), multiply by the pixel's colour (two clocks), move it towards
-the fog's (two clocks);
-meanwhile ask the depth buffer (three clocks), compare, and if the pixel passes the depth test
-(nearer, unless `RAST_DEPTH` says otherwise), write the new
+the fog's (two clocks); and if the pixel passes the alpha test, write the new
 depth and put the pixel's memory address, colour and dithering number into a small FIFO, from which
 they go on to `rast_blend.sv` (see "Alpha blending"), which blends if that is wanted, dithers,
 cuts to 16 bits and writes as fast as the SDRAM takes the pixels. The stages cannot wait, so the engine counts the pixels
-between the start of the pipeline and the exit of the FIFO, and stops walking while that count
-equals the FIFO's size (64: more than the pipeline is long, or the walk would stop with the FIFO
-empty). A pixel that fails the depth test costs one clock and no memory access. A pixel without a
+between the start of the pipeline and the exit of the FIFO, and starts no other while that count
+equals the FIFO's size (64: more than the pipeline is long, or it would stop with the FIFO
+empty). The walk goes on meanwhile until the FIFO behind the depth test is full: hidden pixels and the
+preparation of rows cost nothing while pixels in front of them take two clocks or more. The depth is read early and written late, which
+is allowed because no two pixels of one place are ever in the engine together. A pixel without a
 texture goes the same way and asks the cache for nothing. What a pixel has from the start and needs
 again after the division (depth, address, colour: 65 bits) does not go through the 22 stages'
 registers but waits in a small memory, `rtl/common/delay_line.sv`: written in every clock, read at

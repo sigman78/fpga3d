@@ -26,19 +26,39 @@
 // below means outside of that.
 // The walk starts at the long edge even if that is outside:
 // pixels outside are stepped through without drawing, they only move the
-// interpolants along. Every other pixel goes into the pipeline below. The
-// walk waits when too many pixels are on their way. Whether there is a pixel
+// interpolants along. Every other pixel goes to the depth test. The
+// walk waits when too many pixels are there. Whether there is a pixel
 // left to do is kept in a flip-flop (`more`), next to a count of them, and so
 // is whether the pixel is outside: each clock's decisions start from
 // flip-flops and not from a comparison of two 16-bit numbers.
+//
+// The depth test. It comes first, so that a hidden pixel costs the walk's one
+// clock and nothing else: no visit to a texture (a pixel has up to four, see
+// below) and no texels from the memory. Five stages, which never stop:
+//
+//   F1      from the walk: the pixel's number on the surface (row * width +
+//           x, or for a surface in Morton order the bits of x and y in turn)
+//           and its depth. The depth buffer is asked for its value there
+//           (rtl/rast/rast_depth.sv, three clocks)
+//   F2, F3  (wait for it)
+//   F4      it is there: does the pixel pass?
+//   F5      if so, it goes into a FIFO with its interpolants, which have
+//           waited alongside
+//
+// The new depth is written much later, at the end of the pipeline below, when
+// the pixel has passed the alpha test as well. Reading early and writing late
+// is allowed because no two pixels of one place are ever in here together (see the end of this text).
+//
+// Out of that FIFO, `ahead`, pixels go into the pipeline, once for each
+// visit. So the walk can be up to AHEAD pixels in front of the visits: while
+// a pixel takes its two or more clocks, the walk passes over hidden pixels and
+// begins new rows, and that then costs nothing.
 //
 // The pixel pipeline. Its stages never stop, which keeps them simple; there
 // is one place in it where pixels can wait, a queue. A pixel is in each
 // stage for one clock:
 //
-//   0       from the walk: its number on the surface (row * width + x, or
-//           for a surface in Morton order the bits of x and y in turn),
-//           depth, colour with 8 bits per part. Its S, T and Q (u/w, v/w and
+//   0       out of the FIFO. Its S, T and Q (u/w, v/w and
 //           1/w, the interpolants for the texture coordinates) go into the
 //           division
 //   1..19   ... which takes 20 clocks (rtl/rast/rast_persp.sv), and also
@@ -84,13 +104,9 @@
 //           with vertex alpha times the vertices', in stages 35 and 36)
 //   40      how far it is from the fog's colour, and how much fog there is
 //           at the pixel's depth (rtl/rast/rast_fog.sv, which was given the
-//           depth in stage 36). The depth buffer is asked for its value
-//           (rtl/rast/rast_depth.sv, three clocks). Does the alpha pass the
-//           alpha test?
+//           depth in stage 36). Does the alpha pass the alpha test?
 //   41      the colour moved that much towards the fog's
-//   42      (waits for the depth)
-//   43      the depth is there: does the pixel pass the depth test?
-//   44      if so, and if it passed the alpha test, the new depth is written
+//   42      if it passed the alpha test, its depth is written
 //           to the depth buffer, and the pixel goes into a FIFO: memory
 //           address, colour (still 8 bits a part), alpha, and the dithering
 //           pattern's number for its place.
@@ -137,7 +153,7 @@
 // has them). A pixel's texture colour is then the weighted mean of two MIP
 // levels of the texture, its own level and the next. The cache gives four
 // texels a clock, so such a pixel goes through the pipeline twice, one clock
-// after the other: the walk stays at it for two clocks. The first time it
+// after the other: it stays at the head of `ahead` for two clocks. The first time it
 // takes the colour from its own level, and that is as far as it goes: stage
 // 33 keeps the colour and drops the pixel. The second time it takes the next
 // level's, stage 33 mixes the two by how far the pixel is between the
@@ -176,17 +192,18 @@
 // them with what is in the memory if that is wanted, dithers, cuts the
 // colour to the memory's 16 bits and writes them, as fast as the memory
 // takes them. Since the stages cannot wait, the FIFO must always have room
-// for what is on its way: the engine counts the pixels from the walk to
-// leaving the FIFO (or failing the depth test, or ending at stage 33 or after it), and the walk goes on only
+// for what is on its way: the engine counts the visits from stage 0 to
+// leaving the FIFO (or failing the alpha test, or ending at stage 33 or after it), and the next is made only
 // while that count is below the FIFO's size. The queue is as large, so it
 // has room too, whatever waits in it. And the FIFO must be larger than the
-// pipeline is long, or the walk would stop with the FIFO empty: 64 places
-// for the 45 stages.
+// pipeline is long, or the visits would stop with the FIFO empty: 64 places
+// for the 43 stages. (`ahead` has a count of its own in the same way, from the
+// walk to the last visit or to failing the depth test: `in_front`.)
 //
-// Two pixels of the same address are never in the pipeline together (a
+// Two pixels of the same address are never in the engine together (a
 // triangle has every pixel once, and the next one starts after this one has
 // finished), so a depth is never read while its newer value is on the way.
-// (That, and the FIFO's room, are checked in every simulation: see the end
+// (That, and the FIFOs' room, are checked in every simulation: see the end
 // of this file.)
 module rast_engine #(
     parameter int unsigned AW          = 24,
@@ -196,7 +213,9 @@ module rast_engine #(
     parameter int unsigned BLOCK       = 6,           // the texture cache's blocks are 2**BLOCK words
     parameter int unsigned SETS        = 10,          //   and it keeps 2**SETS of them
     parameter int unsigned PARAMS      = 80,
-    parameter int unsigned FIFO_DEPTH  = 64
+    parameter int unsigned FIFO_DEPTH  = 64,
+    parameter int unsigned AHEAD       = 16       // pixels that the walk may be in front of the visits: a power of two, more than
+                                                  //   the 8 clocks there and back, or the walk is slower than a pixel a clock
 ) (
     input  logic                 clk,
     input  logic                 rst,        // synchronous, active high
@@ -387,27 +406,20 @@ module rast_engine #(
     logic [20:0]        at;          // row * width + px: the pixel's number on the surface
 
     localparam int unsigned CW = $clog2(FIFO_DEPTH + 1);
-    logic [CW-1:0] on_the_way;       // pixels between the walk and the memory
-    wire           room = (on_the_way != CW'(FIFO_DEPTH));
+    logic [CW-1:0] on_the_way;       // visits between stage 0 and the memory
+    wire           room = !on_the_way[CW-1];     // (it is FIFO_DEPTH, a power of two, at most)
+
+    localparam int unsigned FW = $clog2(AHEAD + 1);
+    logic [FW-1:0] in_front;         // pixels between the walk and their last visit
+    wire           front_room = !in_front[FW-1];
 
     wire signed [15:0] x_from = $signed({5'd0, clip_x0});     // the first column that is drawn
     wire signed [15:0] x_to   = $signed({5'd0, clip_x1});     // the first after the last
 
-    // How often a pixel goes into the pipeline: once; once more, with `up`,
-    // for the next mip level with trilinear filtering; and with `second` once
-    // or twice more, for the second texture. The walk moves on after the last.
-    wire  levels2 = trilin && texture && mip && tex_levels;
-    wire  duo     = two_tex && texture;
-    wire  second2 = tex2_trilin && duo && mip && tex2_levels;     // (`levels2` for the second texture)
-    logic up, second;                // which visit is next: neither, for the first
-    wire  to_up     = (second ? second2 : levels2) && !up;
-    wire  to_second = duo && !second && !to_up;
-    wire  last_visit = !to_up && !to_second;
-
     wire walking  = (state == S_SPAN) && more;
     wire outside  = p_dir ? beyond : early;
-    wire emit     = walking && !outside && room;
-    wire advance  = walking && (outside || (room && last_visit));
+    wire emit     = walking && !outside && front_room;
+    wire advance  = walking && (outside || front_room);
 
     always_ff @(posedge clk) begin
         unique case (state)
@@ -473,9 +485,6 @@ module rast_engine #(
         end
 
         if (rst) state <= S_IDLE;
-
-        if (rst || start) {up, second} <= 2'b00;
-        else if (emit)    {up, second} <= {to_up, to_second || (second && to_up)};
     end
 
     // ---- the interpolants: the attributes across the triangle -----------------------
@@ -536,8 +545,105 @@ module rast_engine #(
         .dir(p_dir), .row_begin(row_begin), .row_add(row_add), .row_next(row_next), .extra(extra), .advance(advance), .value(q)
     );
 
+    // ---- the depth test ---------------------------------------------------------------
+    // Stages F1 to F5 (see the top): the index is the stage's number.
+    localparam int unsigned IW = 16 + 21 + 3 + 9 * 32;     // what goes on of a pixel
+
+    logic           dv [1:4];          // there is a pixel in the stage
+    logic [15:0]    dz [1:4];          // its depth
+    logic [20:0]    da_1;              // its number on the surface
+    logic           dk [2:4];          // it has a place in the depth buffer
+    logic           passed, hidden;    // F5: there is one, and it goes on, or not
+    logic [IW-1:0]  word_5;            // what goes on of it
+
+    // Number and dithering as the walk is at the pixel.
+    wire [20:0] number_0 = morton ? {1'b0, in_turn(px[9:0], row_now, dst_turns)} : at;
+    wire [2:0]  dots   = dither ? 3'(bayer(row_now[1:0], px[1:0]) >> 1) : 3'd0;
+
+    assign depth_raddr = da_1[DAW-1:0];
+
+    // The depth compare function: one bit for each way the comparison can
+    // come out. (A pixel beyond the depth buffer has nothing to be compared
+    // with, and does not pass whatever the function is.)
+    wire z_less  = dz[4] < depth_rdata;
+    wire z_equal = dz[4] == depth_rdata;
+    wire z_pass  = (depth_func[0] && z_less) || (depth_func[1] && z_equal) || (depth_func[2] && !z_less && !z_equal);
+    wire d_pass  = !depth_test || (dk[4] && z_pass);
+
+    always_ff @(posedge clk) begin
+        dv[1] <= emit && !rst;
+        dz[1] <= z[31:16];
+        da_1  <= number_0;
+        for (int i = 2; i <= 4; i++) begin
+            dv[i] <= dv[i-1] && !rst;
+            dz[i] <= dz[i-1];
+        end
+        dk[2]  <= (da_1 < 21'(DEPTH_WORDS));
+        dk[3]  <= dk[2];
+        dk[4]  <= dk[3];
+        passed <= dv[4] && d_pass && !rst;
+        hidden <= dv[4] && !d_pass && !rst;
+    end
+
+    // Given to it as the walk is at the pixel, out of it in F5.
+    delay_line #(.WIDTH(IW), .DELAY(5)) u_front (
+        .clk,
+        .in ({z[31:16], number_0, dots, r, g, b, a, s, t, q, s2, t2}),
+        .out(word_5)
+    );
+
+    // ---- the visits -------------------------------------------------------------------
+    // The pixel whose turn it is, out of the FIFO: names end in `_v`.
+    logic           valid_v;
+    logic [15:0]    z_v;
+    logic [20:0]    at_v;
+    logic [2:0]     dots_v;
+    logic [31:0]    r_v, g_v, b_v, a_v, s_v, t_v, q_v, s2_v, t2_v;
+
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic ahead_ready;                 // always high (see in_front): looked at by the check below only
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    // How often a pixel goes into the pipeline: once; once more, with `up`,
+    // for the next mip level with trilinear filtering; and with `second` once
+    // or twice more, for the second texture. The next pixel's turn is after the last.
+    // (Which of these a triangle needs is in registers here: the mode's bits come from the register
+    // block, and in front of the FIFO's read address they were the slowest path. The mode is
+    // written while nothing is drawn, so they are steady long before the first visit.)
+    logic levels2, duo, second2;     // (`second2` is `levels2` for the second texture)
+    always_ff @(posedge clk) begin
+        levels2 <= trilin && texture && mip && tex_levels;
+        duo     <= two_tex && texture;
+        second2 <= tex2_trilin && two_tex && texture && mip && tex2_levels;
+    end
+    logic up, second;                // which visit is next: neither, for the first
+    wire  to_up     = (second ? second2 : levels2) && !up;
+    wire  to_second = duo && !second && !to_up;
+    wire  last_visit = !to_up && !to_second;
+
+    wire  visit = valid_v && room;
+
+    fifo_sync #(.WIDTH(IW), .DEPTH(AHEAD), .STYLE("distributed")) u_ahead (
+        .clk      (clk),
+        .rst      (rst),
+        .in_data  (word_5),
+        .in_valid (passed),
+        .in_ready (ahead_ready),
+        .out_data ({z_v, at_v, dots_v, r_v, g_v, b_v, a_v, s_v, t_v, q_v, s2_v, t2_v}),
+        .out_valid(valid_v),
+        .out_ready(room && last_visit)
+    );
+
+    always_ff @(posedge clk) begin
+        if (rst)        {up, second} <= 2'b00;
+        else if (visit) {up, second} <= {to_up, to_second || (second && to_up)};
+
+        if (rst) in_front <= '0;
+        else     in_front <= in_front + FW'(emit) - FW'(hidden) - FW'(visit && last_visit);
+    end
+
     // ---- the texture coordinates ----------------------------------------------------
-    // What goes in while the walk is at a pixel comes out when that pixel
+    // What goes in with a pixel's visit comes out when that visit
     // is in stage DIV - 1.
     localparam int unsigned DIV = 20;           // clocks the division takes: see rtl/rast/rast_persp.sv
     localparam logic [31:0] Q_ONE = 32'h1000_0000;
@@ -565,9 +671,9 @@ module rast_engine #(
 
     rast_persp u_persp (
         .clk  (clk),
-        .s    (second ? s2 : s),
-        .t    (second ? t2 : t),
-        .q    (persp ? q : Q_ONE),
+        .s    (second ? s2_v : s_v),
+        .t    (second ? t2_v : t_v),
+        .q    (persp ? q_v : Q_ONE),
         .base (second ? base_two  : base_one),
         .fixed(second ? fixed_two : fixed_one),
         .last (second ? last_two  : last_one),
@@ -591,10 +697,10 @@ module rast_engine #(
     rast_persp_color u_persp_color (
         .clk,
         .on   ({persp_color && vtx_alpha, {3{persp_color}}}),
-        .c    ({vtx_alpha ? a : {8'd0, 8'hFF, 16'd0},
-                shade ? r : {8'd0, constant[23:16], 16'd0},
-                shade ? g : {8'd0, constant[15:8],  16'd0},
-                shade ? b : {8'd0, constant[7:0],   16'd0}}),
+        .c    ({vtx_alpha ? a_v : {8'd0, 8'hFF, 16'd0},
+                shade ? r_v : {8'd0, constant[23:16], 16'd0},
+                shade ? g_v : {8'd0, constant[15:8],  16'd0},
+                shade ? b_v : {8'd0, constant[7:0],   16'd0}}),
         .n    (zeros_div),
         .r    (recip_div),
         .color(c_21)
@@ -719,10 +825,10 @@ module rast_engine #(
     localparam int unsigned MIX = HIT + 3;    // 32: has the texture's colour, from one level
     localparam int unsigned TEX = MIX + 1;    // 33: has it from both
     localparam int unsigned CMB = TEX + 3;    // 36: has the two textures' as one
-    localparam int unsigned ASK = CMB + 4;    // 40: has that combined with the pixel's own colour, and asks for the depth
-    localparam int unsigned CMP = ASK + 3;    // 43: the depth comparison
+    localparam int unsigned FOG = CMB + 4;    // 40: has that combined with the pixel's own colour, and goes into the fog
+    localparam int unsigned END = FOG + 1;    // 41: the last
 
-    // Up to the queue. What a pixel has from the walk and needs again after
+    // Up to the queue. What a pixel comes with and needs again after
     // the division waits in a delay line (rtl/common/delay_line.sv): given to
     // it in the clock before stage 0 and out of it in stage 21, as if it had
     // gone through the stages' registers. Only "there is a pixel" does that.
@@ -731,15 +837,11 @@ module rast_engine #(
     logic [20:0]    a_21;              // its number on the surface
     logic [2:0]     t_21;              // half the dithering pattern's number here, or 0
     logic           h_21;              // with trilinear filtering: it is here for its own level, and once more after that
-    logic           last_0;            // it is here for the last time (in stage 0, for the count of pixels)
     logic           px2 [0:QIN];       // it is here for the second texture
 
     delay_line #(.WIDTH(16 + 21 + 3 + 1), .DELAY(QIN + 1)) u_wait (
         .clk,
-        .in ({z[31:16],
-              morton ? {1'b0, in_turn(px[9:0], row_now, dst_turns)} : at,
-              dither ? 3'(bayer(row_now[1:0], px[1:0]) >> 1) : 3'd0,
-              to_up}),
+        .in ({z_v, at_v, dots_v, to_up}),
         .out({z_21, a_21, t_21, h_21})
     );
 
@@ -788,19 +890,19 @@ module rast_engine #(
     logic [3:0]     fu_24, fv_24;
 
     // After the queue.
-    logic           sv [QO+1:CMP];     // there is a pixel in the stage
-    logic [15:0]    sz [QO+1:CMP];     // its depth
-    logic [20:0]    sa [QO+1:ASK];     // its number on the surface
+    logic           sv [QO+1:END];     // there is a pixel in the stage
+    logic [15:0]    sz [QO+1:END];     // its depth
+    logic [20:0]    sa [QO+1:FOG];     // its number on the surface
     logic [31:0]    sc [QO+1:CMB];     // its own colour (the alpha on top is used up to stage 34)
     logic           sh [QO+1:MIX];     // with trilinear filtering: it is here for its own level, and comes once more
     logic           sx [QO+1:TEX];     // it is here for the second texture
     logic [3:0]     fl [QO+1:MIX];     // sixteenths of the way to the next level
-    logic [2:0]     st [QO+1:CMP];     // the dithering pattern's
+    logic [2:0]     st [QO+1:END];     // the dithering pattern's
     logic [3:0]     fu [QO+1:HIT+1];   // the fraction of u,
     logic [3:0]     fv [QO+1:HIT+2];   //   and of v
-    logic [AW-1:0]  sm [ASK+1:CMP];    // its memory address,
-    logic [DAW-1:0] pd [ASK+1:CMP];    //   its place in the depth buffer,
-    logic           pk [ASK+1:CMP];    //   if it has one
+    logic [AW-1:0]  sm_41;             // its memory address,
+    logic [DAW-1:0] pd_41;             //   its place in the depth buffer,
+    logic           pk_41;             //   if it has one
 
     // Stage 25. A texel's place in its level is what u gives to it and
     // what v gives to it, one on top of the other (`share` below): so the
@@ -850,12 +952,11 @@ module rast_engine #(
     logic [7:0]        tex_a_37;       // the texture's alpha, or 255
     logic [15:0]       alpha_38;       // those two multiplied, but for what `whole` adds
     logic [7:0]        a_39;           // the pixel's alpha,
-    logic [7:0]        al [ASK:CMP];   //   on its way to the FIFO,
-    logic              ak [ASK:CMP];   //   and whether it passed the alpha test
+    logic [7:0]        al [FOG:END];   //   on its way to the FIFO,
+    logic              ak [FOG:END];   //   and whether it passed the alpha test
     logic signed [8:0] step_40 [3];    // from it to the fog's colour, for each part
     logic [8:0]        fog_40;         // how much of that way it goes: 0..256
     logic [23:0]       c_41;           // in the fog
-    logic [23:0]       c_42, c_43;     //   (while the depth is on its way)
 
     wire [23:0]        fog_wide = wide(fog_color);
 
@@ -865,7 +966,7 @@ module rast_engine #(
         .at    (fog_at),
         .value (fog_value),
         .on    (fog),
-        .depth (sz[ASK-4]),
+        .depth (sz[FOG-4]),
         .weight(fog_40)
     );
 
@@ -981,17 +1082,7 @@ module rast_engine #(
     wire [31:0]     t10 = t10_30;
     wire [31:0]     t11 = t11_30;
 
-    assign depth_raddr = sa[ASK][DAW-1:0];
-
-    // The depth compare function: one bit for each way the comparison can
-    // come out. (A pixel beyond the depth buffer has nothing to be compared
-    // with, and does not pass whatever the function is.)
-    wire z_less  = sz[CMP] < depth_rdata;
-    wire z_equal = sz[CMP] == depth_rdata;
-    wire z_pass  = (depth_func[0] && z_less) || (depth_func[1] && z_equal) || (depth_func[2] && !z_less && !z_equal);
-    wire pass    = ak[CMP] && (!depth_test || (pk[CMP] && z_pass));
-
-    // The alpha compare function, the same way, a stage after the alpha is there.
+    // The alpha compare function, as the depth's, a stage after the alpha is there.
     wire a_less  = a_39 < alpha_ref;
     wire a_equal = a_39 == alpha_ref;
     wire a_pass  = (alpha_func[0] && a_less) || (alpha_func[1] && a_equal) || (alpha_func[2] && !a_less && !a_equal);
@@ -1016,18 +1107,17 @@ module rast_engine #(
     // second texture's.
     wire [7:0] mix_33 = two_own ? tex_33[3] : sc[TEX][31:24];
 
-    // Stage 44.
+    // Stage 42.
     logic          fifo_in_valid;
     logic [AW-1:0] fifo_in_addr;
     logic [23:0]   fifo_in_color;
     logic [7:0]    fifo_in_alpha;
     logic [2:0]    fifo_in_dither;
-    logic          rejected;      // a pixel has just failed the alpha or the depth test, or passed with `depth_only`
+    logic          rejected;      // a pixel has just failed the alpha test, or passed with `depth_only`
 
     always_ff @(posedge clk) begin
         // What every stage up to the queue passes on.
-        pv[0] <= emit && !rst;
-        last_0 <= last_visit;
+        pv[0] <= visit && !rst;
         px2[0] <= second;
         for (int i = 1; i <= QIN; i++) begin
             pv[i]  <= pv[i-1] && !rst;
@@ -1075,7 +1165,7 @@ module rast_engine #(
         fl[QO+1] <= fl_24;
         fu[QO+1] <= fu_24;
         fv[QO+1] <= fv_24;
-        for (int i = QO + 2; i <= CMP; i++) begin
+        for (int i = QO + 2; i <= END; i++) begin
             if (i <= HIT)          sv[i] <= sv[i-1] && !lk_miss && !rst;
             else if (i == HIT + 1) sv[i] <= sv[i-1] && lk_hit && !rst;
             else if (i == TEX)     sv[i] <= sv[i-1] && !sh[MIX] && !rst;             // the own level's visit ends here,
@@ -1083,24 +1173,19 @@ module rast_engine #(
             else                   sv[i] <= sv[i-1] && !rst;
             sz[i] <= sz[i-1];
         end
-        for (int i = QO + 2; i <= ASK; i++) sa[i] <= sa[i-1];
+        for (int i = QO + 2; i <= FOG; i++) sa[i] <= sa[i-1];
         for (int i = QO + 2; i <= CMB; i++) sc[i] <= sc[i-1];
         for (int i = QO + 2; i <= MIX; i++) begin
             sh[i] <= sh[i-1];
             fl[i] <= fl[i-1];
         end
         for (int i = QO + 2; i <= TEX; i++) sx[i] <= sx[i-1];
-        for (int i = QO + 2; i <= CMP; i++) st[i] <= st[i-1];
+        for (int i = QO + 2; i <= END; i++) st[i] <= st[i-1];
         for (int i = QO + 2; i <= HIT + 1; i++) fu[i] <= fu[i-1];
         for (int i = QO + 2; i <= HIT + 2; i++) fv[i] <= fv[i-1];
-        sm[ASK+1] <= dst_base + AW'(sa[ASK]);
-        pd[ASK+1] <= sa[ASK][DAW-1:0];
-        pk[ASK+1] <= (sa[ASK] < 21'(DEPTH_WORDS));
-        for (int i = ASK + 2; i <= CMP; i++) begin
-            sm[i] <= sm[i-1];
-            pd[i] <= pd[i-1];
-            pk[i] <= pk[i-1];
-        end
+        sm_41 <= dst_base + AW'(sa[FOG]);
+        pd_41 <= sa[FOG][DAW-1:0];
+        pk_41 <= (sa[FOG] < 21'(DEPTH_WORDS));
 
         // 25
         su0_25   <= share(u0_24, turns_24, 1'b0);
@@ -1233,10 +1318,10 @@ module rast_engine #(
         own_38   <= own_37;
         a_39     <= whole(alpha_38, own_38);
 
-        // 40 .. 43: the alpha test's result and the alpha, alongside.
-        al[ASK] <= a_39;
-        ak[ASK] <= a_pass;
-        for (int i = ASK + 1; i <= CMP; i++) begin
+        // 40, 41: the alpha test's result and the alpha, alongside.
+        al[FOG] <= a_39;
+        ak[FOG] <= a_pass;
+        for (int i = FOG + 1; i <= END; i++) begin
             al[i] <= al[i-1];
             ak[i] <= ak[i-1];
         end
@@ -1248,20 +1333,16 @@ module rast_engine #(
             c_41[8*part +: 8]  <= towards(c_40[8*part +: 8], step_40[part], fog_40);
         end
 
-        // 42, 43
-        c_42 <= c_41;
-        c_43 <= c_42;
-
-        // 44
-        depth_wr      <= sv[CMP] && pass && depth_write && pk[CMP] && !rst;
-        depth_waddr   <= pd[CMP];
-        depth_wdata   <= sz[CMP];
-        fifo_in_valid <= sv[CMP] && pass && !depth_only && !rst;
-        fifo_in_addr  <= sm[CMP];
-        fifo_in_color  <= c_43;
-        fifo_in_alpha  <= al[CMP];
-        fifo_in_dither <= st[CMP];
-        rejected      <= sv[CMP] && (!pass || depth_only) && !rst;
+        // 42
+        depth_wr      <= sv[END] && ak[END] && depth_write && pk_41 && !rst;
+        depth_waddr   <= pd_41;
+        depth_wdata   <= sz[END];
+        fifo_in_valid <= sv[END] && ak[END] && !depth_only && !rst;
+        fifo_in_addr  <= sm_41;
+        fifo_in_color  <= c_41;
+        fifo_in_alpha  <= al[END];
+        fifo_in_dither <= st[END];
+        rejected      <= sv[END] && (!ak[END] || depth_only) && !rst;
     end
 
     // ---- to the memory --------------------------------------------------------------
@@ -1286,13 +1367,13 @@ module rast_engine #(
 
     always_ff @(posedge clk) begin
         if (rst) on_the_way <= '0;
-        else     on_the_way <= on_the_way + CW'(emit) - CW'(rejected) - CW'(ended) - CW'(taken);
+        else     on_the_way <= on_the_way + CW'(visit) - CW'(rejected) - CW'(ended) - CW'(taken);
     end
 
-    assign working = (state != S_IDLE) || (on_the_way != '0) || depth_wr;
+    assign working = (state != S_IDLE) || (in_front != '0) || (on_the_way != '0) || depth_wr;
 
     // For the counters (rtl/rast/rast_regs.sv): both are flip-flops.
-    assign pixel_in  = pv[0] && last_0;
+    assign pixel_in  = dv[1];
     assign pixel_out = fifo_in_valid;
 
     // ---- the engine's own claims, checked in simulation ---------------------------
@@ -1302,48 +1383,57 @@ module rast_engine #(
     // the hardware looks at. A simulation stops in the clock one is broken.
     // Not in the hardware: the synthesis front end defines SYNTHESIS.
 `ifndef SYNTHESIS
-    // The place in the depth buffer that is asked for in this clock, if a
-    // pixel is: `depth_raddr` goes out in every clock, with a pixel or not.
-    wire f_asks = sv[ASK] && depth_test && (sa[ASK] < 21'(DEPTH_WORDS));
-
-    // Where a write to that place could be: in the pixels of the three
-    // stages after this one, in stage 44 (the write itself), and in the two
-    // clocks after the write, in which the depth buffer does not yet promise
-    // the new word (rtl/rast/rast_depth.sv).
+    // Which places of the depth buffer have a write on its way: from the
+    // clock in which a pixel asks for its depth (F1; `depth_raddr` goes out in every
+    // clock, with a pixel or not) until it is found hidden, or fails the
+    // alpha test, or two clocks after its write, in which the depth buffer
+    // does not yet promise the new word (rtl/rast/rast_depth.sv).
+    logic           f_here [2**DAW];
+    logic [DAW-1:0] f_asked_at [2:5];
+    logic           f_known_5;
     logic           f_wrote [2];
     logic [DAW-1:0] f_wrote_at [2];
+
+    wire f_asks = dv[1] && (da_1 < 21'(DEPTH_WORDS));
 
     always_ff @(posedge clk) begin
         f_wrote    <= '{depth_wr, f_wrote[0]};
         f_wrote_at <= '{depth_waddr, f_wrote_at[0]};
-    end
+        f_asked_at[2] <= da_1[DAW-1:0];
+        for (int i = 3; i <= 5; i++) f_asked_at[i] <= f_asked_at[i-1];
+        f_known_5 <= dk[4];
 
-    logic f_on_its_way;
-    always_comb begin
-        f_on_its_way = depth_wr && depth_waddr == depth_raddr;
-        for (int i = ASK + 1; i <= CMP; i++)
-            if (sv[i] && pk[i] && depth_write && pd[i] == depth_raddr) f_on_its_way = 1'b1;
-        for (int i = 0; i < 2; i++)
-            if (f_wrote[i] && f_wrote_at[i] == depth_raddr) f_on_its_way = 1'b1;
+        if (hidden && f_known_5)                    f_here[f_asked_at[5]] <= 1'b0;
+        if (sv[END] && !ak[END] && pk_41)           f_here[pd_41] <= 1'b0;
+        if (f_wrote[1])                             f_here[f_wrote_at[1]] <= 1'b0;
+        if (f_asks && depth_write)                  f_here[da_1[DAW-1:0]] <= 1'b1;
+        if (rst) for (int i = 0; i < 2**DAW; i++)   f_here[i] <= 1'b0;
     end
 
     // With trilinear filtering: the sixteenths the pixel had the first time.
     logic [3:0] f_first;
     always_ff @(posedge clk) if (sv[MIX] && sh[MIX]) f_first <= fl[MIX];
 
-    // For how many clocks nothing has been anywhere between the walk and the
+    // For how many clocks nothing has been anywhere between stage 0 and the
     // memory, although `on_the_way` counts something. (The queue gives out what it
     // has within a few clocks if the cache does not hold it.)
     logic [4:0] f_nowhere;
     logic       f_some;
+    // And the same between the walk and the visits, for `in_front`.
+    logic [4:0] f_nowhere_front;
+    logic       f_some_front;
     always_comb begin
+        f_some_front = passed || hidden || valid_v;
+        for (int i = 1; i <= 4; i++)        f_some_front |= dv[i];
         f_some = v_24 || cache_busy || lk_miss || fifo_in_valid || req_valid || rejected || ended != 2'd0;
         for (int i = 0; i <= QIN; i++)      f_some |= pv[i];
-        for (int i = QO + 1; i <= CMP; i++) f_some |= sv[i];
+        for (int i = QO + 1; i <= END; i++) f_some |= sv[i];
     end
     always_ff @(posedge clk) begin
         if (rst || f_some || on_the_way == '0) f_nowhere <= '0;
         else if (f_nowhere != 5'd31)           f_nowhere <= f_nowhere + 5'd1;
+        if (rst || f_some_front || in_front == '0) f_nowhere_front <= '0;
+        else if (f_nowhere_front != 5'd31)     f_nowhere_front <= f_nowhere_front + 5'd1;
     end
 
     always_ff @(posedge clk) begin
@@ -1358,6 +1448,10 @@ module rast_engine #(
             // for ever once 64 are too many.
             assert (f_nowhere != 5'd31)
                 else $error("on_the_way counts pixels that are nowhere");
+            assert (f_nowhere_front != 5'd31)
+                else $error("in_front counts pixels that are nowhere");
+            assert (!(passed && !ahead_ready))
+                else $error("the FIFO `ahead` is full and a pixel is lost: in_front has miscounted");
 
             // "The FIFO must always have room for what is on its way": it
             // has no way to say no (fifo_sync drops what it is given when
@@ -1365,10 +1459,10 @@ module rast_engine #(
             assert (!(fifo_in_valid && !fifo_in_ready))
                 else $error("the pixel FIFO is full and a pixel is lost: on_the_way has miscounted");
 
-            // "Two pixels of the same address are never in the pipeline
+            // "Two pixels of the same address are never in the engine
             // together": never a depth read while a write to its place is on
             // its way, or the pixel is compared with the depth as it was.
-            assert (!(f_asks && f_on_its_way))
+            assert (!(f_asks && depth_test && f_here[da_1[DAW-1:0]]))
                 else $error("a depth is read while a write to the same place is on its way: two pixels of one address");
         end
     end

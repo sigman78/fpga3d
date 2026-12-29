@@ -685,17 +685,31 @@ module rast_regs #(
 
     always_ff @(posedge clk) if (param_we) attr_copy[param_at] <= param_word;
 
+    // What of the mode it goes by, in flip-flops of its own: the mode's are where the
+    // rest of the rasteriser needs them, and from there these bits were the slowest
+    // path of three placements in eight. A clock late is early enough: the mode is written before the
+    // triangle is, and edge setup comes first. (`keep`: or synthesis makes one flip-flop of these and others' copies.)
+    (* keep *) logic setup_shade, setup_alpha, setup_texture, setup_persp, setup_two;
+
+    always_ff @(posedge clk) begin
+        setup_shade   <= shade;
+        setup_alpha   <= alpha_on;
+        setup_texture <= texture;
+        setup_persp   <= persp;
+        setup_two     <= two_tex;
+    end
+
     rast_attr_setup u_attr_setup (
         .clk,
         .rst,
         .area_known(edge_area_known),
         .go       (attr_go),
-        .shade,
-        .with_alpha(alpha_on),
+        .shade    (setup_shade),
+        .with_alpha(setup_alpha),
         .persp_color(setup_color),
-        .texture,
-        .persp,
-        .two      (two_tex),
+        .texture  (setup_texture),
+        .persp    (setup_persp),
+        .two      (setup_two),
         .verts  (edge_verts),
         .area     (edge_area),
         .left     (edge_left),

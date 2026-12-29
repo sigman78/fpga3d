@@ -334,6 +334,7 @@ alpha test and depth test; depth write; blend; dither; write.
 | SPD-09 | Setup that overlaps drawing | **Done** | Since 2026-12-29: the next triangle's vertices are taken and it is set up while one is drawn. A change of state still waits for everything before it. `hist/2026-12-29-setup-overlaps-drawing.md` |
 | SPD-10 | More than one pixel a clock | **Planned** | `plan.md` phase 7 |
 | SPD-11 | A culled triangle dropped as soon as its winding is known | **Done** | Ten clocks into edge setup: 39 clocks a culled triangle with depth only, measured on the board (about 180 before) |
+| SPD-13 | Depth test before the texture | **Done** | Added 2026-12-29, on the board the same day. A hidden pixel costs one clock at most and fetches no texels, whatever the pixel would have taken; also with the alpha test, since the depth is still written at the end. `hist/2026-12-29-depth-test-first.md` |
 | SPD-12 | A culled triangle found before primitive assembly's perspective work | **Planned** | Part of the same proposal. A culled triangle in perspective still pays primitive assembly's products: 98 clocks with everything on |
 
 ## 13. The checklist in short
@@ -344,7 +345,7 @@ restart, culling in every submission format, single triangles, setup in the FPGA
 positions, guard band; Gouraud and constant colour, alpha at the vertices, both linear or in perspective; one texture of up to 256x256 in three
 formats, repeat, nearest, bilinear, mip levels, trilinear, perspective correction; table fog;
 alpha test; a second texture with mip levels of its own, multiplied with the first, added or mixed by an alpha; five ways to combine a texture with the vertex colour; four blend modes (alpha, additive, multiplying, premultiplied alpha); dithering; 2D fill, box and copy; counters; a
-scissor rectangle; clamp addressing for each of u and v; a capability and version register; a link of 14.8 MB/s beside the serial line.
+scissor rectangle; the depth test before the texture; clamp addressing for each of u and v; a capability and version register; a link of 14.8 MB/s beside the serial line.
 
 **Planned:** 640x480 with its depth buffer (TGT-04, DEP-07); 10,000 triangles a
 frame (SPD-08, SPD-12); more pixels a clock (SPD-10).
