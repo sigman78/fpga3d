@@ -1164,6 +1164,7 @@ class Raster:
         self._next = 0       # the index of the next three vertices that triangle() writes
         self._near_plane = 1.0  # see near_plane()
         self._persp_color = False    # see perspective_color()
+        self._has_persp_color = None  # has_perspective_color(link), once it has been asked
         self.triangles = 0   # sent so far (those with no pixels are not sent)
         self.width, self.height, self.morton = width, height, False
         # Whatever a program before this one left in the FPGA's parameter
@@ -1310,7 +1311,9 @@ class Raster:
         Set it before load_vertices(): vertices without texture coordinates
         that were loaded while it was off have no distance, and their
         triangles stay linear."""
-        self._persp_color = bool(on) and has_perspective_color(self.link)
+        if on and self._has_persp_color is None:
+            self._has_persp_color = has_perspective_color(self.link)      # (once: a question waits for all the drawing before it)
+        self._persp_color = bool(on) and self._has_persp_color
         return self._persp_color
 
     def _block(self, addr, words):

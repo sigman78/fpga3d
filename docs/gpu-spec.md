@@ -171,7 +171,7 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | GEO-16 | Degenerate and empty triangles rejected | **Done** | on one line, or covering no row's centre: nothing drawn, not counted |
 | GEO-17 | Triangle setup in the FPGA: edges and attribute gradients | **Done** | `RAST_MODE` bit 11 turns on both for a triangle sent on `RAST_PARAM`; an indexed one always has them. About 310 clocks for an indexed triangle with everything on |
 | GEO-18 | Mip level selection entirely in the FPGA | **Done** | Triangle setup works out the triangle LOD from the texture coordinates at the vertices (`rtl/rast/rast_triangle_lod.sv`, 114 clocks beside edge setup), and the FPGA adjusts it for each pixel's distance. Same as the PC's word for 97 % of triangles, never more than 2/16 of a level off in about 33,000. `RAST_TEX_LOD`: LOD bias, fixed level. For the first texture. `triangle-lod.md` |
-| GEO-19 | Clipping against the near plane and the view volume | **No** | The PC's, as on every unit of this class (`vertex-buffer.md`). `raster.py` does not do it either: the program keeps triangles beyond the near plane. `sw/host/gl.py` on top of it does (2026-12-29), for all polygons of a frame at once |
+| GEO-19 | Clipping against the near plane and the view volume | **No** | The PC's, as on every unit of this class (`vertex-buffer.md`). `raster.py` does not do it either: the program keeps triangles beyond the near plane. `sw/host/gpu.py` on top of it does (2026-12-29, `graphics-api.md`), for all polygons of a pass at once |
 | GEO-20 | Viewport transform | **No** | Vertices arrive in pixels |
 | GEO-21 | Transform and lighting | **No** | `plan.md`: setup class, not a T&L unit |
 
@@ -226,7 +226,7 @@ Perspective has an effect only with texture, but for VTX-11.
 | TEX-33 | A second texture unit, working in the same clock | **No?** | Added 2026-12-21, split off from TEX-02. One clock a pixel in place of two; clocks are not what is short. It could follow TEX-02 with the same registers and vertices |
 | TEX-03 | Sizes 1 to 256 a side, powers of two, not only square | **Done** | `RAST_TEX_SIZE` |
 | TEX-04 | Sizes above 256 | **No?** | The per-pixel division gives 8 bits of texel |
-| TEX-05 | Sizes that are not powers of two | **No?** | `sw/host/gl.py` resizes such a texture, and one above 256 (TEX-04): 1 to 5 of 130 to 190 in a level of Quake 2 |
+| TEX-05 | Sizes that are not powers of two | **No?** | `sw/host/gpu.py` resizes such a texture, and one above 256 (TEX-04): 1 to 5 of 130 to 190 in a level of Quake 2 |
 | TEX-06 | Texel format RGB565 | **Done** | |
 | TEX-07 | Texel format ARGB1555 | **Done** | |
 | TEX-08 | Texel format ARGB4444 | **Done** | |

@@ -6,6 +6,7 @@
 | `design.md` | Block diagrams: blocks, clock domains and crossings, the path from the PC to the SDRAM, a pixel's way through the rasteriser, a pixel's alpha |
 | `glossary.md` | The rasteriser's terms (vertex, vertex buffer, index, setup, gradient, LOD...) and the names they replaced on 2026-12-20 |
 | `gpu-spec.md` | The graphics unit's specification as a checklist: limits, and every capability (target, depth, geometry, vertex attributes, texturing, fog, tests, blending, 2D, commands) marked done, planned, missing or not to be added, and known defects. Every item has a reference (`TEX-12`, `DEF-03`) to name it by elsewhere |
+| `graphics-api.md` | The graphics interface on the PC (`sw/host/gpu.py`): resources, pipelines, passes; what the FPGA does of it, what the PC does, what is only near, and what is missing |
 | `command-stream.md` | How the PC tells the FPGA what to draw, in one place: wire format, address map, the rasteriser's commands and formats, how it compares with other designs, known rough edges |
 | `goal-10k-tris.md` | Proposal, nothing built: what it takes to draw 10,000 triangles a frame once the link is no limit; the budget, what changes stage by stage, what it costs, two open decisions |
 | `diagrams/` | Mermaid sources of those diagrams and their rendered SVG (`make diagrams`) |
@@ -20,8 +21,9 @@
 | `vertex-alpha.md` | An alpha at each vertex (ATT-06), how the texture is combined with the vertex colour (TEX-26), and two textures mixed by an alpha (TEX-37): the design, and what was built |
 | `perspective-colour.md` | Colour and alpha through the per-pixel division (ATT-07): the design, and what it came to; on the board |
 | `ft232h-link.md` | Instructions and plan, from the sibling project pvrfpga: a fast link over an Adafruit FT232H breakout (CMD-08); wiring, EEPROM, bus, timing. In the main design beside the serial line, 12.9 MB/s into the SDRAM |
-| `hist/2026-12-29-quake-level-on-the-model.md` | A level of Quake 2 through a small OpenGL-like layer (`sw/host/walk.py`, `gl.py`, `bsp.py`): what a view of it takes |
+| `hist/2026-12-29-quake-level-on-the-model.md` | A level of Quake 2 through a small OpenGL-like layer (`sw/host/walk.py`, `bsp.py`, and `gl.py`, which `gpu.py` has replaced): what a view of it takes |
 | `hist/2026-12-29-quake-level-on-the-board.md` | The same live on the board: how fast, what the frame's time goes into, trilinear filtering only where it matters |
+| `hist/2026-12-29-graphics-api.md` | How the graphics interface came about, what it cost and how it was checked |
 | `timing-notes.md` | Reference, all measured: how to find the path to fix, which RTL changes raised the clock, memories of many block RAMs and the placement hook for them, running place and route, measuring congestion, and what was tried and did not work |
 | `speedup-loop.md` | Where the time of a change-check-place round goes, and the plan to shorten it |
 | `worklog.md` | Append-only log, one line per completed step |
