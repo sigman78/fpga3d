@@ -14,6 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sw" / "host"))
 
 import bsp  # noqa: E402
+import gfx  # noqa: E402
 import gl as opengl  # noqa: E402
 import raster  # noqa: E402
 import walk  # noqa: E402
@@ -126,6 +127,83 @@ def test_triangles_are_drawn_as_the_library_draws_them():
                            uvs=(at[n:n + 3] * 16).tolist(), uvs2=(at2[n:n + 3] * 16).tolist(), ws=(-places[n:n + 3, 2]).tolist())
         pictures.append(picture(link))
     assert len(set(pictures[0])) > 100
+    assert pictures[0] == pictures[1]
+
+
+
+def noise(gl):
+    """A texture whose mip levels all look different."""
+    return gl.tex_image_2d(np.random.default_rng(3).uniform(0, 1, (64, 64, 3)))
+
+
+def floor(near, far, y=-5.0):
+    return np.array([(-9 * near, y, -near), (9 * near, y, -near), (9 * far, y, -far), (-9 * far, y, -far)])
+
+
+def test_trilinear_only_where_the_level_changes():
+    """A wall seen straight on, all of it from one level, is drawn as with bilinear filtering, and a floor that goes far away as with trilinear;
+    "auto" walks as many pixels, and gives the wall and the floor each its own filter within one call."""
+    wall = np.array([(-3, 0, -10), (3, 0, -10), (3, 3, -10), (-3, 3, -10)], float)
+    at_wall, at_floor = np.array([(0, 0), (.2, 0), (.2, .1), (0, .1)]), np.array([(0, 0), (4, 0), (4, 30), (0, 30)], float)
+    pictures = {}
+    for name in opengl.FILTERS:
+        link, gl = new_gl()
+        gl.filter = name
+        gl.load_matrix("projection", opengl.perspective(90, W / H, 4))
+        gl.enable("depth_test")
+        gl.bind_texture(0, noise(gl))
+        gl.clear()
+        gl.multi_draw_arrays([4, 4], np.concatenate([floor(5, 200), wall]), np.concatenate([at_floor, at_wall]))
+        gl.flush()
+        pictures[name] = np.array(picture(link)).reshape(H, W)
+    upper, lower = slice(0, H // 2), slice(H // 2 + 2, H)
+    assert (pictures["auto"][upper] == pictures["bilinear"][upper]).all()
+    assert (pictures["auto"][lower] == pictures["trilinear"][lower]).all()
+    assert (pictures["trilinear"][lower] != pictures["bilinear"][lower]).any()
+
+
+def test_parts_of_one_surface_get_one_filter():
+    """The near half of a floor alone would not need trilinear filtering; as part of a surface whose far half does, it gets it."""
+    halves = np.concatenate([floor(5, 6), floor(6, 200)])
+    at = np.array([(0, 0), (.1, 0), (.1, .01), (0, .01), (0, .01), (4, .01), (4, 30), (0, 30)], float)
+    smooth = []
+    for surfaces in ([7, 7], [7, 8]):
+        _link, gl = new_gl()
+        gl.filter = "auto"
+        gl.load_matrix("projection", opengl.perspective(90, W / H, 4))
+        gl.bind_texture(0, noise(gl))
+        was = gl._smooth
+        gl._smooth = lambda *what, was=was: smooth.append(was(*what).tolist()) or np.array(smooth[-1])
+        gl.multi_draw_arrays([4, 4], halves, at, surfaces=surfaces)
+        gl.flush()
+    assert smooth == [[True, True], [False, True]]
+
+
+@pytest.mark.parametrize("state", ["no depth test", "no depth mask", "lequal", "blend"])
+def test_the_filter_does_not_change_the_order(state):
+    """Two polygons one over the other in one call, the first with trilinear filtering: where the order decides, the second stays on top."""
+    pictures = []
+    for name in ("auto", "one by one"):
+        link, gl = new_gl()
+        gl.filter = "auto"
+        gl.load_matrix("projection", opengl.perspective(90, W / H, 4))
+        gl.enable("depth_test", state != "no depth test")
+        gl.depth_mask(state != "no depth mask")
+        gl.depth_func("lequal" if state == "lequal" else "less")
+        gl.enable("blend", state == "blend")
+        gl.blend_func("src_alpha", "one_minus_src_alpha")
+        gl.color(1, 1, 1, 0.5)
+        gl.bind_texture(0, noise(gl))
+        gl.clear((0, 0, 1))
+        first, second = floor(5, 200), floor(5, 200)
+        at = np.array([(0, 0), (4, 0), (4, 30), (0, 30)], float), np.full((4, 2), 0.01)
+        if name == "auto":
+            gl.multi_draw_arrays([4, 4], np.concatenate([first, second]), np.concatenate(at))
+        else:
+            gl.multi_draw_arrays([4], first, at[0])
+            gl.multi_draw_arrays([4], second, at[1])
+        gl.flush()
+        pictures.append(picture(link))
     assert pictures[0] == pictures[1]
 
 
@@ -261,7 +339,7 @@ def small_level():
     wide and high. B has sky for a ceiling and glass across it. From A only A is seen (so the file says), from B both. In A there is a door, whose place is
     given by its origin, and a trigger; and a light that is switched off lights A's floor."""
     planes, points, edges, surf_edges, faces, lighting = [], [], [(0, 0)], [], [], bytearray()
-    texinfo = [("wall", 0), ("sky", bsp.SURF_SKY), ("glass", bsp.SURF_TRANS33), ("hidden", bsp.SURF_NODRAW)]
+    texinfo = [("wall", 0), ("sky", bsp.SURF_SKY | bsp.SURF_NODRAW), ("glass", bsp.SURF_TRANS33), ("hidden", bsp.SURF_NODRAW)]
 
     def plane(normal, dist):
         planes.append(struct.pack("<4fi", *normal, dist, 0))
@@ -509,3 +587,84 @@ def test_each_side_of_the_sky_is_where_it_belongs(level):
         view._draw_sky(np.array([5.0, 6, 7]))
         gl.flush()
         assert set(picture(link)) == {opengl.rgb(*SKY_COLOURS[side])}, side
+
+
+# ---- flying --------------------------------------------------------------------------
+class ScreenLink(ModelLink):
+    """The model with what the live program also needs: a screen. FRAMES counts on at every third read, and what is on the screen then changes."""
+
+    def __init__(self):
+        super().__init__()
+        self.reads = self.wanted = self.clashes = 0
+        self.on_screen, self.drawn_into = [], []
+
+    def write(self, addr, value):
+        super().write(addr, value)
+        if addr == raster.RAST_DST_BASE:
+            self.drawn_into.append(value)
+            self.clashes += bool(self.on_screen) and value == self.on_screen[-1]
+        if addr == gfx.FB_BASE:
+            self.wanted = value
+
+    def read(self, addr):
+        if addr != walk.FRAMES:
+            return super().read(addr)
+        self.reads += 1
+        if self.reads % 3 == 0:
+            self.on_screen.append(self.wanted)
+        return self.reads // 3
+
+    def read_many(self, addrs):
+        return [self.read(addr) for addr in addrs]
+
+    def flush(self):
+        pass
+
+
+@pytest.mark.parametrize("slow", [False, True])
+def test_a_frame_is_drawn_where_nobody_looks_and_then_shown(level, monkeypatch, slow):
+    """Whether or not it takes longer than a refresh of the screen."""
+    monkeypatch.setattr(walk, "REFRESH_MS", 0 if slow else 1e9)
+    monkeypatch.setattr(walk, "W", 64)
+    monkeypatch.setattr(walk, "H", 48)
+    link = ScreenLink()
+    size = walk.W * walk.H
+    view = walk.View(opengl.GL(link, 0, walk.W, walk.H, textures=walk.Pages.COUNT * size, fmt="indexed"), level)
+    pages = walk.Pages(view)
+    link.drawn_into.clear()
+    for n in range(8):
+        timing = pages.frame(np.array([180.0, 0, 60]), 70 * n, 0)
+        assert link.wanted == link.drawn_into[-1] == pages.page * size
+        assert slow or link.on_screen[-1] == link.wanted                  # a quick one is waited for
+        assert timing.triangles > 0 and timing.pixels >= size
+        assert abs(timing.total - sum(timing[:5])) < 0.01                 # the parts are all of it
+    assert len(link.drawn_into) == 8 and len(set(link.drawn_into)) == 3 and link.clashes == 0
+    if slow:
+        assert link.reads < 8 * 3                                         # and a slow one is not
+    assert all(any(link.mem_read(base * size, size)) for base in range(3))
+
+
+def test_in_a_wall_the_view_is_what_it_was_before(level):
+    view = walk.View(new_gl()[1], level)
+    inside = view.faces(np.array([0.0, 0, 60]))
+    assert view.level.cluster(np.array([0.0, 0, -5000])) == -1
+    assert view.clusters == view.level.eye_clusters(np.array([0.0, 0, 60])) != [-1]
+    seen = view.level.visible(*view.clusters)
+    view.faces(np.array([0.0, 0, -5000]))
+    assert view.level.visible(*view.clusters) is seen and len(inside)
+
+
+def test_flying():
+    flyer = walk.Flyer((0, 0, 0), 90)
+    flyer.move(1, forward=1)
+    assert np.allclose(flyer.eye, (0, flyer.SPEED, 0))                    # yaw 90 looks along y
+    flyer.move(1, right=1)
+    assert np.allclose(flyer.eye, (flyer.SPEED, flyer.SPEED, 0))
+    flyer.move(0.5, up=-1, fast=True)
+    assert np.allclose(flyer.eye, (flyer.SPEED, flyer.SPEED, -1.5 * flyer.SPEED))
+    flyer = walk.Flyer((0, 0, 0), 350)
+    flyer.turn(20, 200)
+    assert (flyer.yaw, flyer.pitch) == (10, 89)
+    flyer.move(1, forward=1, right=1)
+    assert np.isclose(np.linalg.norm(flyer.eye), flyer.SPEED)             # two keys are not faster than one
+    assert flyer.eye[2] > 0

@@ -52,6 +52,8 @@ State = collections.namedtuple("State", "texture0 texture1 combine blend blend_m
 TextureImage = collections.namedtuple("TextureImage", "texture trilinear clamp")
 TextureImage.__doc__ = "What tex_image_2d returns: the raster.Texture, and its glTexParameter values."
 
+FILTERS = ("auto", "trilinear", "bilinear")
+
 Stats = collections.namedtuple("Stats", "calls polygons drawn clipped triangles vertices words prepare send")
 Stats.__doc__ = """What a flush() did. `calls` and `polygons`: given to it.
 `drawn`: the polygons of them that were in view, and `clipped`: those of the drawn that
@@ -158,11 +160,46 @@ def clip(corners, counts, planes):
     return corners, counts, which
 
 
+# ---- which filter ------------------------------------------------------------------
+def lod_range(points, w, texels, counts):
+    """The lowest and the highest LOD on each polygon: log2 of how many texels a step of one pixel crosses, at its corners, where the
+    extremes are nearly. `points` are the corners on the screen, `texels` their texture coordinates.
+
+    u/w, v/w and 1/w change evenly over the screen, so each polygon has one gradient of them; a sum around its edges gives it."""
+    starts = np.cumsum(counts) - counts
+    after = np.arange(1, len(w) + 1)
+    after[starts + counts - 1] = starts
+    x, y = points[:, 0], points[:, 1]
+    area = np.add.reduceat(x * y[after] - x[after] * y, starts) / 2
+    area = np.where(np.abs(area) < 1e-6, np.inf, area)[:, None]      # (nothing to see: any LOD will do)
+    values = np.stack([texels[:, 0] / w, texels[:, 1] / w, 1 / w], axis=1)
+    middles = (values + values[after]) / 2
+    most = np.zeros(len(w))
+    for step in (y[after] - y, x - x[after]):                        # to the right; down
+        gradient = np.repeat(np.add.reduceat(middles * step[:, None], starts) / area, counts, axis=0)
+        most = np.maximum(most, np.hypot(gradient[:, 0] - texels[:, 0] * gradient[:, 2], gradient[:, 1] - texels[:, 1] * gradient[:, 2]) * w)
+    lod = np.log2(np.maximum(most, 1e-9))
+    return np.minimum.reduceat(lod, starts), np.maximum.reduceat(lod, starts)
+
+
+LOD_MARGIN = 0.15      # the FPGA works the LOD out at a triangle's middle, and with a few bits
+
+
+def level_changes(low, high):
+    """Whether a surface with these LODs is drawn from more than one mip level when each pixel takes the
+    nearest: where one gives way to the next there is a line to be seen, and trilinear filtering is there to hide that."""
+    return np.floor(np.maximum(low - LOD_MARGIN, 0) + 0.5) != np.floor(np.maximum(high + LOD_MARGIN, 0) + 0.5)
+
+
 # ---- the context -------------------------------------------------------------------
 class GL:
     def __init__(self, link, base=0, width=320, height=240, textures=None, fmt=None):
         """Draws into the surface at memory word address `base`; its textures go to the
-        memory from `textures` on (without it: behind two surfaces)."""
+        memory from `textures` on (without it: behind two surfaces).
+
+        `filter`, one of FILTERS, may be changed at any time: what a texture with mip levels is drawn with. "trilinear" is what the
+        texture asked for; "auto" is that only where it shows (level_changes): a pixel without it takes a clock less."""
+        self.filter = "trilinear"
         self.link, self.width, self.height = link, width, height
         self.gfx = Gfx(link, base, width, height)
         self.raster = raster.Raster(link, base, width, height, fmt)
@@ -224,7 +261,7 @@ class GL:
     def tex_image_2d(self, picture, mipmap=True, clamp=False, second=False):
         """A texture from an array of height x width x 3: bytes, or
         fractions from 0 to 1. `mipmap`: with mip levels, and trilinear filtering
-        (GL_LINEAR_MIPMAP_LINEAR). `second`: it is for unit 1."""
+        (GL_LINEAR_MIPMAP_LINEAR; but see `filter`). `second`: it is for unit 1."""
         picture = np.asarray(picture)
         picture = picture / 255.0 if picture.dtype == np.uint8 else picture.astype(float)
         if picture.ndim != 3 or picture.shape[2] != 3:
@@ -250,12 +287,22 @@ class GL:
         if depth:
             self.raster.clear_depth()
 
-    def multi_draw_arrays(self, counts, vertices, tex_coords0=None, tex_coords1=None, colors=None):
+    def draw_buffer(self, base):
+        """glDrawBuffer: draw into the surface at this address from now on."""
+        if self.calls:
+            raise Missing("draw_buffer() between draw calls: flush() first")
+        self.gfx.target(base)
+        self.raster.target(base)
+
+    def multi_draw_arrays(self, counts, vertices, tex_coords0=None, tex_coords1=None, colors=None, surfaces=None):
         """Convex polygons: `counts` says how many corners each has, and the
         other arrays have a row for each corner: (x, y, z), (s, t) in unit 0 and in unit 1, and
-        (red, green, blue, alpha) from 0 to 1."""
+        (red, green, blue, alpha) from 0 to 1.
+
+        `surfaces`, which OpenGL does not have: a number for each polygon, the same for those that are parts of one flat surface with one texture. They
+        then get the same filter ("auto"), so that no seam shows between them. Without it every polygon is a surface."""
         if len(counts):
-            self.calls.append((self.state, self.matrices, counts, vertices, tex_coords0, tex_coords1, colors))
+            self.calls.append((self.state, self.matrices, counts, vertices, tex_coords0, tex_coords1, colors, surfaces))
 
     def flush(self):
         """Work out and send everything drawn since the last time. Returns the Stats."""
@@ -271,7 +318,7 @@ class GL:
         corners = np.zeros((sum(rows), 12))
         self._transform(calls, rows, corners)
         at = 0
-        for (state, _matrices, _counts, _vertices, first, second, colors), n in zip(calls, rows):
+        for (state, _matrices, _counts, _vertices, first, second, colors, _surfaces), n in zip(calls, rows):
             if first is not None:
                 corners[at:at + n, 4:6] = first
             if second is not None:
@@ -280,7 +327,14 @@ class GL:
                 corners[at:at + n, 8:12] = colors
             at += n
 
-        corners, counts, call_of, clipped = self._in_view(corners, counts, call_of)
+        # Numbers for the surfaces: those of the calls' own, and new ones for the others.
+        surface_of, fresh = [], -1
+        for call in calls:
+            n = len(call[2])
+            surface_of.append(np.arange(fresh, fresh - n, -1) if call[7] is None else np.asarray(call[7]))
+            fresh -= n
+        corners, counts, given, clipped = self._in_view(corners, counts, np.arange(len(counts)))
+        call_of, surface_of = call_of[given], np.concatenate(surface_of)[given]
         polygons = sum(len(call[2]) for call in calls)
         if not len(counts):
             return Stats(len(calls), polygons, 0, 0, 0, 0, 0, time.perf_counter() - started, 0.0)
@@ -298,23 +352,42 @@ class GL:
         shift = np.where(clamps[call_of], 0, sizes[call_of] * np.floor(middle / sizes[call_of] + 0.5))
         texels -= np.repeat(shift, counts, axis=0)
         table = raster.vertex_table(points, w, texels[:, :2], texels[:, 2:], corners[:, 8:12] * 255, starts)
+        smooth = self._smooth(calls, call_of, surface_of, points, w, texels[:, :2], counts)
+        # Within a call, those with trilinear filtering last: the filter is changed once. Only where the order does not matter.
+        free = np.array([s.depth_test and s.depth_mask and s.depth_func == "less" and not s.blend for s, *_ in calls])
+        key = 2 * call_of + (smooth & free[call_of])
+        if (np.diff(key) < 0).any():
+            order = np.argsort(key, kind="stable")
+            moved = np.cumsum(counts[order]) - counts[order]
+            table = table[np.repeat(starts[order] - moved, counts[order]) + np.arange(len(table))]
+            counts, call_of, smooth, starts = counts[order], call_of[order], smooth[order], moved
         prepared = time.perf_counter()
 
         triangles = words = 0
-        ends = np.searchsorted(call_of, np.arange(len(calls)), side="right")
-        first = 0
-        for (state, _m, _c, _v, _t0, _t1, colors), last in zip(calls, ends.tolist()):
-            if last > first:
-                begin, end = int(starts[first]), int(starts[last - 1] + counts[last - 1])
-                self._apply(state)
-                two = state.texture0 is not None and state.texture1 is not None
-                triangles += self.raster.draw_polygons(
-                    table[begin:end], counts[first:last], colors is not None, state.texture0 is not None, two, colors is not None,
-                    rgb(*(round(255 * part) for part in state.color[:3])))
-                words += (end - begin) * (1 + 3 + 2 * (colors is not None) + 6 * (state.texture0 is not None) + 4 * two)
-                first = last
+        changes = np.flatnonzero((np.diff(call_of) != 0) | (np.diff(smooth) != 0)) + 1
+        for first, last in zip([0, *changes.tolist()], [*changes.tolist(), len(counts)]):
+            state, *_, colors, _surfaces = calls[call_of[first]]
+            begin, end = int(starts[first]), int(starts[last - 1] + counts[last - 1])
+            self._apply(state, bool(smooth[first]))
+            two = state.texture0 is not None and state.texture1 is not None
+            triangles += self.raster.draw_polygons(
+                table[begin:end], counts[first:last], colors is not None, state.texture0 is not None, two, colors is not None,
+                rgb(*(round(255 * part) for part in state.color[:3])))
+            words += (end - begin) * (1 + 3 + 2 * (colors is not None) + 6 * (state.texture0 is not None) + 4 * two)
         return Stats(len(calls), polygons, len(counts), clipped, triangles, len(corners), words,
                      prepared - started, time.perf_counter() - prepared)
+
+    def _smooth(self, calls, call_of, surface_of, points, w, texels, counts):
+        """For each polygon, whether it is drawn with trilinear filtering."""
+        mipped = np.array([call[0].texture0 is not None and call[0].texture0.trilinear for call in calls])[call_of]
+        if self.filter != "auto":
+            return mipped & (self.filter == "trilinear")
+        low, high = lod_range(points, w, texels, counts)
+        _numbers, which = np.unique(surface_of, return_inverse=True)
+        lowest, highest = np.full(which.max() + 1, np.inf), np.full(which.max() + 1, -np.inf)
+        np.minimum.at(lowest, which, low)
+        np.maximum.at(highest, which, high)
+        return mipped & level_changes(lowest, highest)[which]
 
     def _transform(self, calls, rows, corners):
         """The places in clip space, into `corners`: once for each run of calls with the same matrices."""
@@ -329,8 +402,8 @@ class GL:
             corners[at:at + n, :4] = places @ matrix[:, :3].T + matrix[:, 3]
             first, at = last, at + n
 
-    def _in_view(self, corners, counts, call_of):
-        """The polygons without what is out of view; and how many had to be cut. Most are wholly in
+    def _in_view(self, corners, counts, number_of):
+        """The polygons without what is out of view, which numbers of `number_of` they have, and how many had to be cut. Most are wholly in
         view or wholly beyond one side of it, and only the others go to clip()."""
         starts = np.cumsum(counts) - counts
         outside = ((corners[:, :4] @ self.planes.T < 0) << np.arange(len(self.planes))).sum(axis=1)
@@ -339,7 +412,7 @@ class GL:
         whole = seen & ~cut
         inside, inside_counts = corners[np.repeat(whole, counts)], counts[whole]
         if not cut.any():
-            return inside, inside_counts, call_of[whole], 0
+            return inside, inside_counts, number_of[whole], 0
         pieces, piece_counts, which = clip(corners[np.repeat(cut, counts)], counts[cut], self.planes)
         # Back into the order they were given in.
         number = np.concatenate([np.flatnonzero(whole), np.flatnonzero(cut)[which]])
@@ -348,14 +421,14 @@ class GL:
         begins = np.cumsum(both) - both
         counts = both[order]
         rows = np.repeat(begins[order] - (np.cumsum(counts) - counts), counts) + np.arange(int(counts.sum()))
-        return np.concatenate([inside, pieces])[rows], counts, call_of[number[order]], len(which)
+        return np.concatenate([inside, pieces])[rows], counts, number_of[number[order]], len(which)
 
-    def _apply(self, state):
+    def _apply(self, state, smooth):
         """The FPGA's registers as a draw call wants them. (The library sends only what changes.)"""
         r = self.raster
         if state.texture0 is not None:
             r.texture(state.texture0.texture, clamp=state.texture0.clamp)
-            r.trilinear(state.texture0.trilinear)
+            r.trilinear(smooth)
             if state.texture1 is not None:
                 r.texture2(state.texture1.texture, combine=state.combine, clamp=state.texture1.clamp, trilinear=state.texture1.trilinear)
         r.depth(state.depth_test, state.depth_mask and state.depth_test, state.depth_func)

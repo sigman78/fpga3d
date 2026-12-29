@@ -526,3 +526,16 @@ def test_a_write_timeout_and_a_hang_are_told_apart():
         chip.ftdi = Ftdi(error, answers)
         with pytest.raises(kind):
             chip.write(b"abc")
+
+
+def test_a_block_may_be_a_numpy_array(link):
+    """The same bytes as from a list, also for one cut into several commands."""
+    np = pytest.importorskip("numpy")
+    values = np.random.default_rng(1).integers(0, 65536, hostlink.BLOCK_MAX + 100)
+    sent = []
+    link._send = sent.append
+    link.write_block(hostlink.MEM_DATA, values.tolist())
+    as_list, sent[:] = list(sent), []
+    link.write_block(hostlink.MEM_DATA, values)
+    link.write_block(hostlink.MEM_DATA, values.astype(np.uint16))
+    assert len(as_list) == 2 and sent == as_list * 2

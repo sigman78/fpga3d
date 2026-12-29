@@ -519,5 +519,6 @@ In work since 2026-12-22 (`docs/vertex-alpha.md`): **vertex alpha** (ATT-06, BLD
 `docs/perspective-colour.md`), the same.
 
 In work since 2026-12-29 (`docs/hist/2026-12-29-quake-level-on-the-model.md`): **a walk through a level of Quake 2**, live over the FT232H link, to measure
-speed and lag and to find what a game misses. Steps: 1. still views on the reference model (done); 2. flying through it on the board, with timings;
+speed and lag and to find what a game misses. Steps: 1. still views on the reference model (done); 2. flying through it on the board, with timings (done the
+same day, `docs/hist/2026-12-29-quake-level-on-the-board.md`: 58 frames a second on average);
 3. walking with collisions, and a recorded route to measure on. Later: flickering lights, moving water, monsters; and then, perhaps, a substitute for a real game's OpenGL.

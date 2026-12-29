@@ -1320,6 +1320,10 @@ class Raster:
             for word in words:
                 self.link.write(addr, word)
 
+    def _block_of(self, addr, array):
+        """_block() for a flat numpy array, as such if the link takes it."""
+        self._block(addr, array if getattr(self.link, "takes_arrays", False) else array.tolist())
+
     def _load_vertices(self, first, verts):
         """Write Vertices, which all have the same attributes, from index
         `first` on."""
@@ -1459,12 +1463,12 @@ class Raster:
             end = int(ends[last - 1])
             if self._vtx_addr != self._next:
                 self.link.write(RAST_VTX_ADDR, self._next)
-            self._block(RAST_VTX_DATA, words[begin:end].ravel().tolist())
+            self._block_of(RAST_VTX_DATA, words[begin:end].ravel())
             indices = (self._next + np.arange(end - begin)) % VTX_COUNT
             for index in indices.tolist():
                 self._loaded.pop(index, None)
             indices[np.append(0, ends[first:last - 1] - begin)] |= INDEX_RESTART
-            self._block(RAST_INDEX, indices.tolist())
+            self._block_of(RAST_INDEX, indices)
             self._next = self._vtx_addr = (self._next + end - begin) % VTX_COUNT
             first, begin = last, end
         triangles = int(counts.sum()) - 2 * len(counts)

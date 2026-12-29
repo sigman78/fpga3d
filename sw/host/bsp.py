@@ -143,8 +143,8 @@ class Level:
         kind = np.full(len(faces), LIT)
         kind[(faces["light"] < 0) | (what & SURF_WARP != 0)] = PLAIN
         kind[what & (SURF_TRANS33 | SURF_TRANS66) != 0] = CLEAR
-        kind[what & SURF_SKY != 0] = SKY
         kind[what & SURF_NODRAW != 0] = HIDDEN
+        kind[what & SURF_SKY != 0] = SKY             # (also one marked as not drawn, and many are: the sky is seen there)
         names = [name.decode("latin1").lower() for name in texinfo["name"]]
         self.texture_names = sorted(set(names))
         numbers = {texture: n for n, texture in enumerate(self.texture_names)}
@@ -163,6 +163,8 @@ class Level:
         side = np.where(faces["side"] != 0, -1.0, 1.0)[order]
         self.normals = self.planes["normal"][faces["plane"]][order] * side[:, None]
         self.dists = self.planes["dist"][faces["plane"]][order] * side
+        # Faces that are parts of one flat surface, with the same texture on it: the compiler cuts large ones up.
+        self.surfaces = np.unique(np.stack([faces["plane"].astype(int) * 2 + (faces["side"] != 0), faces["texinfo"].astype(int)], axis=1), axis=0, return_inverse=True)[1].ravel()[order]
         self.middles = np.add.reduceat(self.points, self.starts) / self.counts[:, None]
         self.place_of = np.empty(len(faces), int)            # where a face of the file is in these arrays
         self.place_of[order] = np.arange(len(faces))

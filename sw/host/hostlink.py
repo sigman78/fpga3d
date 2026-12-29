@@ -135,6 +135,8 @@ class HostLink:
     """`link`: which of the two ways to the board, "uart" (`port`, `baud`) or
     "ft245". They reach the same registers with the same commands."""
 
+    takes_arrays = True     # write_block's values may be a numpy array of 16-bit words: it goes out as it is
+
     def __init__(self, port="/dev/ttyUSB0", baud=BAUD, link="uart"):
         assert link in LINK_NAMES, link
         self.kind = link
@@ -288,11 +290,11 @@ class HostLink:
     def write_block(self, addr, values):
         """Write each of the 16-bit values to the same register, in order: for
         registers that step on every access, such as MEM_DATA. Two bytes per
-        value on the wire instead of seven."""
+        value on the wire instead of seven. (A flat numpy array of them goes many times as fast.)"""
         for i in range(0, len(values), BLOCK_MAX):
             chunk = values[i : i + BLOCK_MAX]
-            self._send(struct.pack("<BHH", 0x77, addr, len(chunk) - 1)
-                       + struct.pack(f"<{len(chunk)}H", *chunk))
+            words = chunk.astype("<u2").tobytes() if hasattr(chunk, "astype") else struct.pack(f"<{len(chunk)}H", *chunk)
+            self._send(struct.pack("<BHH", 0x77, addr, len(chunk) - 1) + words)
 
     def read_block(self, addr, count):
         """Read the same register count times; returns the low 16 bits of each."""
