@@ -574,6 +574,38 @@ def vertex_words(vert):
     return words
 
 
+# Where each attribute is in a row of vertex_table.
+TABLE_COLOUR, TABLE_UV, TABLE_W, TABLE_UV2 = (3, 4), (5, 6, 7, 8), (9, 10), (11, 12, 13, 14)
+
+
+def vertex_table(points, ws, uvs, uvs2, colors, starts):
+    """The words of many vertices at once, for Raster.draw_polygons: an
+    array of 16-bit words, a row for each vertex, with all attributes there
+    are, in the order of vertex_words. The arguments are numpy arrays with a
+    row for each vertex: (x, y, z), its distance, (u, v), (u, v) in the second
+    texture, (red, green, blue, alpha). `starts` is where each polygon's
+    vertices start.
+
+    They come out as make_vertex and vertex_words make them, but for 1/w: it is
+    2**31 at the nearest vertex of each polygon, not at the near plane. u and v have to be near
+    0 already."""
+    import numpy as np
+    count = np.diff(np.append(starts, len(points)))
+    xy, z = np.rint(points[:, :2] * SUB).astype(np.int64), np.rint(points[:, 2]).astype(np.int64)
+    if len(points) and (np.abs(xy).max() > MAX_COORD or z.min() < 0 or z.max() > 65535):
+        raise ValueError("a vertex is out of range")
+    if len(points) and (ws.min() <= 0 or max(np.abs(uvs).max(), np.abs(uvs2).max()) > MAX_UV_PERSP):
+        raise ValueError("a distance is not above 0, or texture coordinates are out of range")
+    near = np.repeat(np.minimum.reduceat(ws, starts), count) if len(points) else ws
+    q = np.maximum(np.rint(Q_NEAR * (near / ws)), 1).astype(np.int64)
+    texels = np.rint(np.hstack([uvs, uvs2]) * 256).astype(np.int64) << 8
+    red, green, blue, alpha = np.rint(np.clip(colors, 0, 255)).astype(np.int64).T
+    columns = [xy[:, 0], xy[:, 1], z, red << 8 | green, alpha << 8 | blue,
+               texels[:, 0], texels[:, 0] >> 16, texels[:, 1], texels[:, 1] >> 16, q, q >> 16,
+               texels[:, 2], texels[:, 2] >> 16, texels[:, 3], texels[:, 3] >> 16]
+    return (np.stack(columns, axis=1) & M16).astype(np.uint16)
+
+
 def primitives(indices, topology):
     """The triangles that a run of `indices` makes, by its `topology`: a
     "list" (every three), a "strip" (each with the two before it) or a "fan"
@@ -1391,6 +1423,54 @@ class Raster:
             self.sync()
             time.sleep(self._pause)
         return len(triangles)
+
+    def draw_polygons(self, table, counts, shade=False, texture=False, two=False, alpha=False, color=0xFFFF):
+        """Draw many convex polygons in perspective, each as a fan of
+        triangles: the fast way, for a program that has its vertices in
+        numpy arrays. `table` is from vertex_table(), and `counts` says how many
+        of its rows each polygon has (3 to 256). They all have the attributes named: `shade`, colours
+        (with `alpha`, that too), else `color` for all; `texture`; `two`, the
+        second texture as well. Returns how many triangles.
+
+        The vertex buffer is used round and round: a vertex that
+        load_vertices() put there is lost, unless it is loaded again."""
+        import numpy as np
+        counts = np.asarray(counts)
+        if not len(counts):
+            return 0
+        if counts.min() < 3 or counts.max() > VTX_COUNT:
+            raise ValueError(f"a polygon has 3 to {VTX_COUNT} vertices")
+        two = two and texture and self._tex2_size is not None
+        mip = texture and self._mip is not None and (self._tex_levels or two and self._tex2_levels)
+        persp_color = self._persp_color and shade
+        if not shade:
+            self._set(RAST_COLOR, color & M16)
+        self._set_mode((MODE_SHADE, MODE_TEXTURE, MODE_PERSP, MODE_MIP, MODE_TWO_TEXTURES, MODE_VERTEX_ALPHA, MODE_PERSP_COLOR),
+                       (shade, texture, texture or persp_color, mip, two, shade and alpha, persp_color))
+        self._set(RAST_PRIM, PRIMS["fan"])
+        columns = [0, 1, 2]
+        for on, more in ((shade, TABLE_COLOUR), (texture, TABLE_UV), (texture or persp_color, TABLE_W), (two, TABLE_UV2)):
+            columns += more if on else ()
+        words = table[:, columns]
+        ends = np.cumsum(counts)
+        first = begin = 0                                      # the polygon and the vertex that the next batch begins with
+        while first < len(counts):
+            last = int(np.searchsorted(ends, begin + VTX_COUNT, side="right"))
+            end = int(ends[last - 1])
+            if self._vtx_addr != self._next:
+                self.link.write(RAST_VTX_ADDR, self._next)
+            self._block(RAST_VTX_DATA, words[begin:end].ravel().tolist())
+            indices = (self._next + np.arange(end - begin)) % VTX_COUNT
+            for index in indices.tolist():
+                self._loaded.pop(index, None)
+            indices[np.append(0, ends[first:last - 1] - begin)] |= INDEX_RESTART
+            self._block(RAST_INDEX, indices.tolist())
+            self._next = self._vtx_addr = (self._next + end - begin) % VTX_COUNT
+            first, begin = last, end
+        triangles = int(counts.sum()) - 2 * len(counts)
+        self.triangles += triangles
+        self._drawn = self._drawn or self.morton
+        return triangles
 
     def texture(self, base, size=None, filter=None, levels=False, format="rgb565", clamp=False):
         """Draw textured triangles with a Texture (from Textures), or with

@@ -20,6 +20,7 @@
 | `vertex-alpha.md` | An alpha at each vertex (ATT-06), how the texture is combined with the vertex colour (TEX-26), and two textures mixed by an alpha (TEX-37): the design, and what was built |
 | `perspective-colour.md` | Colour and alpha through the per-pixel division (ATT-07): the design, and what it came to; on the board |
 | `ft232h-link.md` | Instructions and plan, from the sibling project pvrfpga: a fast link over an Adafruit FT232H breakout (CMD-08); wiring, EEPROM, bus, timing. In the main design beside the serial line, 12.9 MB/s into the SDRAM |
+| `hist/2026-12-29-quake-level-on-the-model.md` | A level of Quake 2 through a small OpenGL-like layer (`sw/host/walk.py`, `gl.py`, `bsp.py`): what a view of it takes; on the model so far |
 | `timing-notes.md` | Reference, all measured: how to find the path to fix, which RTL changes raised the clock, memories of many block RAMs and the placement hook for them, running place and route, measuring congestion, and what was tried and did not work |
 | `speedup-loop.md` | Where the time of a change-check-place round goes, and the plan to shorten it |
 | `worklog.md` | Append-only log, one line per completed step |

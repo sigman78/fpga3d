@@ -517,3 +517,7 @@ with the multiplying blend mode.
 In work since 2026-12-22 (`docs/vertex-alpha.md`): **vertex alpha** (ATT-06, BLD-09), and **the colour combine mode** (TEX-26), and
 **two textures mixed by an alpha** (TEX-37), all on the board that day; and perspective-correct colour and alpha (ATT-07,
 `docs/perspective-colour.md`), the same.
+
+In work since 2026-12-29 (`docs/hist/2026-12-29-quake-level-on-the-model.md`): **a walk through a level of Quake 2**, live over the FT232H link, to measure
+speed and lag and to find what a game misses. Steps: 1. still views on the reference model (done); 2. flying through it on the board, with timings;
+3. walking with collisions, and a recorded route to measure on. Later: flickering lights, moving water, monsters; and then, perhaps, a substitute for a real game's OpenGL.
