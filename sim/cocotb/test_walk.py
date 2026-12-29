@@ -616,7 +616,7 @@ def test_a_ride(level, capsys):
     way = walk.Route([0, 0.5], [(50, 0, 40), (-30, 0, 40)], [(180, 0), (180, 0)])
     walk.ride(view, way)
     said = capsys.readouterr().out.splitlines()
-    assert "frames in 0." in said[0] and said[5].startswith("key to light") and view.offsets[0].any()      # the door has opened
+    assert "frames in 0." in said[0] and said[5].startswith("input latency") and view.offsets[0].any()      # the door has opened
     # A ride that we know all about: 60 frames, each lit 20 ms after its look, and one that took two refreshes and was slow.
     period = gpu.REFRESH_MS / 1000
     looks = np.append(np.arange(30), np.arange(31, 61)) * period
@@ -626,8 +626,8 @@ def test_a_ride(level, capsys):
     table[28, walk.Timing._fields.index("fpga")] = 24                                                       # (just before: the same place)
     lines = walk.ridden(way, looks, table, 0.0, 61 * period)
     assert "FPGA 24" not in "".join(lines)
-    assert lines[0].startswith("60 frames in 1.0 s: 58.5 a second; 98.3% of the pictures stood for one refresh of the screen, 1.7% for two, 0.0% for more")
-    assert abs(float(lines[5].split()[-1]) - (20 + 2 * gpu.REFRESH_MS)) < 2.5 and abs(float(lines[5].split()[3]) - (20 + gpu.REFRESH_MS / 2)) < 2
+    assert lines[0].startswith("60 frames in 1.0 s: 58.5 fps; 98.3% of the frames were on time, 1.7% missed one vsync, 0.0% missed more")
+    assert abs(float(lines[5].split()[-1]) - (20 + 2 * gpu.REFRESH_MS)) < 2.5 and abs(float(lines[5].split()[2]) - (20 + gpu.REFRESH_MS / 2)) < 2
     assert "FPGA 25.0 ms" in lines[7]
 
 

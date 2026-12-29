@@ -49,6 +49,10 @@ sentences around the terms.
 | depth clear value | What a depth clear writes into every word (`RAST_DEPTH` bits 15:0) | "far" |
 | depth-only pass | Drawing that writes depths and leaves the surface's colours (`RAST_DEPTH` bit 19): a colour write mask of one bit | (new) |
 | alpha blending | Mixing a pixel with what the framebuffer has at its place: alpha of the pixel, the rest of what is there (`RAST_BLEND` bit 8) | mixing with what is there |
+| input latency | From a key press to the frame that shows it on the screen. As `walk.py` works it out: key polling, CPU time, sending, drawing, waiting for vsync, and scanout to the middle of the screen | key to light, lag from key to light |
+| input-to-photon latency (click-to-photon) | The whole of it, with the keyboard and the monitor too. Only a slow-motion film shows it (`walk.py --flash`) | (the same) |
+| missed vsync, dropped frame | A frame that was not ready for its refresh, so the one before it was shown again | a picture that stood for two refreshes |
+| early depth test (early-Z) | The depth test in front of the texturing, for each pixel (SPD-13) | depth test before the texture |
 | blend mode | One of the fixed ways a pixel is combined with what the framebuffer has: alpha blending, additive, multiplying (BLD-10), premultiplied alpha (BLD-16). Chosen by `RAST_BLEND` bits 10:9 | "table of blend factors" (wrong: there is no table) |
 | blend factors: source factor, destination factor | The general form of blending: the pixel times one factor plus what is there times another, each factor chosen from a list (zero, one, a colour, an alpha). "Configurable blend factors" when the design lets a program choose them (BLD-11, not built) | "factor table". *Table* is for a real table of values: the fog table, the reciprocal table |
 | premultiplied alpha | A colour that has already been multiplied by its alpha, in the texture; and the blend mode that takes it so: the pixel plus the rest of its alpha of what is there | (new) |

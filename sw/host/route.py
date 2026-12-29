@@ -47,7 +47,7 @@ class Route:
 
 # ---- speed and lag -------------------------------------------------------------------
 def lags(looked, lit):
-    """How long it takes from a key to light, for keys pressed at any time. `looked`: when each frame looked at the keys; `lit`: when its picture came on the
+    """The input latency (from a key press to its frame on the screen), for keys pressed at any time. `looked`: when each frame looked at the keys; `lit`: when its picture came on the
     screen. A key pressed between two looks is seen by the second. Returns the lags and how often each is, as np.percentile's `weights`-like arrays."""
     looked, lit = np.asarray(looked), np.asarray(lit)
     gaps = np.diff(looked)

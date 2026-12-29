@@ -18,8 +18,8 @@ faster). F goes to the next filter (FILTERS), P prints where the eye is, as argu
 Doors open when one comes near, buttons work when they are touched, and what must be shot in the game breaks at a touch (sw/host/player.py). The lights are
 steady, water stands still, lifts on rails too, and there are no monsters.
 
-Lag is worked out from when the keys were looked at and when the screen's refresh with the picture began. It does not have the keyboard's own time, nor the
-monitor's. For those: --flash lights the board's LEDs as soon as a key is seen, and a white square with the next picture. Film key, LEDs and monitor in slow motion.
+The input latency is worked out from when the keys were polled and when the scanout of the frame began (vsync), up to the middle of the screen. It is not all of the
+input-to-photon latency: the keyboard's own time and the monitor's are missing. For those: --flash lights the board's LEDs as soon as a key is seen, and a white square with the next picture. Film key, LEDs and monitor in slow motion.
 """
 
 import argparse
@@ -380,13 +380,13 @@ def ridden(route, looks, table, began, ended):
     # For how many refreshes each picture stood.
     stood = np.rint(np.diff(lit) * 1000 / gpu.REFRESH_MS).astype(int)
     seconds, (late, often) = ended - began, lags(looks, lit)
-    out = [f"{len(looks)} frames in {seconds:.1f} s: {len(looks) / seconds:.1f} a second; {(stood <= 1).mean():.1%} of the pictures stood for one refresh of the screen, "
-           f"{(stood == 2).mean():.1%} for two, {(stood > 2).mean():.1%} for more",
-           "ms          " + "".join(f"{name:>9}" for name in ("median", "95%", "99%", "most"))]
-    out += [f"{text:12}" + "".join(f"{number:9.1f}" for number in numbers) for text, numbers in (
-        ("a frame", np.percentile(whole, (50, 95, 99, 100))), ("FPGA busy", np.percentile(column("fpga"), (50, 95, 99, 100))),
-        ("PC works", np.percentile(whole - column("draw") - column("wait") - column("send"), (50, 95, 99, 100))),
-        ("key to light", [1000 * percentile(late, often, percent) for percent in (50, 95, 99, 100)]))]
+    out = [f"{len(looks)} frames in {seconds:.1f} s: {len(looks) / seconds:.1f} fps; {(stood <= 1).mean():.1%} of the frames were on time, "
+           f"{(stood == 2).mean():.1%} missed one vsync, {(stood > 2).mean():.1%} missed more",
+           "ms            " + "".join(f"{name:>9}" for name in ("median", "95%", "99%", "most"))]
+    out += [f"{text:14}" + "".join(f"{number:9.1f}" for number in numbers) for text, numbers in (
+        ("frame time", np.percentile(whole, (50, 95, 99, 100))), ("FPGA busy", np.percentile(column("fpga"), (50, 95, 99, 100))),
+        ("CPU time", np.percentile(whole - column("draw") - column("wait") - column("send"), (50, 95, 99, 100))),
+        ("input latency", [1000 * percentile(late, often, percent) for percent in (50, 95, 99, 100)]))]
     out.append("slowest:")
     order, chosen = np.argsort(-column("fpga")).tolist(), []
     while order and len(chosen) < 3:                                  # not three times the same place
@@ -420,7 +420,7 @@ def report(timings, name, looks=()):
     lines += [f"{field:22}{middle[Timing._fields.index(field)]:8.0f}{most[Timing._fields.index(field)]:8.0f}" for field in ("triangles", "kbytes", "pixels")]
     if len(looks) > 1:
         late, often = lags(looks, [timing.lit for timing in timings])
-        lines.insert(-3, f"{'key to light':22}{1000 * percentile(late, often, 50):8.1f}{1000 * percentile(late, often, 100):8.1f}")
+        lines.insert(-3, f"{'input latency':22}{1000 * percentile(late, often, 50):8.1f}{1000 * percentile(late, often, 100):8.1f}")
     return lines
 
 
