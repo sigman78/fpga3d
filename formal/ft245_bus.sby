@@ -1,0 +1,38 @@
+# SymbiYosys job for rtl/host/ft245_bus.sv, the FT232H's bus, against an FT232H
+# whose RXF#, TXE# and data do anything in any clock.
+#   prove - every byte moved to us is passed on once and always finds a place;
+#           every byte for the PC is given once and in order, however often it
+#           is refused; the bus rules (OE# before RD#, never two drivers, a
+#           clock between them), for all time
+#   bmc   - the same for the first 40 clocks, with a real trace on failure
+#   cover - a burst cut short for the other direction, one stopped for want of
+#           room, a refused byte given again, two writes in a row
+# Each with RD# low in every clock of a read, and (4) in one clock of four, as
+# on the board.
+
+[tasks]
+prove
+bmc
+cover
+prove4 prove four
+bmc4   bmc   four
+cover4 cover four
+
+[options]
+prove: mode prove
+bmc:   mode bmc
+cover: mode cover
+prove: depth 8
+bmc:   depth 40
+cover: depth 80
+
+[engines]
+smtbmc yices
+
+[script]
+~four: read_slang --top ft245_bus -D FORMAL -G ROOM_BITS=4 -G ROOM_START=6 -G BURST_CLOCKS=4 -G READ_CLOCKS=1 ft245_bus.sv
+four:  read_slang --top ft245_bus -D FORMAL -G ROOM_BITS=4 -G ROOM_START=6 -G BURST_CLOCKS=4 -G READ_CLOCKS=4 ft245_bus.sv
+prep -top ft245_bus
+
+[files]
+rtl/host/ft245_bus.sv

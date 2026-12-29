@@ -7,7 +7,11 @@ module reset_sync (
     input  logic arst,  // asynchronous request, active high
     output logic rst    // synchronous to clk, active high
 );
+    // Its users may take rst either way, as a synchronous reset or, where the
+    // clock may be standing still, as an asynchronous one (fifo_async.sv).
+    /* verilator lint_off SYNCASYNCNET */
     logic [1:0] sync;
+    /* verilator lint_on SYNCASYNCNET */
 
     always_ff @(posedge clk or posedge arst) begin
         if (arst) sync <= 2'b11;

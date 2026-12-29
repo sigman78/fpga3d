@@ -313,7 +313,7 @@ alpha test and depth test; depth write; blend; dither; write.
 | CMD-05 | Capability and version register | **Done** | `RAST_CAPS`: the version of what the registers mean (2, since `RAST_MODE` bit 11 alone is triangle setup, and no triangle LOD is sent with triangle setup or after an index) and a bit for each capability a design might lack (fifteen so far); `RAST_LIMITS` and `RAST_DEPTH_WORDS`: the sizes of section 2 as this bitstream has them (LIM-02, LIM-08, LIM-09, LIM-12, LIM-13). Read only. The library reads them (`capabilities(link)`, `raster.py caps`) and writes nothing; a design from before the registers reads 0 and is asked the old way, by trying. The system's `ID` (`0x56470001`) stays what it was: "this is the design" |
 | CMD-06 | Several state items in one command | **Missing** | 7 bytes an item (`command-stream.md`, rough edge 5) |
 | CMD-07 | Packets, a command FIFO, display lists in the SDRAM | **Missing** | Notes in `command-stream.md`; nothing decided |
-| CMD-08 | A faster link than 3 Mbaud | **Planned** | `plan.md` phase 7. The link is what limits the triangle rate today: the FPGA is busy 9 % of the time at 17,200 triangles a second |
+| CMD-08 | A faster link than 3 Mbaud | **Planned** | `ft232h-link.md`: an FT232H breakout in synchronous FIFO mode, running on the board on its own since 2026-12-28 (`make loop`): 14.8 MB/s to the FPGA, 9.8 MB/s each way in the loop; not in the main design yet. `plan.md` phase 7. The link is what limits the triangle rate today: the FPGA is busy 9 % of the time at 17,200 triangles a second |
 | CMD-09 | Compatibility with Glide's registers | **No** | `plan.md`: a possible later project, not a goal |
 
 ## 12. Speed, as measured on the board

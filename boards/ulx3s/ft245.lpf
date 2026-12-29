@@ -1,0 +1,40 @@
+# The FT232H breakout on header J1, GP/GN 0 to 7 (docs/ft232h-link.md, "Wiring").
+# Read beside ulx3s_v20.lpf, where the same balls are gp[n] and gn[n]: a design
+# uses one name or the other.
+#
+# The outputs are at 4 mA with slow edges: measured on the board, where 8 mA
+# and fast lost 70 to 200 bytes a GB on the way to the PC with the worst data,
+# and 12 and 16 mA more. The datasheet gives no clock-to-output time for them
+# (its figure is for a fast 12 mA output), so that they are in time for the
+# FT232H is measured too, not calculated (docs/ft232h-link.md, "Timing").
+LOCATE COMP "ft_clk"     SITE "B11"; # GP0, primary clock input
+LOCATE COMP "ft_data[0]" SITE "A10"; # GP1
+LOCATE COMP "ft_data[1]" SITE "A11"; # GN1
+LOCATE COMP "ft_data[2]" SITE "A9";  # GP2
+LOCATE COMP "ft_data[3]" SITE "B10"; # GN2
+LOCATE COMP "ft_data[4]" SITE "B9";  # GP3
+LOCATE COMP "ft_data[5]" SITE "C10"; # GN3
+LOCATE COMP "ft_data[6]" SITE "A7";  # GP4
+LOCATE COMP "ft_data[7]" SITE "A8";  # GN4
+LOCATE COMP "ft_rxf_n"   SITE "C8";  # GP5
+LOCATE COMP "ft_txe_n"   SITE "B8";  # GN5
+LOCATE COMP "ft_rd_n"    SITE "C6";  # GP6
+LOCATE COMP "ft_wr_n"    SITE "C7";  # GN6
+LOCATE COMP "ft_oe_n"    SITE "A6";  # GP7
+LOCATE COMP "ft_siwu_n"  SITE "B6";  # GN7
+IOBUF PORT "ft_clk"     PULLMODE=NONE IO_TYPE=LVCMOS33;
+IOBUF PORT "ft_data[0]" PULLMODE=UP IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
+IOBUF PORT "ft_data[1]" PULLMODE=UP IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
+IOBUF PORT "ft_data[2]" PULLMODE=UP IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
+IOBUF PORT "ft_data[3]" PULLMODE=UP IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
+IOBUF PORT "ft_data[4]" PULLMODE=UP IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
+IOBUF PORT "ft_data[5]" PULLMODE=UP IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
+IOBUF PORT "ft_data[6]" PULLMODE=UP IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
+IOBUF PORT "ft_data[7]" PULLMODE=UP IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
+IOBUF PORT "ft_rxf_n"   PULLMODE=UP IO_TYPE=LVCMOS33;
+IOBUF PORT "ft_txe_n"   PULLMODE=UP IO_TYPE=LVCMOS33;
+IOBUF PORT "ft_rd_n"    PULLMODE=UP IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
+IOBUF PORT "ft_wr_n"    PULLMODE=UP IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
+IOBUF PORT "ft_oe_n"    PULLMODE=UP IO_TYPE=LVCMOS33 DRIVE=4 SLEWRATE=SLOW;
+IOBUF PORT "ft_siwu_n"  PULLMODE=UP IO_TYPE=LVCMOS33 DRIVE=4;
+FREQUENCY PORT "ft_clk" 60 MHZ;

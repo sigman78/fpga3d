@@ -6,6 +6,7 @@ requires-python = ">=3.12"
 dependencies = [
     "numpy>=2.0",
     "pillow>=10.0",
+    "pyftdi>=0.57.2",
     "pyserial>=3.5",
 ]
 

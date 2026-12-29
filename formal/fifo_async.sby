@@ -1,0 +1,38 @@
+# SymbiYosys job for rtl/common/fifo_async.sv, at 4 words of 4 bits, inside
+# formal/fifo_async_tb.sv (which makes the resets). `multiclock on`: a step of
+# the solver is not a clock but any moment at which either clock, or both, may
+# change, so the proof covers every ratio and phase of the two clocks, and
+# either of them standing still.
+#   prove - order, data integrity, never overfull, never read empty, one bit a
+#           clock in the pointers that cross, for all time
+#   bmc   - the same for the first 40 steps, with a real trace on failure
+#   cover - the FIFO fills completely and drains again
+# What it does not model: a flip-flop that catches a changing input and takes
+# longer than a clock to settle. The two flip-flops in a row are for that.
+
+[tasks]
+prove
+bmc
+cover
+
+[options]
+prove: mode prove
+bmc:   mode bmc
+cover: mode cover
+prove: depth 4
+bmc:   depth 40
+cover: depth 30
+multiclock on
+
+[engines]
+smtbmc yices
+
+[script]
+read_slang --top fifo_async_tb -D FORMAL fifo_async_tb.sv fifo_async.sv ram_dual_clock.sv reset_sync.sv
+prep -top fifo_async_tb
+
+[files]
+formal/fifo_async_tb.sv
+rtl/common/fifo_async.sv
+rtl/common/ram_dual_clock.sv
+rtl/common/reset_sync.sv
