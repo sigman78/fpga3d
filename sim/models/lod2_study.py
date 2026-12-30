@@ -1,4 +1,4 @@
-"""Mip levels for the second texture: what do they save, and what do they cost?   (docs/second-texture-mip-levels.md)
+"""Mip levels for the second texture: what do they save, and what do they cost?   (docs/archive/second-texture-mip-levels.md)
 
     python sim/models/lod2_study.py [--out DIR]       the table, about half a minute; with --out the pictures too
 
@@ -10,7 +10,7 @@ mip levels in a class here; since then the model has them itself.)
 Clocks are not simulated. "visits" are the clocks that the pixels take in the
 pipeline: one for each texture and level. "about" adds CLOCKS_A_BLOCK for each
 block fetched, which is what the board needed for the corridor in one pass
-(docs/two-textures.md: 26,647 clocks more for 327 blocks more). "Sparkle": by
+(docs/archive/two-textures.md: 26,647 clocks more for 327 blocks more). "Sparkle": by
 how much a pixel's green (0 to 63) changes when the eye goes one unit on, the
 mean of all pixels; the less the calmer."""
 import argparse

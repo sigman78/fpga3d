@@ -139,16 +139,6 @@ class BufferRaster(Raster):
         self.draw_indexed([first, first + 1, first + 2], "list", cull, color)
         return True
 
-    def alloc_vertices(self, count):
-        """The first of `count` indices in a row that triangle() will not
-        take for its own vertices (it takes three for each triangle, round
-        and round all 256), for load_vertices()."""
-        if not 0 < count <= VTX_COUNT:
-            raise ValueError(f"1 to {VTX_COUNT} vertices")
-        first = self._next
-        self._next = (self._next + count) % VTX_COUNT
-        return first
-
     def load_vertices(self, first, points, colors=None, uvs=None, ws=None, uvs2=None):
         """Write vertices into the FPGA's vertex buffer, at indices `first`,
         `first` + 1 and so on (after 255 comes 0). `points` are (x, y, z)

@@ -15,7 +15,10 @@ flowchart TB
     dec <-->|0x04| blit["blitter<br/>fill, outline, copy;<br/>reads a row, then writes it"]
     dec <-->|0x05| rast["rasteriser<br/>triangles; writes the pixels that<br/>pass the alpha and depth tests;<br/>reads textures, and for blending<br/>what is at the pixel's place"]
 
+    start["start_screen<br/>the picture after a reset,<br/>written once"]
+
     fbregs --> fetch["fb_fetch<br/>320 reads per line<br/>for the display"]
+    start ==>|"the PC waits meanwhile"| p2
     memregs ==> p2["pipe_reg<br/>registered in both directions"]
     fetch ==>|"port 0"| arb{{"mem_arbiter<br/>lowest port first,<br/>one request in a register"}}
     bist ==>|"port 1"| arb
@@ -38,6 +41,6 @@ flowchart TB
     classDef sysd fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
     classDef board fill:#f1f5f9,stroke:#475569,color:#0f172a
     classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
-    class uart,ft,turns,dec,sysregs,memregs,bist,fbregs,blit,rast,fetch,arb,p2,p3,ctrl sysd
+    class uart,ft,turns,dec,sysregs,memregs,bist,fbregs,start,blit,rast,fetch,arb,p2,p3,ctrl sysd
     class out,inreg board
     class serial,usb,chip ext

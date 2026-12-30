@@ -669,7 +669,7 @@ def test_attribute_setup_keeps_to_the_rule_of_precision(kind, persp_color):
 
 
 def test_the_reciprocal_s_words_are_within_the_rule():
-    """Attribute setup with a reciprocal (docs/attribute-reciprocal.md; the
+    """Attribute setup with a reciprocal (docs/triangle-setup.md; the
     model's attr_setup_words, which is the hardware's arithmetic). Each of an attribute's three quotients (per pixel; per row before
     the step's product is added; the start before the value at the vertex
     is) is the exact quotient, rounded to the nearest, or the number next to it towards 0: here for
@@ -2804,7 +2804,7 @@ def test_not_square_drawn_and_placed():
 
 
 # ---- the vertex buffer in the FPGA, and indexed triangles ----------------------
-# (docs/vertex-buffer.md. In the tests above each triangle has three vertices
+# (docs/triangle-setup.md. In the tests above each triangle has three vertices
 # of its own; these are about vertices that triangles share, strips and fans,
 # back-face culling.)
 def indexed_setup(width=64, height=48, **more):
@@ -3713,7 +3713,7 @@ def test_the_corridor_with_light_maps_in_two_passes(clip):
 
 
 # ---- a second texture on a pixel ------------------------------------------------
-# (docs/two-textures.md. What the first texture does is tested above; so the
+# (docs/texturing.md. What the first texture does is tested above; so the
 # second is mostly held against that: a white one must change nothing, and
 # over a white first one it must look as it does drawn by itself.)
 TWO = rm.MODE_TEXTURE | rm.MODE_TWO_TEXTURES
@@ -4125,7 +4125,7 @@ def test_the_corridor_in_one_pass(fetches):
     assert max(apart) <= 2 and 0 < sum(apart) < 0.5 * len(apart)
 
 
-# ---- vertex alpha (docs/vertex-alpha.md) ----------------------------------------
+# ---- vertex alpha (docs/colour-and-alpha.md) ----------------------------------------
 def alpha_setup(width=48, height=40, **more):
     mem = CountingMemory()
     model = rm.RasterModel(mem, **more)
@@ -4299,7 +4299,7 @@ def test_vertex_alpha_and_the_library():
     assert levels[0] == levels[1]
 
 
-# ---- the colour combine mode (docs/vertex-alpha.md, part 2) ----------------------
+# ---- the colour combine mode (docs/colour-and-alpha.md) ------------------------------
 def clamped(value):
     return min(255, max(0, value))
 
@@ -4495,7 +4495,7 @@ def test_the_colour_combine_register():
     assert all(those == levels[0] for those in levels)
 
 
-# ---- two textures mixed by an alpha (docs/vertex-alpha.md, part 3) ---------------
+# ---- two textures mixed by an alpha (docs/texturing.md) ------------------------------
 MIXES = raster.TEXTURE_COMBINES[4:]
 SQUARE_UV = [(0, 0), (128, 0), (0, 128)]
 
@@ -4771,7 +4771,7 @@ def test_the_mixs_register():
     assert all(those == levels[0] for those in levels)
 
 
-# ---- colour and alpha in perspective (docs/perspective-colour.md) ----------------
+# ---- colour and alpha in perspective (docs/colour-and-alpha.md) ----------------
 
 def exact_in_perspective(points, near, values, x, y):
     """What `values` at the three vertices are at the centre of pixel x, y, in perspective: a fraction; None outside.

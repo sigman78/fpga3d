@@ -16,7 +16,7 @@
 #   cover   - a quotient of all ones with the largest remainder; a quotient
 #           of 0; one division started in the clock another is done
 #   skip..  - the same with the short way (a start with `skip`, which leaves
-#           SKIP of the clocks out): at the size attribute setup uses it (68
+#           SKIP of the clocks out, unused today): at a large size (68
 #           bits of quotient, 34 left out), at small sizes with the
 #           multiplication, and its own covers (a short division with the
 #           largest quotient and remainder; a long one after a short one)

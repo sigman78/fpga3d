@@ -103,7 +103,7 @@ What the two leave open, said here so that model and hardware agree:
 - **The texture's alpha stays the first one's** in both modes, for the pixel's alpha and for decal.
 - **A design without the mix** drops bit 16 and draws modulate for 4 and modulate 2x for 5. A program asks `RAST_CAPS` bit 13 first.
 
-![Two textures mixed, on the model](hist/2026-12-22-two-textures-mixed-model.png)
+![Two textures mixed, on the model](../hist/2026-12-22-two-textures-mixed-model.png)
 
 From the reference model; the board's picture is the same, every pixel. Above: grass and sand, mixed by an alpha at the corners of 24 squares. Below: moss on bricks by the moss's own alpha, and the same two
 as "modulate".
@@ -124,7 +124,7 @@ Built so, on 2026-12-22. What it came to, synthesised beside the design before: 
 pixel queue, 4 in place of 3). 14 of 16 placements meet 83.33 MHz, as before (82.75 to 93.62, middle 88.4), and no slowest path is in what is new. 6 clocks a
 triangle more, measured in simulation, and none a pixel.
 
-![Vertex alpha on the board](hist/2026-12-22-vertex-alpha-smoke.png)
+![Vertex alpha on the board](../hist/2026-12-22-vertex-alpha-smoke.png)
 
 On the board: a cloud of 90 triangles whose alpha goes to 0 at the rim; the same cloud with a constant alpha of 110; a glow, added; and a
 textured strip that fades out to the right. Every pixel is the model's.
@@ -151,7 +151,7 @@ block RAM more; about 100 LUTs and 110 flip-flops. 16 of 16 placements meet 83.3
 register of the three stages is among the 20 slowest in any of them. No mode costs a clock a pixel more. The light map corridor takes 250,228 clocks
 on the board; with part 1's design it took 249,889.
 
-![The colour combine modes on the board](hist/2026-12-22-colour-combine-modes.png)
+![The colour combine modes on the board](../hist/2026-12-22-colour-combine-modes.png)
 
 On the board: bricks with a vertex colour from black at the left to white at the right. Above: modulate, modulate 2x. In the middle: add, add signed. Below: a
 logo with alpha on blue paint, as decal and as modulate; and on red paint as decal, fading out by the vertices' alpha, which the last one leaves out. Every

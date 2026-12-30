@@ -100,7 +100,7 @@ about 10% of the pixels change, nearly all by one step of 32 and none by more th
 
 ## From a draw call to batches
 
-![From a draw call to the FPGA](diagrams/draw-calls.svg)
+![From a draw call to the FPGA](../diagrams/draw-calls.svg)
 
 A **meshlet** is a run of a draw's triangles with at most 256 different vertices. A **batch** is one load of the vertex buffer and the indices that draw from it.
 

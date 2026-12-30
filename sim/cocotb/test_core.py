@@ -543,7 +543,7 @@ async def triangles_and_rectangles(dut):
     r.sync()
     # The rectangle's four vertices are written into the rasteriser's vertex
     # buffer once, and its two triangles are drawn by their indices, as a
-    # fan (rtl/rast/rast_prim_assembly.sv; docs/vertex-buffer.md).
+    # fan (rtl/rast/rast_prim_assembly.sv; docs/triangle-setup.md).
     lights = [(255, 255, 255), (255, 128, 0), (255, 255, 255), (0, 128, 255)]
     r.load_vertices(254, [(262, 182, 5), (318, 182, 5), (318, 234, 5), (262, 234, 5)],          # indices 254, 255, 0, 1
            colors=lights, uvs=[(0, 0), (16, 0), (16, 16), (0, 16)])

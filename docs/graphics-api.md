@@ -1,53 +1,88 @@
 # The graphics interface on the PC
 
-`sw/host/gpu.py`, since 2026-12-29. What a program draws through, in the manner of today's graphics libraries; below it is `raster.py`, which knows the FPGA's registers.
-`sw/host/walk.py` is a program that uses it. It took the place of `gl.py`, which was a small part of OpenGL 1.1.
+`sw/host/gpu.py` is what a program draws through, in the manner of today's graphics libraries. Under it, `gpu_pass.py` turns draw calls into batches (numpy, a whole pass at once), `mesh.py` prepares
+meshes when they are loaded, and `raster.py` knows the FPGA's registers ([command-stream.md](command-stream.md)). `sw/host/walk.py` and `sw/host/workloads.py` use it.
 
-## In three parts
+## An example
 
-- **Resources**, made once: textures, vertex buffers, index buffers. A texture and a buffer can be written later, in part.
-- **Pipelines**, made once and never changed: everything about how something is drawn that is known beforehand (blending, depth, culling, how textures are combined, a vertex program...).
-- **Passes.** A pass draws into the picture or into a texture. `set_...()` chooses a pipeline, textures with their samplers, buffers, and uniforms (values such as the
-  transform); `draw`, `draw_indexed`, `multi_draw` and `multi_draw_indexed` draw. `end()` works everything out at once and sends it, which is what makes Python fast enough. `Device.present()` shows the picture.
+It runs from the repo's root without a board, on the reference model, which takes the board's place as a "link":
 
 ```python
-device = Device(link, pages=3)
-wall = device.create_texture(picture)
-mesh = device.create_buffer({"position": places, "uv0": texture_coordinates})
-glass = device.create_pipeline(depth_compare="less", depth_write=False, blend="alpha")
+import sys
 
-frame = device.begin_pass(clear_color=(0, 0, 0), clear_depth=1.0)
-frame.set_pipeline(glass)
+sys.path.insert(0, "sw/host")
+import numpy as np
+
+from corridor import ModelLink        # the reference model in the board's place
+from gpu import Device, Sampler, perspective
+from mesh import polygons
+
+W, H = 64, 48
+link = ModelLink()
+device = Device(link, W, H)
+
+check = np.indices((64, 64)).sum(axis=0) // 8 % 2                   # diagonal stripes
+wall = device.create_texture(np.repeat(check[..., None], 3, axis=2) * 1.0)
+mesh = device.create_buffer({"position": [(-4, -2, -8), (4, -2, -8), (4, 2, -8), (-4, 2, -8)],
+                             "uv0": [(0, 1), (2, 1), (2, 0), (0, 0)]})
+indices = device.create_buffer(*polygons([4]))                      # one flat face of 4 corners
+solid = device.create_pipeline(depth_compare="less", cull="back")
+
+frame = device.begin_pass(clear_color=(0, 0, 0.5), clear_depth=1.0)
+frame.set_pipeline(solid)
 frame.set_texture(0, wall, Sampler(mip="auto"))
 frame.set_vertex_buffer(mesh)
-frame.set_uniforms(transform=perspective(90, 4 / 3, 4) @ view)
-frame.draw(0, mesh.count)
-frame.end()
-device.present()
+frame.set_index_buffer(indices)
+frame.set_uniforms(transform=perspective(90, W / H, 1))
+frame.draw_indexed(0, indices.count)
+stats = frame.end()
+
+picture = np.array(link.mem_read(0, W * H)).reshape(H, W)           # RGB565
+print(stats.polygons, stats.drawn, stats.triangles, stats.vertices, device.report())
+# prints: 1 1 2 4 []
 ```
 
-**`present(began)`** paces a live program: `began` is when the frame was begun. A frame that is drawn within a refresh of the screen waits for the next one; where frames take longer, the next begins while
-this one is still drawn, just early enough (SPD-15; needs three pages). What it returns, `Presented`, then has `drawn`, `counters` and `refresh` only after the next `present()` or `finish()`.
+On the board the link is `hostlink.HostLink`, the device is made with `pages=3`, and `device.present()` follows each frame's last pass. It does not run on `ModelLink`, which has no `flush()`.
 
-## It can say more than the FPGA can do
+## Resources, pipelines, passes
+
+- `Device(link, width=320, height=240, pages=1, base=0, strict=False)`: the pages of the picture in the FPGA's memory, the textures behind them.
+- **Resources:** `create_texture(picture)`, or `(size=(w, h))` to draw into, with mip levels unless `mipmaps=False`; `create_buffer(columns)` for vertices (`position`, `color`, `uv0`, `uv1`),
+  `create_buffer(indices, faces=...)` for indices of 16 or 32 bits. Buffers stay on the PC, which does the vertices' work.
+- **Pipelines:** `create_pipeline(...)`, everything known beforehand about how something is drawn (`PipelineDesc`). They never change.
+- **Passes:** `begin_pass(target=None, clear_color=None, clear_depth=None)` draws into the hidden page, or into a texture.
+- In a pass, `set_pipeline`, `set_texture(unit, texture, Sampler(...))`, `set_vertex_buffer`, `set_index_buffer`, `set_uniforms`, `set_viewport`, `set_scissor` and `set_fog` hold for the draws after them.
+  The draws are `draw`, `draw_indexed`, `multi_draw` and `multi_draw_indexed`.
+- A draw only notes what is wanted. `end()` works out the whole pass at once and sends it, which is what makes Python fast enough. What was given to the pass must stay as it is until then, and a
+  texture or a buffer cannot be written within a pass. The clear is sent at once, so the FPGA clears while the PC prepares. `end()` returns `Stats` (polygons, drawn, clipped, culled,
+  triangles, times).
+- The fixed vertex stage takes the uniforms `transform`, `color`, `uv0_transform`, `uv1_transform`. A vertex program in its place is a Python function over all vertices of a draw.
+- Clip space is OpenGL's (-w to w). Depth goes from 0, near, to 1. Colours and alpha go from 0 to 1. Row 0 of a picture is the upper one, at v = 0.
+- A texture drawn into is RGB565 with sides that are powers of two up to 256; `make_mipmaps` makes its levels. There is one depth buffer for all targets. Textures are placed one after the other
+  in the memory and are not freed.
+
+## Frames that overlap: present
+
+`present(began)` shows the page that was drawn and goes on to the next. `began` (`time.perf_counter`) is when the frame was begun.
+
+- A frame that is drawn within a refresh of the screen waits for that refresh: the least lag.
+- A frame that would be late does not wait. With three pages, a link that has `ask()` and `began` given, `present` returns when the next frame has to begin, so that it is drawn 4 ms before its
+  refresh (`SPARE_MS`): the PC prepares it while the FPGA draws this one (SPD-15). If the PC or the FPGA alone takes longer than a refresh, neither is made to stand still.
+- It returns a `Presented`: `sent`, `drawn`, `ended`, `held`, the FPGA's `counters` and `refresh`. If `waited` is false, `drawn`, `counters` and `refresh` are there only after the next
+  `present()` or `finish()`.
+
+## Who does what
 
 A program asks for what it wants, not for what there is. Each thing gets one of four answers:
 
-| Answer | What it means | With `Device(strict=True)` |
-| --- | --- | --- |
-| `native` | the FPGA does it | |
-| `pc` | the picture is as asked for, but the PC does the work, or some of it | |
-| `approximate` | it is drawn in the nearest way there is | raises `Missing` |
-| `missing` | it cannot be done. The rest is drawn without it; or nothing is, where that would do harm (a stencil test that would have kept pixels out, a blend that nothing comes near) | raises `Missing` |
+- `native`: the FPGA does it.
+- `pc`: the picture is as asked for, but the PC does the work, or some of it.
+- `approximate`: it is drawn in the nearest way there is.
+- `missing`: it cannot be done. The rest is drawn without it, or nothing is, where that would do harm. With `Device(strict=True)` this and `approximate` raise `Missing`.
 
-`Pipeline.notes` has a pipeline's answers. **`Device.report()` says what a program asked for and did not get, with how many primitives were drawn with it and the item's
-number in `gpu-spec.md`**: run a game, and the list is what the FPGA should learn next, the most wanted first. When it has learnt something, one line of `FEATURES` changes and no program does.
-
-A capability that the design on the board lacks is `missing` there, whatever the table says.
-
-## The list
-
-`gpu.FEATURES`; a test compares it with this table.
+`Pipeline.notes` has a pipeline's answers. `Device.report()` says what was asked for and not to be had, with how many primitives, and the item's number in [gpu-spec.md](gpu-spec.md): the
+most wanted thing comes first. A capability that the design on the board lacks is `missing` there, whatever the table says. The table is `gpu.FEATURES`; a test compares it with this one
+(`print(*gpu.feature_table(), sep='\n')` writes it). What is near is the rows `approximate`, what is missing the rows `missing`.
 
 | Feature | Answer | Item | What is done |
 | --- | --- | --- | --- |
@@ -96,35 +131,56 @@ A capability that the design on the board lacks is `missing` there, whatever the
 | `target.texture` | native | TGT-08 | drawing into a texture of 565 colours |
 | `target.alpha` | missing | TGT-09 | a texture that is drawn into has no alpha |
 
-## Blending
+A **blend** is two factors and an operation. Each is worked out for 216 combinations of colour, what is there and alpha, and so is each of the FPGA's modes. The same numbers: `native`. A mode within
+0.18 in the mean: `blend.near`. Else `blend.other`, and nothing is drawn. 47 of the 605 blends come out exact: the picture has no alpha, so what is there counts as opaque.
 
-A blend is two factors and an operation, as everywhere. There is no list of which are good: each is worked out for 216 combinations of colour, what is there, and alpha, and so is each of the
-FPGA's modes. The same numbers: `native`. Some mode within 0.18 in the mean: `blend.near`, for example twice the product for the product. None: `blend.other`, and nothing is
-drawn. Drawing it opaque or leaving it out never counts as near.
+## From a draw call to batches
 
-47 of the 605 blends come out exact, more than have a mode of their own: the picture has no alpha, so what is there counts as opaque; and `one, one`, which games use for
-lights, is the additive mode with all alphas left out.
+![From a draw call to the FPGA](diagrams/draw-calls.svg)
 
-## Decisions
+The FPGA's vertex buffer holds 256 vertices. The PC loads it with vertices, then sends indices that make triangles of them: one such load is a batch. A vertex that several triangles use is
+worked out, sent and loaded once. `end()` does these steps:
 
-- **Vertex buffers stay on the PC**, since it does the vertices' work. The interface does not say where they are.
-- **A vertex program is a Python function** over all vertices of a draw at once. It costs nothing to have one while the PC does this work, and it does what would else need features of
-  its own: lighting, moving water, a monster between two of its poses.
-- **OpenGL's clip space** (z from -w to w), for a layer of OpenGL 1.1 that a real game could draw through. That layer comes on top of this and is not here.
-- **Triangle lists and strips, lines and points, and no quads, fans or polygons**, as in WebGPU. `mesh.polygons` makes triangles of polygons, and says which belong to one flat face, so that a wall of eight corners is clipped once and not six times.
-- **Indices are 16 or 32 bits without sign.** The highest number starts a strip anew.
-- **`fill="lines"` draws the edges of each triangle**, also those between two triangles of one face.
-- **A texture or a buffer cannot be written within a pass**, which draws only when it ends. A new texture can be made.
+1. **Meshlets.** The range of the index buffer that a draw names is cut into runs of polygons with at most 256 different vertices. It is cut when first drawn and kept until the indices are written.
+2. **Vertex stage**, over the meshlets' vertices.
+3. **Clipping**, of convex polygons, at the near and far planes and 4 pixels outside the view. What is wholly outside is dropped. A polygon that is cut gets vertices of its own.
+   (Clipping only at the guard band would share more, but the FPGA then walks the pixels outside.)
+4. **Division by w, viewport, culling** by the sign of the area on the screen. What is culled is not sent; the FPGA's own culling is off.
+5. **Depth bias**, and texture coordinates in texels.
+6. **The filter** for each surface.
+7. **Packing.** What is left is put into batches by the same function that cuts meshlets (`gpu_pass.pack`). Draws that are one state to the FPGA share a batch, whatever their transforms.
 
-## Meshes
+**When vertices are shared:** triangle lists by index, and strips; filled, smooth shading, no `depth_bias_slope`. Otherwise each polygon has its own corners: a list without indices,
+lines, points, `fill="lines"`, flat shading. Lines and points become rectangles.
 
-- **A vertex that several triangles use is worked out and sent once**, if the indices say so, or a strip does. Nothing is compared while drawing. `mesh.weld` makes one of equal vertices, and `mesh.optimize` puts the triangles in an order in
-  which neighbours follow each other; both are for loading a mesh, not for a frame.
-- **`create_buffer(indices, faces=...)`** says which triangles in a row are one flat convex face, as `mesh.polygons` makes them. It is a hint: they are culled and clipped as one, and the picture stays the same but for rounding.
-- **With `mip="auto"` or `anisotropy`, the library chooses once for each draw call, not once for each triangle:** whether to filter between two mip levels, and how much sharper to draw what is seen obliquely. It looks at all triangles of the draw that are in view. So a floor made of many triangles has no seams between them. Draws of a `multi_draw` with the same number in `groups` are chosen for together.
-- How it works, and what it brings: `draw-calls.md`.
+**Faces.** There are no quads or polygons as topologies; `mesh.polygons` makes triangles of convex polygons and says which form one flat face. With `create_buffer(indices, faces=...)` a face that a range holds whole is clipped and culled as
+one polygon, so a wall of eight corners is cut once and not six times. It is a fan around its first corner; one of more than 240 triangles stays triangles. The program answers for its being flat.
 
-## Not done
+**What is sent for a vertex,** in 16-bit words: position and depth (3), colour if it varies (2), u and v for texture 0 (4), for texture 1 (4), and 1/w (2) with a texture or with colour in
+perspective (`perspective_color`, the default). An index is 1 word.
 
-- `mirror` could be exact for textures up to 128 texels, by keeping the mirrored picture as well.
-- Two passes for what one cannot do (a third texture, some blends).
+- Position is in sixteenths of a pixel.
+- **1/w** is a `float32` rounded to 20 significant bits (`raster.one_over_w`), in any unit. So a vertex's words do not depend on what else is in the batch.
+- **u and v** in perspective must be within 2,048 texels of 0. A repeating coordinate is moved by whole textures towards 0, for a meshlet as a whole or for a polygon with vertices of its own. A
+  meshlet that still reaches too far is drawn from its polygons' own vertices.
+- If all vertices of a draw have one colour it goes into a register and not into the vertices. This is decided by all of them, seen or not, so the picture does not change with the view.
+
+**Strips and fans.** Every polygon is a fan that begins with a restart (bit 15 of the index), single triangles too. In a draw with a strip topology the batch is strips: a triangle that follows the
+one before it is one index more, and a cut polygon goes to and fro between its sides. In the program's indices the highest number of the type starts a strip anew.
+
+**Filters chosen for a surface.** With `Sampler(mip="auto")` or `anisotropy`, the library chooses once for a surface, not for each triangle, or a seam would show. A surface is one range of a draw
+call, or all ranges of a `multi_draw` with the same number in `groups`. `auto`: trilinear only if the mip level changes across the surface. `anisotropy`: a LOD bias towards sharper, in half
+levels, by how obliquely the surface is seen. Texture 0's sampler decides. Where the order cannot change the picture (depth test "less" with writing, no blending), polygons of one state are sorted
+so that the filter changes as seldom as possible.
+
+## Meshes, at loading
+
+`mesh.weld` makes one vertex of equal ones. `mesh.optimize` puts the triangles in an order in which neighbours follow each other, so that meshlets share more. Both are too slow for every frame,
+and `optimize` changes the order of drawing, which shows with blending. What it brings: `shuffled` and `optimized` in [performance.md](performance.md).
+
+## Where it came from
+
+- [archive/draw-calls.md](archive/draw-calls.md): shared vertices, meshlets, faces, and the measurements behind them.
+- [hist/2026-12-29-graphics-api.md](hist/2026-12-29-graphics-api.md): this interface takes the place of a small OpenGL 1.1.
+- [hist/2026-12-30-shared-vertices.md](hist/2026-12-30-shared-vertices.md): what came up when vertices were shared.
+- [hist/2026-12-30-frames-side-by-side.md](hist/2026-12-30-frames-side-by-side.md): `present` and overlapping frames.

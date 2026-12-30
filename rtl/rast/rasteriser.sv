@@ -1,8 +1,8 @@
-// The rasteriser: draws triangles with a depth buffer, on parameters written
-// to its registers: in one colour or with the colour changing evenly from
-// vertex to vertex, and with a texture if wanted, which can be drawn in
-// perspective, and from its mip levels where it is small on the screen. The
-// PC works the parameters out (sw/host/raster.py).
+// The rasteriser: draws triangles with a depth buffer, from vertices and
+// indices written to its registers: in one colour or with a colour at each
+// vertex, and with one or two textures if wanted, in perspective and from
+// their mip levels. Triangle setup (rast_prim_assembly, rast_edge_setup,
+// rast_attr_setup) works out what the engine draws from.
 //
 //   register bus --> rast_regs --> rast_engine --> rast_blend --> pipe_reg --> memory
 //                                    |  ^   | ^         ^             ^         |
@@ -180,7 +180,7 @@ module rasteriser #(
     );
 
     // Between the engine's FIFO and rast_blend, a register in both
-    // directions. The FIFO is a block RAM, whose word comes late in the
+    // directions. The FIFO's word comes through LUT RAM, late in the
     // clock, and for a blended pixel rast_blend sends that word's address
     // on to the memory as a read in the same clock; and whether a pixel is
     // taken goes back the other way, from the cache's state and the memory's

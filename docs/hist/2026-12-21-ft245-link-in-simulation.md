@@ -1,6 +1,6 @@
 # The FT232H link, in simulation
 
-> Copied on 2026-12-22 from the sibling project pvrfpga, commit `814b168`, unchanged below this note. "Here" is that project, and "the renderer" is pvrfpga's.
+> Copied on 2026-12-22 from the sibling project [pvrfpga](https://github.com/sigman78/pvrfpga), commit `814b168`, unchanged below this note. "Here" is that project, and "the renderer" is pvrfpga's.
 > The files it names are in this project too, brought over with it. See `../ft232h-link.md`.
 
 2026-12-21. Item 3 of "Order of work" in `ft232h-link.md`: the gateware of the fast host

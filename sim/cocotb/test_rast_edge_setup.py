@@ -16,8 +16,7 @@ in test_raster_model.py. So this test is "the hardware is the model", for
   - one triangle started in the clock the one before is done;
   - a reset in the middle.
 
-And how long it takes, which the design (docs/edge-setup.md) had as an
-estimate.
+And how long it takes (docs/triangle-setup.md, "Clocks").
 """
 
 import random

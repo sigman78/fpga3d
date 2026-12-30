@@ -5,14 +5,15 @@ config:
     wrappingWidth: 320
 ---
 flowchart TB
-    edge["rast_edge_setup<br/>the area (32 bits, above 0) in its 8th clock;<br/>about 100 clocks more for the edges"]
+    edge["rast_edge_setup<br/>the area (32 bits, above 0) in its 9th clock;<br/>100 to 140 clocks more for the edges"]
 
     subgraph recip["rast_attr_recip: once a triangle, while edge setup works on (38 to 69 clocks)"]
         norm["move the area left until bit 31 is set:<br/>n places, a place a clock, 31 at most"]
         div["div_serial, 34 quotient bits, 36 clocks<br/>inverse = (2**65 - 1) / that:<br/>34 bits, the top one set"]
     end
 
-    list[("parameter list<br/>62 words of 16 bits")]
+    verts[("vertex attributes<br/>attr_verts: two halves,<br/>one for each stage's triangle")]
+    list[("parameter list<br/>80 words of 16 bits")]
 
     subgraph pipe["rast_attr_setup: one attribute after another, six clocks apart"]
         fetch["fetch: 3 or 6 words, one a clock<br/>va, vb - va, vc - va"]
@@ -29,7 +30,7 @@ flowchart TB
     div -->|"inverse, n: ready before<br/>edge setup is done"| m2
     div -->|"n"| shift
     edge -->|"vertex positions, dx, dy, step"| m1
-    list -->|"per-vertex words"| fetch
+    verts -->|"per-vertex words"| fetch
     fetch --> m1
     m1 -->|"across, down"| m3
     m1 -->|"across, down"| m2

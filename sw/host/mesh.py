@@ -1,4 +1,4 @@
-"""What is done to a mesh once, when it is loaded, before it goes into gpu.py's buffers (docs/draw-calls.md).
+"""What is done to a mesh once, when it is loaded, before it goes into gpu.py's buffers (docs/graphics-api.md).
 
     indices, faces = polygons([4, 4, 5])              # two quads and a pentagon, whose corners are vertices 0 to 12
     vertices, indices = weld(vertices, indices)       # equal vertices become one

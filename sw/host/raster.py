@@ -50,7 +50,7 @@ decides a pixel.
 
 So in each row the first pixel is x = ceil(left - 0.5) and the first pixel
 *not* drawn is ceil(right - 0.5): the same formula for both edges
-(docs/edge-setup.md).
+(docs/triangle-setup.md).
 
 Attributes across a triangle
 ----------------------------
@@ -58,14 +58,14 @@ Depth, colour and the texture coordinates are given at the vertices (the
 vertex attributes); in between they lie on a plane through the three.
 The FPGA works out the plane's slope per pixel and per row (the attribute's
 gradients), and its value at the first pixel, to 1/65536
-(docs/attribute-setup.md); over a whole triangle the rounding adds up to far
+(docs/triangle-setup.md); over a whole triangle the rounding adds up to far
 less than one step of an 8-bit colour or a 16-bit depth, and to less than a
 tenth of a texel. How precise that has to be is written down in
 sim/models/exact_setup.py, which the tests hold it to.
 
 Batches
 -------
-(docs/vertex-buffer.md.) The FPGA has a vertex buffer, a memory of 256 vertices.
+(docs/triangle-setup.md.) The FPGA has a vertex buffer, a memory of 256 vertices.
 A batch is up to 256 vertices, each with its position on the screen and its
 attributes (depth, colour, the texture coordinates, and 1/w), and indices of
 them, two bytes each: a triangle list (every three indices a triangle), or
@@ -134,7 +134,7 @@ the screen all the same, unless they are asked for in perspective too:
     r.perspective_color()
 
 It is a quality setting, off at first, for large triangles seen at an angle
-(has_perspective_color(link); docs/perspective-colour.md): it takes no clock
+(has_perspective_color(link); docs/colour-and-alpha.md): it takes no clock
 a pixel, and some clocks more for a triangle's setup. It is for
 triangles that have colours and ws, and those need no texture for it.
 
@@ -158,7 +158,7 @@ perspective gives it anyway, and from one number for the triangle, the
 triangle LOD: the level that is right at the triangle's middle. It is the
 log2 of how many texels a step of one pixel crosses there, in the direction
 (across or down the screen) where that is more. The FPGA's triangle setup
-makes it (docs/triangle-lod.md).
+makes it (docs/triangle-setup.md).
 
 Trilinear filtering
 -------------------
@@ -184,12 +184,12 @@ coordinates for it:
 `combine` says how the two are put together: "modulate" (their product),
 "modulate2x", "add", "add_signed"; or one turns into the other by an alpha,
 "mix_vertex_alpha" and "mix_texture_alpha" (has_texture_mix(link);
-docs/vertex-alpha.md): grass that becomes sand, a poster on a wall. It takes a clock a pixel more, 8 bytes a
+docs/colour-and-alpha.md): grass that becomes sand, a poster on a wall. It takes a clock a pixel more, 8 bytes a
 vertex more, and leaves each of the two textures half of the texture cache.
 A second texture that has its mip levels is drawn with them, chosen for its
 own size (a detail texture needs that: it is drawn small nearly everywhere),
-and has trilinear filtering of its own: docs/second-texture-mip-levels.md.
-For a design that has it: has_two_textures(link). docs/two-textures.md;
+and has trilinear filtering of its own: docs/texturing.md.
+For a design that has it: has_two_textures(link). docs/texturing.md;
 sw/host/corridor.py draws a scene with light maps.
 
 How a texture and the vertices' colours are combined
@@ -202,7 +202,7 @@ There are other ways:
     r.color_combine("decal")               # a logo with alpha on coloured paint
     r.color_combine()                      # multiplied again
 
-For a design that has it: has_color_combine(link). docs/vertex-alpha.md.
+For a design that has it: has_color_combine(link). docs/colour-and-alpha.md.
 
 Fog
 ---
@@ -268,7 +268,7 @@ DEPTH_FUNCS = ("never", "less", "equal", "lequal", "greater", "notequal", "gequa
 DEPTH_FUNC_SHIFT = 16
 DEPTH_ONLY = 1 << 19          # a pixel that passes writes its depth, and not its colour
 DEPTH_FAR = 0xFFFF            # the farthest depth: what a depth clear writes unless told otherwise
-RAST_BLEND = RAST + 0x58      # blend state: [7:0] alpha, [8] alpha blending on, [9] additive
+RAST_BLEND = RAST + 0x58      # blend state: [7:0] alpha, [8] alpha blending on, [10:9] the blend mode
 BLEND_ON = 1 << 8
 BLEND_ADD = 1 << 9
 BLEND_MODE_SHIFT = 9          # RAST_BLEND bits 10:9: the blend mode, the place of its name in BLEND_MODES
@@ -343,13 +343,7 @@ def check_colours(colours):
         raise ValueError("vertex colours are (red, green, blue), or all of them (red, green, blue, alpha)")
 
 
-def colour_words(colour):
-    """A vertex colour's two words: red and green; alpha, if it has one, and blue."""
-    red, green, blue, alpha = (*(round(part) for part in colour), 0)[:4]
-    return [red << 8 | green, alpha << 8 | blue]
-
-
-W_BITS = 20          # of 1/w that are sent: beyond what a texel's place needs (docs/draw-calls.md, "1/w")
+W_BITS = 20          # of 1/w that are sent: beyond what a texel's place needs (docs/triangle-setup.md)
 
 
 def one_over_w(ws):
@@ -1028,7 +1022,7 @@ class Raster:
 
         For a design that has it: has_two_textures(link) says whether. When
         several light maps are parts of one texture, give each its first
-        texel again before the first, in both directions (docs/two-textures.md):
+        texel again before the first, in both directions (docs/texturing.md):
         a coordinate can, rarely, come out a sixteenth of a texel too small."""
         if combine not in TEXTURE_COMBINES:
             raise ValueError(f"textures are combined by one of {', '.join(TEXTURE_COMBINES)}")
@@ -1196,7 +1190,8 @@ class Raster:
             triangles     started
             pixels        of them, on the surface
             written       of those, the ones that went to the memory; the
-                          others were behind something (depth test)
+                          others failed the depth or the alpha test, or were
+                          drawn with "depth only"
             fetched       blocks of 64 texture words fetched from the memory
             clocks        clocks in which the rasteriser was busy, of
                           CLOCK_HZ a second
@@ -1898,7 +1893,7 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
 
     With `ball_cuts` the third solid is a ball of 80 faces (1) or 320 (2) and
     not one of 20: a mesh whose vertices are each in five or six faces, and
-    go once (docs/vertex-buffer.md).
+    go once (docs/triangle-setup.md).
 
     With `persp_color`, on a design that has it,
     the light at the vertices is interpolated in perspective, as the

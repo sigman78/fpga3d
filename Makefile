@@ -150,7 +150,7 @@ view:
 # Workloads (sw/host/workloads.py) drawn on the rasteriser's RTL at the board's sizes, behind the real host bridge: what each sends, what the
 # PC takes for it, how long the drawing takes, and a digest of the pixels written. For comparing two designs or two libraries, with no
 # placing and no board. With PAK, the game's file (sw/host/walk.py), frames of the Quake 2 level too.
-#   make replay [PAK=~/games/quake2-demo/baseq2/pak0.pak] [REPLAY="terrain knot --link 0"]
+#   make replay [PAK=path/to/pak0.pak] [REPLAY="terrain knot --link 0"]
 PAK    ?=
 REPLAY ?=
 REPLAY_RTL := sim/replay/replay_top.sv rtl/host/host_bridge.sv $(sort $(wildcard rtl/rast/*.sv rtl/common/*.sv))

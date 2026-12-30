@@ -324,7 +324,7 @@ Steps 3 and 4 change nothing that is drawn today, so each can be placed and time
 
 ## The reference, measured
 
-![The corridor in two passes](hist/2026-12-21-light-maps-two-passes.png)
+![The corridor in two passes](../hist/2026-12-21-light-maps-two-passes.png)
 
 `sw/host/corridor.py --compare`, on the board on 2026-12-21; every pixel is the reference model's. 120
 triangles a pass, 76,800 pixels, nothing drawn over anything else, a cold texture cache:
@@ -346,7 +346,7 @@ the target a clock a pixel (DEF-11).
 
 ## In the model
 
-![The corridor in one pass, drawn by the reference model](hist/2026-12-21-light-maps-one-pass.png)
+![The corridor in one pass, drawn by the reference model](../hist/2026-12-21-light-maps-one-pass.png)
 
 `sw/host/corridor.py --model --one-pass`. From the library it is two calls more:
 
@@ -466,7 +466,7 @@ Two frames after each other with nothing flushed between them:
 Every number of blocks is the one that the model gave for the scene before there was hardware ("In the model"
 above). The second frame shows the split: in two passes the walls and the light maps push each other out.
 
-![The four combine modes on the board](hist/2026-12-22-two-textures-four-ways.png)
+![The four combine modes on the board](../hist/2026-12-22-two-textures-four-ways.png)
 
 The corridor in all four combine modes, modulate, modulate 2x, add, add signed: every pixel the model's. (The scene is made for
 the first. A light map that is added makes nearly everything white.)

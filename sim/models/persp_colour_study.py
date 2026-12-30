@@ -1,4 +1,4 @@
-"""The study behind docs/perspective-colour.md: a vertex colour taken through the per-pixel division, how far it is
+"""The study behind docs/archive/perspective-colour.md: a vertex colour taken through the per-pixel division, how far it is
 from exact, by how many bits it is moved up first (k); and how far linear colour is from it. In the hardware's whole numbers (the model's
 own setup and division), against fractions. About two seconds: python sim/models/persp_colour_study.py"""
 import math, random, sys
@@ -6,6 +6,8 @@ from concurrent.futures import ProcessPoolExecutor
 from fractions import Fraction as F
 from pathlib import Path
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[2] / "sw" / "host")]
+import numpy as np
+import raster
 import raster_model as rm
 KS = (0, 2, 4)
 def linear_is_exact():
@@ -23,7 +25,7 @@ def one(seed, wild=False):
         pts = [(16 * x + rng.randrange(16), 16 * y + rng.randrange(16)) for x, y in pts]
         ws = [1.0, ratio, rng.uniform(1, ratio)]; rng.shuffle(ws)
         cols = [rng.choice([0, 255, rng.randrange(256)]) for _ in range(3)]
-        near = [max(1, round((1 << 31) * min(ws) / w)) for w in ws]
+        near = raster.one_over_w(np.array(ws)).tolist()
         order = sorted(range(3), key=lambda i: (pts[i][1], pts[i][0]))
         p, c, q = ([v[i] for i in order] for v in (pts, cols, near))
         q = rm.scaled_q(q)

@@ -1,7 +1,7 @@
 # Light maps: one texture unit visited twice, and a cache split in two
 
 *2026-12-21, on `main`. A design, measurements and a reference picture; no new hardware. The design is
-[light-maps.md](../light-maps.md).*
+[light-maps.md](../archive/two-textures.md).*
 
 ## How it came about
 

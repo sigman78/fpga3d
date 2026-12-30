@@ -3,7 +3,7 @@
 // The engine adjusts it for each pixel's distance (rtl/rast/rast_persp.sv).
 //
 // What comes out is defined by `triangle_lod_word` in
-// sim/models/raster_model.py, bit for bit; docs/triangle-lod.md says why it
+// sim/models/raster_model.py, bit for bit; docs/triangle-setup.md says why it
 // is these sums. In short, with S, T and Q at the vertices a, b, c, for
 // each pair (i, j) of (a, b), (b, c), (c, a) with k the third:
 //
@@ -37,8 +37,8 @@
 // There are two of these units: one for the texture and, with ST_AT 62, one for
 // the second texture, whose S and T come later in the list. Q is the same for both.
 //
-// 114 clocks from `go` to `wr`. Edge setup takes 148 and more for a triangle
-// that is drawn, and attribute setup 40 after it with a texture.
+// 114 clocks from `go` to `wr`. Edge setup takes 148 for a triangle that is
+// drawn (109 if a short edge has no rows), and attribute setup comes after it.
 //
 // A product's way: the multiplier's inputs (`ma`, `mb`), its product (`p`),
 // the sum (`acc`), and a finished sum in `held` for two clocks: in the

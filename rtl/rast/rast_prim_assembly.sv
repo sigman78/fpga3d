@@ -5,7 +5,7 @@
 // places have the same numbers.
 //
 // What comes out is defined by `assemble` in sim/models/raster_model.py, word
-// for word; docs/vertex-buffer.md says what it is for. A vertex is 16 words
+// for word; docs/triangle-setup.md says what it is for. A vertex is 16 words
 // in the vertex buffer, of which these are in use:
 //
 //   0, 1     x and y, sixteenths of a pixel, signed

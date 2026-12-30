@@ -1,4 +1,4 @@
-"""Scenes to measure the graphics unit and the library with, so that no choice rests on one program (docs/draw-calls.md). Each stands for a kind of load:
+"""Scenes to measure the graphics unit and the library with, so that no choice rests on one program (docs/performance.md). Each stands for a kind of load:
 
     terrain    a large mesh in one draw, near and far at once, with a texture that repeats beyond the range of a vertex's u and v
     shuffled   the same mesh with its triangles in random order: the worst case for a vertex buffer

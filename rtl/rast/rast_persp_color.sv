@@ -1,7 +1,7 @@
 // The division for perspective, a pixel's own colour: red, green, blue and
 // alpha, for a new pixel in every clock. Each is either linear, a number that
 // the rasteriser interpolates straight across the screen, or in perspective
-// (docs/perspective-colour.md): C / Q, where C is what it interpolates, the
+// (docs/colour-and-alpha.md): C / Q, where C is what it interpolates, the
 // colour times 1/w, and Q is 1/w. sim/models/raster_model.py has the same steps
 // as `perspective_colour`.
 //

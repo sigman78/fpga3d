@@ -24,8 +24,7 @@ the model", for
     started (the bench begins it a second time, late): the same words, later;
   - a reset in the middle.
 
-And how long it takes, which the design (docs/attribute-reciprocal.md) had
-as an estimate.
+And how long it takes (docs/triangle-setup.md, "Clocks").
 """
 
 import random

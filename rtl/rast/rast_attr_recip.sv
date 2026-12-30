@@ -3,7 +3,7 @@
 // every attribute and does it by multiplying with this.
 //
 // What comes out is defined by `attr_reciprocal` in
-// sim/models/raster_model.py; docs/attribute-reciprocal.md says why it is
+// sim/models/raster_model.py; docs/triangle-setup.md says why it is
 // these numbers:
 //
 //   shift    how far the area is moved left for its bit 31 to be set: 0 to 31

@@ -1,6 +1,6 @@
 # A fast link: the Adafruit FT232H breakout in synchronous FIFO mode
 
-2026-12-21, written for the sibling project pvrfpga (`../../pvrfpga`, commit `814b168`), which shares
+2026-12-21, written for the sibling project [pvrfpga](https://github.com/sigman78/pvrfpga) (commit `814b168`), which shares
 the board and the breakout; brought here on 2026-12-22 for CMD-08 and changed where this project differs.
 
 **What is here:** that commit's link: the gateware, its proofs and benches, the FT232H's model, the loopback design

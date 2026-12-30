@@ -1,4 +1,4 @@
-"""A corridor lit by light maps: a scene for docs/two-textures.md.
+"""A corridor lit by light maps: a scene for docs/texturing.md.
 
     python sw/host/corridor.py --out corridor.png           # on the board, and its picture read back
     python sw/host/corridor.py --model --out corridor.png   # on the reference model: no board

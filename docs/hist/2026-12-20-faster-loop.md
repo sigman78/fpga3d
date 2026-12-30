@@ -1,6 +1,6 @@
 # A faster loop: run what changed, read more from a sweep
 
-*2026-12-20 · tooling · plan in [speedup-loop.md](../speedup-loop.md)*
+*2026-12-20 · tooling · plan in [speedup-loop.md](../archive/speedup-loop.md)*
 
 The user asked what the slowest part of the loop is, and whether the result of a placement
 seed can be predicted or at least tested faster. The answer came from the logs already in

@@ -70,7 +70,7 @@ what they are by doing this same arithmetic.
 
 ## The hardware
 
-![Attribute setup with a reciprocal](diagrams/attr-recip.svg)
+![Attribute setup with a reciprocal](../diagrams/attr-recip.svg)
 
 **The reciprocal, once a triangle.** Edge setup knows the area in its eighth clock and then
 works on the edges for at least 100 clocks more (an edge with rows is 45 clocks, and a

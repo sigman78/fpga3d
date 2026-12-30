@@ -5,11 +5,11 @@ indices and with strips; with
 depth only, with colours, with a texture, and with perspective and mip
 levels as well.
 
-    python3 scripts/bench_grid.py [--port /dev/ttyUSB0]
+    python scripts/bench_grid.py [--link ft245]
 
 Prints, for each: triangles a second (from the first byte to the FPGA's
 last pixel), bytes a triangle on the line, and how much of the time the
-FPGA was busy. The numbers in docs/hist/2026-12-20-corners-kept-on-the-board.md
+FPGA was busy. The numbers of the board in docs/performance.md
 are this program's."""
 import argparse
 import sys

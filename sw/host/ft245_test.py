@@ -47,7 +47,7 @@ FT_ID_VALUE = 0x4654_0001
 CTRL_DROP, CTRL_CLEAR = 1, 2
 
 MB = 1_000_000
-NEEDED_MB_S = 6.0          # 60 frames of 4,050 triangles a second (docs/ft232h-link.md)
+NEEDED_MB_S = 6.0          # less than half of what the link gives when all is well (docs/ft232h-link.md)
 PATTERNS = ["00ff", "55aa", "007f", "00fe", "003f", "ff000f", "0000ffff", "000f"]   # hex, repeated
 SILENCE_S = 2.0            # no byte for this long: the rest is not coming
 

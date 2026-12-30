@@ -10,7 +10,7 @@
 A light map is drawn large, a texel over many pixels, and needs no mip levels. A **detail texture** is the opposite: fine grain,
 repeated many times over a wall, so that the wall does not blur when it is near. Nearly everywhere else it is drawn small.
 
-![A detail texture without mip levels, and with them](hist/2026-12-22-second-texture-levels.png)
+![A detail texture without mip levels, and with them](../hist/2026-12-22-second-texture-levels.png)
 
 The corridor with a detail texture of 64x64, four of its texels to one of the wall's, combined by "add signed". Left as the FPGA draws it
 now, right with mip levels and trilinear filtering. Without them a detail texture is noise.
@@ -96,7 +96,7 @@ A pixel takes one clock for each texture and level: 2 to 4.
 
 ## Nearest level or trilinear
 
-![The nearest level left, trilinear right](hist/2026-12-22-second-texture-nearest-trilinear.png)
+![The nearest level left, trilinear right](../hist/2026-12-22-second-texture-nearest-trilinear.png)
 
 Coarse grain, one of its texels to one of the wall's, the worst case. Left the nearest level: lines on the walls and the floor where a level begins. Right
 trilinear. With finer grain the lines are hard to see. The table does not show this: sparkle is the same with both. The picture is the only

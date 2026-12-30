@@ -12,7 +12,7 @@
 # The ECP5-85 has four rows of 52 RAM sites, at y = 22, 46, 70 and 82. Here
 # a group takes four sites next to each other in a row; the cache's groups
 # fill the two upper rows from the right, the depth buffer's the two lower
-# ones. Every other RAM (seventeen small ones: FIFOs, the vertex buffer, line
+# ones. Every other RAM (some 36: FIFOs, the vertex buffer, line
 # buffers) is left to the placer, and sites are left free for them where the
 # logic is: KEEP_FREE at the right end of each row, and one after every
 # FREE_EVERY groups along it. Each of those RAMs has a register to reach in

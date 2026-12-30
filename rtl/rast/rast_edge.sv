@@ -5,8 +5,8 @@
 // in units of 1/d of a pixel. From one row to the next the edge moves by
 // step + n/d pixels: x takes `step`, e takes `n`, and when e reaches d it
 // gives one pixel to x and loses d. Nothing is ever rounded, so after any
-// number of rows x is exactly where the true edge puts it. (The PC works out
-// step, n, d and the starting values: sw/host/raster.py.)
+// number of rows x is exactly where the true edge puts it. (Edge setup works
+// out step, n, d and the starting values: rast_edge_setup.sv.)
 //
 // `load` takes the starting values. `go` starts a step: the additions are
 // spread over three clocks, each short enough for a fast clock, and x and e
@@ -16,7 +16,7 @@
 // next `go` or `load`, and leave step, n and d as they are meanwhile. At a
 // `go`, n and e must be below d (e is, after a step; so this is about what
 // is loaded, and about a d that changes between steps). That last rule is
-// what makes the step exact, and it is the PC's to keep, which works the
+// what makes the step exact, and it is edge setup's to keep, which works the
 // numbers out; with any others the module still does what the model says
 // (sim/models/raster_model.py), only that is no edge of a triangle then.
 //

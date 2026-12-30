@@ -1,7 +1,7 @@
 """Reads the levels of Quake 2: a .pak file, and in it a level (.bsp, version 38), its
 textures (.wal), and the pictures of its sky.
 
-    pak = Pak("~/games/quake2-demo/baseq2/pak0.pak")
+    pak = Pak("path/to/pak0.pak")
     level = Level(pak, "demo1")
     faces = level.visible(*level.eye_clusters(eye))   # what can be seen from there, as numbers of faces
 
@@ -228,7 +228,7 @@ class Level:
 
         A light map's first texel is the light at the first multiple of 16 of the texture's coordinates
         below the face. Before the first column and row they are there once more: a coordinate can come out of the FPGA's division
-        a sixteenth of a texel too small, though rarely (docs/two-textures.md)."""
+        a sixteenth of a texel too small, though rarely (docs/texturing.md)."""
         low = [np.floor(np.minimum.reduceat(at, starts) / LUXEL).astype(int) for at in (s, t)]
         sides = [np.ceil(np.maximum.reduceat(at, starts) / LUXEL).astype(int) - first + 1 for at, first in zip((s, t), low)]
         page, corner = np.full(len(faces), -1), np.zeros((len(faces), 2))

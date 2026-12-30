@@ -13,10 +13,10 @@ every later frame costs.
 
 A fetch is about 78 clocks of 83.33 MHz, 0.94 microseconds.
 
-The second half is for a design that is not built (docs/two-textures.md): a
-pixel takes a texel of a wall's texture and then one of a light map, and the
-two share the cache, or have half of it each, or the light map has a small
-cache of its own. `collisions` plays the same scenes to caches that try to
+The second half is for two textures (docs/archive/two-textures.md): a pixel
+takes a texel of a wall's texture and then one of a light map, and the two
+share the cache, or have half of it each ("split, 512 + 512", which is what
+the design has), or the light map has a small cache of its own. `collisions` plays the same scenes to caches that try to
 keep blocks from throwing each other out: hashed places, two ways, a victim
 cache; and to one in which a block can be anywhere, which has no collisions.
 
@@ -95,7 +95,7 @@ def study(name, draw, frames=2):
     for sets, ways in CACHES:
         first, later = fetches(asked, sets, ways)[:2]
         lines.append(f"  {(1 << sets) * ways:5d} blocks, {ways} way{'s' if ways > 1 else ' '}  {first:7d}      {later:7d}  "
-                     f"({later * FETCH_US / 1000:6.2f} ms, {later * 77 / pixels:5.2f} clocks a pixel)")
+                     f"({later * FETCH_US / 1000:6.2f} ms, {later * 78 / pixels:5.2f} clocks a pixel)")
     return "\n".join(lines)
 
 
@@ -156,7 +156,7 @@ def many(count, apart):
     return draw
 
 
-# ---- a wall's texture and a light map (docs/two-textures.md) ----------------------------
+# ---- a wall's texture and a light map (docs/archive/two-textures.md) ----------------------------
 # The scene is the corridor of sw/host/corridor.py, which draws it on the board too.
 OFFSETS = [131 * k for k in range(8)]      # the light maps moved on by so many blocks in the memory
 

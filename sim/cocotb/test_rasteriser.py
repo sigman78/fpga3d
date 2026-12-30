@@ -21,10 +21,10 @@ blocks push each other out; the texture tests run a second time with a cache
 of 8 blocks, the smallest there is, where a pixel at the corner of four
 blocks takes half of it.
 
-Most tests draw with one texture. Two on a pixel (docs/two-textures.md) have
+Most tests draw with one texture. Two on a pixel (docs/texturing.md) have
 `two_textures`, `combined` and `the_parameter_list`, and are among what
 `any_words` and `speed` go through. Vertices have an alpha
-(docs/vertex-alpha.md) in `vertex_alpha`, and wherever `random_colours` are.
+(docs/colour-and-alpha.md) in `vertex_alpha`, and wherever `random_colours` are.
 """
 
 import collections
@@ -2122,7 +2122,7 @@ async def vertex_alpha(dut, stall):
 @cocotb.test()
 @cocotb.parametrize(stall=[0.0, 0.4])
 async def colour_in_perspective(dut, stall):
-    """Indexed triangles with their colours in perspective (docs/perspective-colour.md): without
+    """Indexed triangles with their colours in perspective (docs/colour-and-alpha.md): without
     texture, with one and with two, with and without an alpha, in random states, near and far
     vertices, some so far that a colour is stopped at 255; between triangles with linear colour and in one
     colour. Two triangles of a floor too. The hardware does what the model does."""

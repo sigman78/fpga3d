@@ -7,7 +7,7 @@
 //   T_CLK_PS  CLKOUT at the FT232H to the clock at the pin registers: 0.6 ns of
 //             wire, 3.3 in the FPGA
 //   T_IN_PS   a pin of the FT232H to an input register: the wire, and the delay
-//             cell, which has to make up for the clock's 3.3 ns
+//             cell (longer here than on the board: docs/ft232h-link.md)
 //   T_OUT_PS  the clock at an output register to the FT232H's pin
 //   T_DRIVE_PS  the same for the data pins' driver, whose register is not in the
 //             pin cell

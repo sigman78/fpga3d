@@ -1,158 +1,117 @@
 # Glossary
 
-The terms this project uses for the rasteriser, and the names they replaced. Until 2026-12-20 the
-rasteriser's code and documents used home-made plain-English words for things that have standard
-names in graphics hardware ("corner" for vertex, "kept corners" for the vertex buffer, and so on).
-The terminology pass of that date replaced them everywhere except in `docs/worklog.md`, which is
-append-only, and in the file names under `docs/hist/`, which the worklog refers to.
+The terms this project uses, with the names they have in the code. A thing that has a term of art is called by it; plain English is for the sentences around it. Registers and word layouts are in
+[command-stream.md](command-stream.md).
 
-Rule from here on: a thing that has a term of art is called by it. Plain English is for the
-sentences around the terms.
+## Geometry
 
-## Terms
+| Term | Meaning here |
+|---|---|
+| vertex | A point of a triangle with its attributes, in screen space: already transformed, lit and projected by the PC |
+| vertex position | x and y in sixteenths of a pixel (signed 12.4), and depth z (16 bits, smaller is nearer) |
+| vertex attribute | What is interpolated across a triangle: depth, colour (red, green, blue, alpha), texture coordinates, 1/w |
+| texture coordinates | u, v in texels; u2, v2 for the second texture. In perspective the interpolated values are S = u/w, T = v/w and Q = 1/w |
+| 1/w (Q) | Reciprocal of the homogeneous w: larger is nearer. Sent as a 32-bit float, which the library rounds to 20 bits |
+| vertex buffer | The FPGA's memory of 256 vertices, 16 words each, in block RAM. It holds screen-space vertices |
+| index | The 8-bit number of a vertex in the vertex buffer (`RAST_INDEX`). The index that completes a triangle draws it |
+| primitive topology | How indices make triangles: list, strip or fan (`RAST_PRIM`) |
+| primitive restart | Bit 15 of an index: a new strip or fan begins here |
+| primitive assembly | Reading a triangle's three vertices from the vertex buffer and preparing the input of setup (`rast_prim_assembly`). The first of the two setup stages |
+| triangle setup | What the rasteriser's inner loop needs, from the three vertices: edge setup and attribute setup. All in the FPGA |
+| edge setup | Rows and edges (each edge's x, step and error term) from the positions, exactly (`rast_edge_setup`) |
+| attribute setup | Each attribute's start and its gradients per row and per pixel (`rast_attr_setup`), by a reciprocal of the area |
+| gradient, interpolant | An attribute's change per pixel or per row; and the attribute as the inner loop carries it |
+| winding, back-face culling | Clockwise or counter-clockwise on the screen, in index order; dropping triangles by it (`RAST_PRIM` bits 3:2; the library culls on the PC) |
+| degenerate, rejected | Zero area, or no pixel row of the target between top and bottom: not drawn and not counted |
+| fill rule | A pixel is drawn if its centre is inside; on a shared edge exactly one triangle draws it |
 
-| Term | Meaning here | Was called |
-| --- | --- | --- |
-| vertex | One of a triangle's three points, with its attributes. Screen space: already transformed, projected and lit by the PC | corner |
-| vertex position | A vertex's x and y in sixteenths of a pixel (12.4 fixed point, signed), and its depth z | the corner's x and y |
-| vertex attribute | What is interpolated across the triangle: depth, colour (R, G, B), texture coordinates (u, v), 1/w | value at the corner, stepped value |
-| texture coordinates | u, v in texels. With perspective correction the interpolated ones are S = u/w, T = v/w and Q = 1/w | the place in the texture |
-| 1/w (Q, rhw) | Reciprocal of the homogeneous w: larger is nearer. What perspective correction divides by per pixel | how near, w |
-| vertex buffer | The FPGA's memory of 256 vertices, 16 words each, in four block RAMs. Post-transform: it holds screen-space vertices. Small and on-chip, so nearer to the N64 RSP's vertex buffer than to a Direct3D one | kept corners, memory of corners |
-| index | An 8-bit number of a vertex in the vertex buffer | (a corner's) number |
-| index stream | The indices written to `RAST_INDEX` | the numbers |
-| indexed triangle, indexed drawing | A triangle given as three indices | triangle by numbers, the kept way |
-| primitive topology | How indices make triangles: triangle list, triangle strip, triangle fan | kind |
-| primitive restart | Bit 15 of an index word: start a new strip or fan with this index | begin anew |
-| primitive assembly | Reading a triangle's three vertices from the vertex buffer and making the setup's input of them (`rast_prim_assembly`) | gathering |
-| winding (order) | Whether a triangle's vertices go clockwise (CW) or counter-clockwise (CCW) on the screen, in index order | the way they go round |
-| back-face culling | Dropping triangles by their winding: `RAST_PRIM` bits 2 and 3 | leaving out |
-| triangle setup | Working out what the rasteriser's inner loop needs from the three vertices. Two parts: | set-up |
-| edge setup | Edge parameters (first row, row counts, each edge's x, slope and error terms) from the vertex positions (`rast_edge_setup`) | rows and edges from corners, the first set-up |
-| attribute setup | Each attribute's start value and its gradients per row and per pixel, from its three per-vertex values (`rast_attr_setup`) | values' set-up, the second set-up |
-| gradient | An attribute's change per pixel (d/dx) or per row | step |
-| interpolant | An attribute as the inner loop carries it: start value plus gradients | stepped value |
-| degenerate triangle | Zero area: the three vertices on one line. Rejected by edge setup | nothing to draw |
-| rejected | Not drawn and not counted: degenerate, or no pixel row of the surface between its top and bottom vertex | nothing to draw |
-| mip level, mip chain | A texture's half-size copies, down to 1x1 | smaller copies |
-| LOD, triangle LOD | Level of detail: which mip level a pixel is drawn from, the log2 of how many texels a step of one pixel covers. The triangle LOD is one number a triangle (signed, sixteenths of a level): how dense the texture is on it, as the LOD at a reference distance. The FPGA adjusts it for each pixel's distance | "LOD base"; level, the level's base, the level's word |
-| second texture | The other of a pixel's two textures, with texture coordinates of its own, u2 and v2 (`RAST_TEX2_*`): `two-textures.md` | "light map", which is one use of it |
-| combine mode | How a pixel's two textures become one colour: modulate (their product), modulate 2x, add, add signed; or mixed by the vertices' or the second texture's alpha (TEX-37). Not the blend mode, which is about the framebuffer | "once", "twice" |
-| colour combine mode | How the texture's colour, or that of the two together, is combined with the vertex colour: modulate, modulate 2x, add, add signed, decal (`RAST_COMBINE`, TEX-26) | (new) |
-| light map | A coarse second texture that says how much light falls on a surface, combined by modulate | (new) |
-| visit (of the texture unit) | One pass of a pixel through the texture unit, a clock each: one normally, two with trilinear filtering (one a mip level), one more for a second texture | "goes through twice" |
-| bilinear filtering | A texel is the weighted mean of the four around the sample point | a mix of four texels |
-| trilinear filtering | Bilinear in two adjacent mip levels, and the weighted mean of those | a mix of two levels |
-| Morton order | A surface's pixels addressed by interleaved x and y bits, as textures are stored | a texture's order |
-| texture cache flush | Invalidating the cached texture blocks (`RAST_CTRL` bit 1) | forgetting |
-| depth compare function | Which outcome of comparing a pixel's depth with the depth buffer's lets the pixel pass: never, less, equal, lequal, greater, notequal, gequal, always (`RAST_DEPTH` bits 18:16) | (new 2026-12-20; before only "nearer") |
-| depth clear value | What a depth clear writes into every word (`RAST_DEPTH` bits 15:0) | "far" |
-| depth-only pass | Drawing that writes depths and leaves the surface's colours (`RAST_DEPTH` bit 19): a colour write mask of one bit | (new) |
-| alpha blending | Mixing a pixel with what the framebuffer has at its place: alpha of the pixel, the rest of what is there (`RAST_BLEND` bit 8) | mixing with what is there |
-| input latency | From a key press to the frame that shows it on the screen. As `walk.py` works it out: key polling, CPU time, sending, drawing, waiting for vsync, and scanout to the middle of the screen | key to light, lag from key to light |
-| input-to-photon latency (click-to-photon) | The whole of it, with the keyboard and the monitor too. Only a slow-motion film shows it (`walk.py --flash`) | (the same) |
-| missed vsync, dropped frame | A frame that was not ready for its refresh, so the one before it was shown again | a picture that stood for two refreshes |
-| early depth test (early-Z) | The depth test in front of the texturing, for each pixel (SPD-13) | depth test before the texture |
-| blend mode | One of the fixed ways a pixel is combined with what the framebuffer has: alpha blending, additive, multiplying (BLD-10), premultiplied alpha (BLD-16). Chosen by `RAST_BLEND` bits 10:9 | "table of blend factors" (wrong: there is no table) |
-| blend factors: source factor, destination factor | The general form of blending: the pixel times one factor plus what is there times another, each factor chosen from a list (zero, one, a colour, an alpha). "Configurable blend factors" when the design lets a program choose them (BLD-11, not built) | "factor table". *Table* is for a real table of values: the fog table, the reciprocal table |
-| premultiplied alpha | A colour that has already been multiplied by its alpha, in the texture; and the blend mode that takes it so: the pixel plus the rest of its alpha of what is there | (new) |
-| additive blending | Alpha of the pixel added to what is there, saturating (`RAST_BLEND` bit 9) | adding |
-| alpha | A pixel's opacity, 0 to 255: the blend weight, and what the alpha test compares. Here the constant alpha times the texture's alpha | (unchanged) |
-| constant alpha | The alpha that is one value for everything drawn while it stands (`RAST_BLEND` bits 7:0) | (new) |
-| vertex alpha | The alpha at a triangle's vertices, interpolated for each pixel like a colour: a factor of the pixel's alpha (`RAST_MODE` bit 12, `vertex-alpha.md`) | (new) |
-| texture alpha | The alpha a texel carries, in a texture whose texel format has one | (new) |
-| capability | Something a bitstream may or may not have, with a bit of its own in `RAST_CAPS` (CMD-05): attribute setup, blending, the scissor rectangle | "what the design has" |
-| version (of the registers) | The number in `RAST_CAPS` bits 31:24: it goes up when a register, a parameter word or a command changes its meaning | (new) |
-| scissor rectangle | The part of the render target that triangles draw into (`RAST_SCISSOR_MIN`, `RAST_SCISSOR_MAX`) | (new) |
-| texture addressing: repeat, clamp | What a texture coordinate beyond the texture's edge gives: the texture again, or the edge's texel (`RAST_TEX_SIZE` bits 11 and 12, for u and for v) | "wraps around" for repeat |
-| texel format | What a texel's 16 bits are: RGB565, ARGB1555, ARGB4444 (`RAST_TEX_SIZE` bits 10:9) | (new) |
-| alpha test | Drawing a pixel only if its alpha passes a compare function against a reference value (`RAST_ALPHA_TEST`); a failed pixel writes nothing | (new) |
-| alpha reference value, alpha compare function | The two halves of the alpha test: bits 7:0 and 10:8 of `RAST_ALPHA_TEST` | (new) |
-| cut-out | A shape made by a texture's transparent texels and the alpha test, not by triangles | (new) |
-| translucent, opaque | Drawn with blending, and without | see-through, solid |
-| submission format | How the PC sends a triangle: one of the three below | way |
-| surface | A rectangle of 16-bit pixels in the SDRAM that is drawn into: a render target | (unchanged) |
+## Draw calls, on the PC
 
-## Submission formats
+| Term | Meaning here |
+|---|---|
+| batch | One load of the vertex buffer and what is drawn of it: `Raster.send_batch` (arrays), `Raster.draw_batch` (lists) |
+| meshlet | A run of a mesh's polygons with at most 256 different vertices, cut once and kept (`gpu_pass.Meshlets`) |
+| face | A flat convex polygon made of several triangles, so that they are clipped and culled as one (`mesh.polygons`) |
+| `Device`, `Pipeline`, `Pass`, `Buffer`, `Texture` | The graphics interface of `sw/host/gpu.py` ([graphics-api.md](graphics-api.md)) |
+| native, pc, approximate, missing | The four ways that interface answers for a feature |
+| `Raster`, `Gfx` | The libraries below it: the rasteriser's registers (`raster.py`), the 2D accelerator (`gfx.py`) |
+| workloads, replay | General test scenes (`sw/host/workloads.py`), drawn on the RTL by `make replay` |
 
-Each later one moved a stage of the pipeline from the PC into the FPGA. The names are of 2026-12-22. Since 2026-12-30 `indexed` is the only one, and needs no name any more; the others are here for older texts.
+## Texturing
 
-| Format | What the PC sends for a triangle | The FPGA does | Was called |
-| --- | --- | --- | --- |
-| `pc_setup` (removed 2026-12-30) | Edge parameters and attribute gradients: the full output of triangle setup | rasterisation | `gradients`; before that edges |
-| `unindexed` (removed 2026-12-30) | Three vertices with their attributes | triangle setup | `vertices`; before that values |
-| `indexed` | Vertices into the vertex buffer, then indices | primitive assembly, culling, triangle setup | kept |
-| (removed 2026-12-22) | Three vertex positions, then attribute gradients | edge setup | `positions`; before that corners |
+| Term | Meaning here |
+|---|---|
+| texel, texel format | A texture's pixel; RGB565, ARGB1555 or ARGB4444 (`RAST_TEX_SIZE` bits 10:9) |
+| Morton order | Addresses made of x's and y's bits in turn: how textures lie in memory, and a surface that draws into one (`RAST_MODE` bit 8) |
+| addressing: repeat, clamp | Beyond the edge the texture again, or the edge's texel; chosen for u and v each |
+| mip level, mip chain | Half-size copies of a texture, down to 1x1 |
+| LOD, triangle LOD | Which level a pixel is drawn from. The triangle LOD is one number a triangle, in sixteenths of a level, made by setup (`rast_triangle_lod`) and adjusted per pixel by its distance |
+| LOD bias | A number added to the LOD, or a level forced (`RAST_TEX_LOD`) |
+| bilinear, trilinear | A weighted mean of four texels; of that in two mip levels |
+| visit | One pass of a pixel through the one texture unit: one, plus one each for trilinear, a second texture, and its trilinear |
+| second texture | A pixel's other texture, with its own coordinates (`RAST_TEX2_*`) |
+| combine mode | How the two textures make one colour (modulate, modulate 2x, add, add signed, or mixed by an alpha). Not the blend mode |
+| colour combine mode | How the texture colour is combined with the vertex colour: modulate, modulate 2x, add, add signed, decal (`RAST_COMBINE`) |
+| light map | A coarse second texture saying how much light falls on a surface |
+| texture cache, block | 1,024 blocks of 64 texture words in block RAM (`rast_cache`), fetched when a pixel needs one |
+| cache flush | Invalidating the cached blocks after texture words changed (`RAST_CTRL` bit 1) |
 
-## Registers and constants
+## Pixels
 
-| Now | Was |
-| --- | --- |
-| `RAST_VTX_ADDR` (+0x44) | `RAST_CORNER_AT` |
-| `RAST_VTX_DATA` (+0x48) | `RAST_CORNER` |
-| `RAST_PRIM` (+0x4C) | `RAST_KIND` |
-| `RAST_INDEX` (+0x50) | `RAST_DRAW` |
-| `PRIM_LIST`, `PRIM_STRIP`, `PRIM_FAN` | `KIND_LIST`, `KIND_STRIP`, `KIND_FAN` |
-| `PRIM_CULL`, `PRIM_CULL_CCW` | `KIND_CULL`, `KIND_OTHERS` |
-| `INDEX_RESTART` | `DRAW_ANEW` |
-| (removed 2026-12-30: triangle setup is always on) | `MODE_SETUP` (mode bit 11); before that `MODE_EDGE_SETUP` (bit 11) and `MODE_ATTR_SETUP` (bit 12); before that `MODE_CORNERS`, `MODE_VALUES` |
-| `VTX_COUNT` (256) | `KEPT` |
-| `V_X`, `V_Y`, `V_Z`, `V_RG`, `V_B`, `V_U`, `V_V`, `V_W` | `K_X` ... `K_W` |
+| Term | Meaning here |
+|---|---|
+| surface, render target | A rectangle of RGB565 pixels in the SDRAM that is drawn into |
+| pipeline, stage | The rasteriser's way of a pixel (`rast_engine`), a step of one clock of it |
+| depth compare function | never, less, equal, lequal, greater, notequal, gequal, always (`RAST_DEPTH` bits 18:16) |
+| depth clear value, depth-only | What a clear writes; drawing that writes depth and no colour (`RAST_DEPTH` bit 19) |
+| early depth test | The depth test before texturing; the depth is written at the end |
+| alpha | A pixel's opacity, 0 to 255: the constant alpha times the texture's times the vertex alpha |
+| alpha test | A pixel is drawn only if its alpha passes a compare against a reference value (`RAST_ALPHA_TEST`) |
+| cut-out | A shape made by transparent texels and the alpha test |
+| blend mode | Alpha blending, additive, multiplying, premultiplied alpha (`RAST_BLEND` bits 10:9) |
+| source and destination factor | The general form of blending, with factors chosen from lists (not built, BLD-11) |
+| opaque, translucent | Drawn without and with blending |
+| fog table | 64 amounts of fog by depth (`rast_fog`) |
+| scissor rectangle | The part of the target that triangles draw into (`RAST_SCISSOR_MIN`, `_MAX`) |
+| dithering | A 4x4 ordered pattern from 8 bits a part to 5, 6 and 5 |
 
-## Modules and files
+## System and timing
 
-| Now | Was |
-| --- | --- |
-| `rtl/rast/rast_edge_setup.sv` | `rast_setup.sv` |
-| `rtl/rast/rast_attr_setup.sv` | `rast_values.sv` |
-| `rtl/rast/rast_prim_assembly.sv` | `rast_gather.sv` |
-| `sim/cocotb/tb_edge_setup.sv`, `test_rast_edge_setup.py` | `tb_setup.sv`, `test_rast_setup.py` |
-| `sim/cocotb/tb_attr_setup.sv`, `test_rast_attr_setup.py` | `tb_values.sv`, `test_rast_values.py` |
-| `sim/cocotb/tb_prim_assembly.sv`, `test_rast_prim_assembly.py` | `tb_gather.sv`, `test_rast_gather.py` |
-| `docs/edge-setup.md` | `docs/edges-in-fpga.md` |
-| `docs/attribute-setup.md` | `docs/values-in-fpga.md` |
-| `docs/vertex-buffer.md` | `docs/corners-kept.md` |
+| Term | Meaning here |
+|---|---|
+| register bus, host bridge | 16-bit addresses, 32-bit data; `host_bridge` turns the link's bytes into its reads and writes |
+| serial line, FT232H link | The two host ports ([ft232h-link.md](ft232h-link.md)); `--link uart` or `ft245` |
+| capability, version | A bit of `RAST_CAPS` for something a design may lack; its bits 31:24, which change when a register or command changes meaning |
+| reference model, exact setup | `sim/models/raster_model.py`, what is drawn; `sim/models/exact_setup.py`, the same setup in exact fractions |
+| `BufferRaster`, `primitives`, `make_vertex` | `sim/models/vertex_buffer.py`: for hardware tests, the vertex buffer by hand, one triangle at a time |
+| `assemble`, `edge_setup_words`, `attr_setup_words` | The model's primitive assembly, edge setup and attribute setup |
+| start screen | The picture written into the framebuffer after a reset (`rtl/video/start_screen.sv`) |
+| input latency | From a key press to the frame that shows it, up to the middle of the screen |
+| input-to-photon latency | The whole of it, with keyboard and monitor |
+| missed vsync | A frame not ready for its refresh, so the one before is shown again |
+| seed, placement | One run of nextpnr from one random start ([timing-notes.md](timing-notes.md)) |
+| TEX-12, DEF-03 and such | Items of the checklist in [gpu-spec.md](gpu-spec.md) |
 
-## Library (`sw/host/raster.py`)
+## Old names in hist/ and archive/
 
-| Now | Was |
-| --- | --- |
-| `Raster.draw_batch(points, indices, topology, colors, uvs, ws)` (since 2026-12-30) | `Raster.load_vertices(...)` and `draw_indexed(...)`; before that `keep(...)` and `draw(...)` |
-| `cull="cw"`, `cull="ccw"` | `leave_out="clockwise"`, `"anticlockwise"` |
-| (removed 2026-12-30: a batch loads its own vertices) | `Raster.alloc_vertices(count)`, before that `Raster.free(count)` |
-| (removed 2026-12-30: 1/w is the vertex's own) | `Raster.near_plane(distance)`, before that `Raster.nearest(distance)` |
-| (removed) | `Raster.edge_setup(on)`, `Raster.attr_setup(on)`; before that `Raster.corners(on)`, `Raster.values(on)` |
-| (removed 2026-12-30: there is one format) | `Raster.send_as(fmt)`, `FORMATS`, `format_of(link)`, `triangle_words(...)`, `demo --format`, `check --format`; before that `send_as(way)`, `WAYS`, `way_of(link)`, `--way` |
-| `BufferRaster.triangle(...)`, in `sim/models/vertex_buffer.py`, for tests | `Raster.triangle(...)` |
-| `primitives(indices, topology)`, in `sim/models/vertex_buffer.py` | `by_numbers(numbers, kind)` |
-| `make_vertex`, `vertex_words`, `Vertex`, in the same file | `kept_corner`, `kept_words`, `Kept` |
+| Old | Now |
+|---|---|
+| corner; kept corners, memory of corners | vertex; vertex buffer |
+| values, values at the corners, stepped values | vertex attributes, interpolants |
+| values' set-up, `rast_values`; `rast_setup` | attribute setup; edge setup |
+| gathering, `rast_gather` | primitive assembly |
+| by numbers, the kept way; kind; leave out | indexed; primitive topology; culling |
+| `RAST_CORNER_AT`, `RAST_CORNER`, `RAST_KIND`, `RAST_DRAW` | `RAST_VTX_ADDR`, `RAST_VTX_DATA`, `RAST_PRIM`, `RAST_INDEX` |
+| LOD base, level word | triangle LOD |
+| `gradients`, `pc_setup` (all setup on the PC); `vertices`, `unindexed` (three vertices, no indices); `positions` | removed formats; vertices and indices are the only one |
+| `RAST_PARAM`, `send_as`, mode bit 11 | removed with those formats |
+| `load_vertices`, `draw_indexed` (of `Raster`), `keep`, `draw` | `Raster.draw_batch`, `send_batch` |
+| `near_plane`, `nearest` | gone: 1/w is the vertex's own |
+| `TEX_LOAD`, texture store | gone: the texture cache |
+| `edges-in-fpga`, `values-in-fpga`, `corners-kept` (document names) | the designs of edge setup, attribute setup and the vertex buffer, now in `archive/` |
 
-## Model (`sim/models/raster_model.py`)
+## Where it came from
 
-| Now | Was |
-| --- | --- |
-| `VTX_ADDR`, `VTX_DATA`, `PRIM`, `INDEX` | `CORNER_AT`, `CORNER`, `KIND`, `DRAW` |
-| `assemble(vertices, mode)` | `gather(kept, mode, level)` |
-| `edge_setup_words`, `edge_words` | `corner_words`, `corner_edge` |
-| `vertex_attrs`, `attr_setup_words` | `corner_values`, `value_words` |
-| `sort_by_y` | `top_to_bottom` |
-| `RasterModel.vertices`, `.indices`, `.rejected`, `.indexed_count` | `.kept`, `.numbers`, `.nothing`, `.numbered` |
-| `BlockCache.flush()` | `BlockCache.forget()` |
-
-## Signals in `rast_regs.sv` and other modules
-
-| Now | Was |
-| --- | --- |
-| (removed 2026-12-30) | `setup_on` (triangle setup, mode bit 11); before that `edge_on`, `attr_on`, `attr_list`; before that `corners`, `values`, `at_corners` |
-| `edge_*`, `attr_*`, `asm_*` (each module's signals) | `setup_*`, `values_*`, `gather_*` |
-| `vtx_index`, `vtx_word`, `vtx_we`, `vtx_waddr`, `vtx_wdata` | `corner_no`, `corner_word`, `keep_we`, `keep_at`, `keep_word` |
-| `topology`, `cull`, `culled` | `kind`, `cull`, `left_out` |
-| `idx_seen`, `idx_first`, `idx_prev`, `strip_odd` | `seen`, `first_no`, `second_no`, `odd` |
-| `tri_indices`, `tri_odd` | `three`, `three_odd` |
-| `lod_word` (of `rast_triangle_lod`); there is no wait for it | `lod_base`, `lod_wait`; before that `level`, `waiting` |
-| `indexed`, `index_we`, `index_word` | `by_numbers`, `draw_we`, `draw_word` |
-| `IW` (index width) | `NW` |
-| `asm_shade`, `asm_texture`, `asm_persp` | `g_shade`, `g_texture`, `g_persp` |
-| ports `verts`, `verts_q`, `reject`, `indices` | `corners`, `kept`, `none`, `numbers` |
-| `V_LAST` in `rast_prim_assembly` | `K_LAST` |
-| `C_FLUSH`, `flush_at` in `rast_cache` | `C_FORGET`, `forget_at` |
+- [hist/2026-12-20-terminology.md](hist/2026-12-20-terminology.md): the change to standard terms.
+- [archive/vertex-buffer.md](archive/vertex-buffer.md), [archive/draw-calls.md](archive/draw-calls.md): vertex buffer, batches and meshlets.
+- [hist/2026-12-30-one-triangle-format.md](hist/2026-12-30-one-triangle-format.md): the removal of the other formats.

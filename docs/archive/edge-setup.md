@@ -203,7 +203,7 @@ Each is a step of its own with a walk through the code, as before.
   check. Under 2 microseconds a triangle did not seem worth that.
 - **Who sorts the vertices.** Planned: the PC, until step 4, where vertices come in an order
   that the triangles share and the FPGA has to sort (three comparisons).
-- **The C++ player** (`vgafpga-demo`) makes its own lists and would need the same change to
+- **The C++ player** ([vgafpga-demo](https://github.com/sigman78/vgafpga-demo)) makes its own lists and would need the same change to
   use the `positions` format; nothing forces it to, since the old list stays.
 
 ## Step 3, sketched

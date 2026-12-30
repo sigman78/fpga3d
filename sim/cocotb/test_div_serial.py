@@ -2,11 +2,10 @@
 for each bit of the quotient.
 
 The proof (formal/div_serial.sby) says what a result is, for any widths. This
-test runs the module at the sizes the design uses or will use, 33 by 16
-bits with 17 bits of quotient (an edge of a triangle: docs/edge-setup.md),
-64 by 32 with 32, and 100 by 32 with 68 of which a start with `skip` leaves
-34 out (an attribute: docs/attribute-setup.md), and looks at what a proof of
-the module cannot: that
+test runs the module at 33 by 16 bits with 17 bits of quotient (an edge of a
+triangle: docs/triangle-setup.md), and at two sizes that the design does not
+use, 64 by 32 with 32, and 100 by 32 with 68 of which a start with `skip`
+leaves 34 out, and looks at what a proof of the module cannot: that
 the numbers are Python's own quotient and remainder, and, at the edge's
 size, that the divisions an edge needs give the words the reference model
 (sim/models/raster_model.py, edge_words) has for it.

@@ -123,8 +123,8 @@ class LinkWasReset(HostLinkError):
 
 
 def ask_for_the_board(port):
-    """The one board is shared with other projects: `fpga-lease` (~/.local/bin,
-    `fpga-lease --help`) knows who has it. HostLinkError if somebody else does;
+    """The one board is shared with other projects: `fpga-lease`, a script outside
+    this repo, knows who has it. HostLinkError if somebody else does;
     if nobody has, it is taken for five minutes. Where there is no such
     command, or no real port, nobody is asked."""
     if str(port).startswith(("/dev/tty", "/dev/serial", "ftdi:")) and shutil.which("fpga-lease"):

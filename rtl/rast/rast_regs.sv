@@ -18,7 +18,7 @@
 //                        [2] shading: red, green and blue change across the
 //                            triangle (else every pixel has RAST_COLOR)
 //                        [3] dithering
-//                        [4] texture: the colour is multiplied by the texture's
+//                        [4] texture: the colour is combined with the texture's
 //                        [5] bilinear filtering of the four texels around, not the nearest
 //                        [6] perspective: with texture, the texture coordinates
 //                            are divided out per pixel (rtl/rast/rast_persp.sv)
@@ -45,7 +45,7 @@
 //                            what the parameter words at +0x10 were.)
 //                        [12] vertex alpha, with shading: the vertices'
 //                            colours have an alpha, which a pixel's alpha is
-//                            multiplied by (docs/vertex-alpha.md)
+//                            multiplied by (docs/colour-and-alpha.md)
 //                        [13] two textures, with bit 4: each vertex has a
 //                            second pair of texture coordinates (u2 and
 //                            v2). A pixel's
@@ -55,7 +55,7 @@
 //                            half of it for each of the two
 //                        [14] colour and alpha in perspective, with bits 2
 //                            and 6: divided per pixel like the texture
-//                            coordinates (docs/perspective-colour.md), with
+//                            coordinates (docs/colour-and-alpha.md), with
 //                            texture or without
 //   +0x14 RAST_COLOR     [15:0] the colour of triangles drawn without shading
 //   +0x18 RAST_TEX_BASE  [23:6] memory word address of the texture that
@@ -89,8 +89,8 @@
 //   +0x28 RAST_PIXELS      pixels that the walk has sent off: those of a
 //                          triangle that are on the surface
 //   +0x2C RAST_WRITTEN     of those, the ones written to the memory (the
-//                          others failed the depth test, or were drawn
-//                          with "depth only")
+//                          others failed the depth or the alpha test, or
+//                          were drawn with "depth only")
 //   +0x30 RAST_FETCHED     blocks of texture fetched from the memory
 //   +0x34 RAST_CLOCKS      clocks in which the rasteriser was busy: drawing,
 //                          clearing the depth buffer, fetching or flushing
@@ -105,7 +105,7 @@
 //                               not clear the table
 //
 //
-// The vertex buffer, and the triangles made of what is in it (docs/vertex-buffer.md):
+// The vertex buffer, and the triangles made of what is in it (docs/triangle-setup.md):
 //   +0x44 RAST_VTX_ADDR  write  [7:0] the index of the vertex whose first
 //                               word is written next
 //                        read   [7:0] that index, [11:8] the word within it
@@ -150,8 +150,8 @@
 //
 // Blend state:
 //   +0x58 RAST_BLEND     [7:0]   the constant alpha. A pixel's alpha is this
-//                                (255 after reset), with texture times the
-//                                texture's alpha there, where 255 stands
+//                                (255 after reset), times the vertices' (mode
+//                                bit 12) and the texture's, where 255 stands
 //                                for 1. It is how much of a blended pixel's
 //                                own colour goes in, 0 none, 255 all, and
 //                                what the alpha test looks at
@@ -226,13 +226,13 @@
 //                                multiple of
 //   +0x70 RAST_DEPTH_WORDS       the words of the depth buffer
 //
-// The second texture (RAST_MODE bit 13; docs/two-textures.md):
+// The second texture (RAST_MODE bit 13; docs/texturing.md):
 //   +0x78 RAST_TEX2_BASE [23:6] its address, as RAST_TEX_BASE
 //   +0x7C RAST_TEX2_SIZE [3:0], [7:4], [10:9], [11], [12] its width, height,
 //                              texel format and clamping, as in
-//                              RAST_TEX_SIZE. Its alpha is not used
+//                              RAST_TEX_SIZE. Combine mode 5 uses its alpha
 //                        [8]   its mip levels follow it, as in
-//                              RAST_TEX_SIZE (docs/second-texture-mip-levels.md)
+//                              RAST_TEX_SIZE (docs/texturing.md)
 //                        [13]  bilinear filtering of this one (RAST_MODE bit
 //                              5 is the first one's alone)
 //                        [15:14] the combine mode: how red, green and blue
@@ -250,7 +250,7 @@
 //                              10 is the first one's alone)
 // (+0x74 is not used: it is kept for a depth bias. Nor is +0x10.)
 //
-// Mip levels (RAST_MODE bit 7; docs/triangle-lod.md):
+// Mip levels (RAST_MODE bit 7; docs/triangle-setup.md):
 //   +0x80 RAST_TEX_LOD   [11:0] signed, sixteenths of a level: the LOD bias. It
 //                              is added to the triangle LOD that triangle
 //                              setup makes: above 0 smaller levels, below 0
@@ -531,7 +531,7 @@ module rast_regs #(
     logic       color_on;    // mode bit 14, colour in perspective,
     wire        color_persp = shade && persp && color_on;     //   which counts with shading and perspective
 
-    // Setup has two stages, each with a triangle of its own (docs/draw-calls.md, step 3).
+    // Setup has two stages, each with a triangle of its own (docs/triangle-setup.md, "Two stages").
     //
     //   1  primitive assembly: from the write of an index until stage 2 takes the triangle over
     //      (`assembling`). Its words, the vertices' attributes, do not go into the parameter
@@ -543,7 +543,7 @@ module rast_regs #(
     //
     // `hand_over` is the clock in which a triangle goes from 1 to 2: it is complete (`made`), and
     // the one before has left the list. The halves change places with it. A stage of its own for
-    // edge setup would bring a third more of the gain, for a second set of the edges' registers.
+    // edge setup would bring half as much again, for a second set of the edges' registers.
     logic        assembling;
     logic        made;
     logic        setting_up;
@@ -573,7 +573,7 @@ module rast_regs #(
     // Its `done` starts attribute setup, which reads the per-vertex words
     // that primitive assembly made and writes its six words an attribute.
     // (It divides by the triangle's area, by multiplying with the area's
-    // reciprocal: edge setup says when it knows the area, about 140 clocks
+    // reciprocal: edge setup says when it knows the area, 100 to 140 clocks
     // before its `done`, and the reciprocal is made in that time.) Its own
     // `done` comes after its last word, so that word is in the list when
     // `start` follows, three clocks later at the earliest.

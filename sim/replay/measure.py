@@ -1,6 +1,6 @@
 """Workloads on the rasteriser's RTL: what each sends, what the PC takes for it and how long the drawing takes. See `make replay`.
 
-    python sim/replay/measure.py build/replay/sim/replay [--pak ~/games/quake2-demo/baseq2/pak0.pak] [NAME ...]
+    python sim/replay/measure.py build/replay/sim/replay [--pak path/to/pak0.pak] [NAME ...]
 
 A table with a row for each scene; all numbers are means over its frames:
 

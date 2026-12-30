@@ -9,7 +9,7 @@ of 200,000 triangles, the degenerate ones included.
 
 ## The decisions
 
-The user pointed at the C++ demo player's `encode()` (`vgafpga-demo/src/commands.cpp`) and
+The user pointed at the C++ demo player's `encode()` (`src/commands.cpp` of [vgafpga-demo](https://github.com/sigman78/vgafpga-demo)) and
 asked whether its way of calculating was a way to simplify the math further; they took it to
 do without 64-bit floating point and were not sure it was precise to the bit. Then asked what
 the study's "extreme" triangles are, whether it would be all right for them to diverge, and

@@ -22,7 +22,7 @@ Either user works without the other. What each is for:
 | Smoke, a decal with soft edges | ARGB4444 | greater than 0 (optional: saves memory accesses) | over | off |
 | A glow, sparks, light | ARGB4444 | greater than 0 (optional) | additive | off |
 
-![A pixel's alpha](diagrams/alpha.svg)
+![A pixel's alpha](../diagrams/alpha.svg)
 
 ## A pixel's alpha
 

@@ -57,35 +57,7 @@ the whole surface. A pixel outside the rectangle is as one outside the
 surface: not drawn, not counted, it only moves the interpolants along. (The
 depth buffer's clear is not held to the rectangle.)
 
-What the design has
--------------------
-Three registers say what the design is, so that a program need not try.
-They are read only, and a write to one does nothing.
-
-    CAPS         [31:24] the version: 3. It goes up when a register, a
-                 vertex's word or a command changes its meaning, so that
-                 a program written for the version before would draw
-                 something else; a new capability alone does not change it.
-                 (3 since a vertex's 1/w is a floating point number and
-                 all triangles are indexed: the register at 0x10, to which
-                 a triangle's parameters could be written one by one, and mode
-                 bit 11, which said what those were, are gone.)
-                 [23:0] a bit for each capability that a design might not
-                 have (CAP_...): this model has all of them, unless it is
-                 made without the second texture (`two_textures`) or
-                 without vertex alpha (`vertex_alpha`) or without the colour
-                 combine mode (`color_combine`) or without the mix of two
-                 textures (`texture_mix`) or without colour in perspective
-                 (`perspective_color`), as the hardware once was. What
-                 every design with this register has is not listed.
-    LIMITS       sizes, each the power of two it is: [3:0] the largest
-                 texture's side (8: 256 texels), [7:4] the blocks that the
-                 texture cache keeps (10: 1024), [11:8] the vertices of the
-                 vertex buffer (8: 256), [15:12] the words that a texture's
-                 address is a multiple of (6: 64).
-    DEPTH_WORDS  the words of the depth buffer (76,800).
-
-With the depth test on, it
+With the depth test on, a pixel
 is drawn only if its depth passes the depth compare function against the
 depth buffer's value there: after reset, if it is less; the DEPTH register
 has a bit each for less, equal and greater, which makes the usual eight
@@ -112,7 +84,7 @@ in the same way, 255 again standing for 1:
     own   = (constant * (vertices' + 1)) >> 8
     alpha = (own * (texture's + 1)) >> 8           without texture: own
 
-Without shading the mode bit does nothing. (docs/vertex-alpha.md)
+Without shading the mode bit does nothing. (docs/colour-and-alpha.md)
 
 The alpha test comes with the depth test, before anything is written. The
 pixel's alpha is compared with the ALPHA_TEST register's reference value
@@ -127,7 +99,7 @@ texture on, each part is then multiplied by the texture's there (see below),
 where a colour's 255 stands for 1: white leaves the texture as it is.
 
 That is the colour combine mode "modulate". The register COMBINE has others
-(docs/vertex-alpha.md): t is the texture's part, or the two textures' once
+(docs/colour-and-alpha.md): t is the texture's part, or the two textures' once
 they are combined; c the pixel's own; a the first texture's alpha.
 
     COMBINE [2:0]  0  modulate      (t * (c + 1)) >> 8
@@ -241,10 +213,34 @@ still the next texel, wrapped: it is read and weighs nothing.) For this
 the division's result is taken with 20 bits, signed, in place of the
 lowest 12: it is right for u and v below 4,096 texels either way.
 
+What the design has
+-------------------
+Three registers say what the design is, so that a program need not try.
+They are read only, and a write to one does nothing.
+
+    CAPS         [31:24] the version: 3. It goes up when a register, a
+                 vertex's word or a command changes its meaning, so that
+                 a program written for the version before would draw
+                 something else; a new capability alone does not change it.
+                 [23:0] a bit for each capability that a design might not
+                 have (CAP_...): this model has all of them, unless it is
+                 made without the second texture (`two_textures`) or
+                 without vertex alpha (`vertex_alpha`) or without the colour
+                 combine mode (`color_combine`) or without the mix of two
+                 textures (`texture_mix`) or without colour in perspective
+                 (`perspective_color`). What
+                 every design with this register has is not listed.
+    LIMITS       sizes, each the power of two it is: [3:0] the largest
+                 texture's side (8: 256 texels), [7:4] the blocks that the
+                 texture cache keeps (10: 1024), [11:8] the vertices of the
+                 vertex buffer (8: 256), [15:12] the words that a texture's
+                 address is a multiple of (6: 64).
+    DEPTH_WORDS  the words of the depth buffer (76,800).
+
 A second texture
 ----------------
-(docs/two-textures.md. A model made with `two_textures` off is a design
-without all of it, as there have been.)
+(docs/texturing.md. A model made with `two_textures` off is a design
+without all of it.)
 
 With mode bit 13, and texture on, a pixel has a second texture: a light map,
 a detail texture, a glow. It has registers and texture coordinates of its
@@ -274,7 +270,7 @@ either kind, is combined with the second one's:
     5  mix by the second texture's alpha   the same, with that alpha as v
     6, 7                                   the same as 4 and 5: bit 16 says "mix", bit 14 by which alpha
 
-(4 and 5: docs/vertex-alpha.md. An alpha of 0 is the first texture and 255 the
+(4 and 5: docs/texturing.md. An alpha of 0 is the first texture and 255 the
 second, exactly. The vertices' alpha is the one interpolated for the pixel,
 by itself: without the constant alpha, and whatever COMBINE bit 5 says of
 the pixel's alpha. A pixel without vertex alpha has 255 there, and so has a
@@ -285,7 +281,7 @@ follows. The texture's alpha is the first one's; the second's is used by mode 5 
 The second texture's texels are asked for after the first one's (each of the
 two: its own level's and then, with trilinear filtering, the next one's).
 
-The second texture's mip levels (docs/second-texture-mip-levels.md) are
+The second texture's mip levels (docs/texturing.md) are
 chosen as the first one's are ("Mip levels" below), by a triangle LOD of its
 own, which triangle setup makes of S2, T2 and Q; TEX_LOD has a LOD bias or a
 fixed level for it.
@@ -383,8 +379,7 @@ is cut to 16 bits and r is rounded down, which pull opposite ways). The 6 are
 for that: a place that is a whole number of sixteenths, as at a pixel a texel, stays
 one, and is not cut to the sixteenth below (up to 256 texels from 0 always but for a few in
 100,000, up to 512 in 99 of 100 cases). So any place is at most 6/32 of
-a sixteenth too large, that part in 32768 aside. (Until 2026-12-30 `low` and the 6
-were not there, and a place was up to two sixteenths too small.) The
+a sixteenth too large, that part in 32768 aside. The
 whole part of u must fit 12 bits (4096 texels either way); what does not fit
 wraps around.
 
@@ -421,13 +416,13 @@ already, and f the 5 bits below the first 1 of Q: Q is m * 2**(31 - n)
 with m from 1 to 2, so minus twice its log2 is 2 * n - 2 * log2(m) - 62,
 log2(m) is taken as m - 1, and the 62 is in `base` already. That
 m - 1 is right at both ends and 0.086 too small in between, so a level can
-begin up to a sixth of a level early. `base` is a signed 16-bit word.
+begin up to 0.15 of a level early or 0.09 late. `base` is a signed 16-bit word.
 Without perspective Q is 2**28 for every pixel and the level is the same
 for the whole triangle: (base + 96) // 16. If the texture is there
 without its mip levels, the level is 0 whatever the mode.
 
 Triangle setup makes the triangle LOD (`triangle_lod_word` below;
-docs/triangle-lod.md; in the hardware it is rtl/rast/rast_triangle_lod.sv).
+docs/triangle-setup.md; in the hardware it is rtl/rast/rast_triangle_lod.sv).
 The register TEX_LOD changes the choice:
 
     TEX_LOD    [11:0] signed, in sixteenths of a level: the LOD bias, which
@@ -457,7 +452,7 @@ then those of the next (`mip_levels` below).
 
 The vertex buffer
 -----------------
-(docs/vertex-buffer.md.)
+(docs/triangle-setup.md.)
 
 The rasteriser has a vertex buffer of 256 vertices, 16 words each:
 
@@ -539,7 +534,7 @@ and v * Q / 2**28, rounded to the nearest whole number (halves up), the low
 32 bits; S2 and T2 are made of u2 and v2 the same way.
 
 With mode bit 14, and shading and perspective, colour and alpha are in
-perspective too (docs/perspective-colour.md), with texture or without.
+perspective too (docs/colour-and-alpha.md), with texture or without.
 Primitive assembly then makes for each of red, green, blue and
 (with vertex alpha) alpha, c from 0 to 255, a word of 32 bits at each vertex,
 
@@ -552,7 +547,7 @@ them in those same places, without the half that it adds to a linear colour,
 and a pixel's colour is C / Q, divided as S / Q is, to the nearest whole
 number and stopped at 0 and 255 (`perspective_colour`).
 
-Edge setup (`edge_setup_words`; docs/edge-setup.md, rtl/rast/rast_edge_setup.sv)
+Edge setup (`edge_setup_words`; docs/triangle-setup.md, rtl/rast/rast_edge_setup.sv)
 makes words 0 to 18 from words 0 to 5. The triangle is rejected (nothing is
 drawn, and no triangle counted) if no row's centre is between the top and the
 bottom vertex on the surface, or if the three are on one line (a degenerate
@@ -562,8 +557,8 @@ It is culled, the same way, if it has the winding that PRIM does not want.
 With texture and mip levels on the triangle LOD is made from words 0 to 5
 and 43 to 60, and is word 61 (`triangle_lod_word`).
 
-Attribute setup follows (`attr_setup_words`; docs/attribute-setup.md, and
-docs/attribute-reciprocal.md for the arithmetic; rtl/rast/rast_attr_setup.sv).
+Attribute setup follows (`attr_setup_words`; docs/triangle-setup.md
+and rtl/rast/rast_attr_setup.sv).
 It makes for each attribute the six words in its usual place, which takes the
 place of what was there of the vertices: all of that is read before any of
 those is written. Then the triangle is drawn.
@@ -588,9 +583,10 @@ FAR = 0xFFFF             # what a cleared depth buffer holds after reset: the de
 
 # Register offsets within the rasteriser's block. Keep in step with rtl/rast/rast_regs.sv.
 CTRL, DST_BASE, DST_SIZE, MODE, COLOR, TEX_BASE, TEX_SIZE = 0x00, 0x04, 0x08, 0x0C, 0x14, 0x18, 0x1C
-TEX_FETCHES = 0x20       # hardware only: blocks of texture fetched from the memory since the last flush
+TEX_FETCHES = 0x20       # blocks of texture fetched from the memory since the last flush (CachedRasterModel only)
 # Counters, set to 0 by CTRL_ZERO: triangles started; pixels of them on the
-# surface; those written to the memory (the rest failed the depth test);
+# surface; those written to the memory (the rest failed the depth or the alpha
+# test, or were drawn with "depth only");
 # blocks of texture fetched (CachedRasterModel only). And two that only the
 # hardware has, which read 0 here: clocks busy, clocks waiting for the cache.
 TRIANGLES, PIXELS, WRITTEN, FETCHED, CLOCKS, CACHE_CLOCKS = 0x24, 0x28, 0x2C, 0x30, 0x34, 0x38
@@ -651,7 +647,7 @@ DEPTH_FUNC_SHIFT = 16
 DEPTH_ONLY = 1 << 19     # a pixel that passes writes its depth (with depth write on), and not its colour
 DEPTH_MASK = 0xFFFFF     # the bits that the hardware keeps
 DEPTH_RESET = DEPTH_LESS << DEPTH_FUNC_SHIFT | FAR
-BLEND = 0x58             # blend state: [7:0] the constant alpha, [8] alpha blending on, [9] additive
+BLEND = 0x58             # blend state: [7:0] the constant alpha, [8] alpha blending on, [10:9] the blend mode
 BLEND_ON = 1 << 8        # mix the pixel with what is in the memory there
 BLEND_ADD = 1 << 9       # with BLEND_ON: add to it (blend mode 1)
 BLEND_MODE_SHIFT = 9     # bits 10..9, with BLEND_ON: the blend mode
@@ -892,7 +888,7 @@ def vertex_attrs(params, mode):
 def attr_reciprocal(area):
     """The reciprocal of a triangle's area (the direction's sum without its
     sign: 1 to below 2**32) as attribute setup has it
-    (docs/attribute-reciprocal.md): (inverse, n). The area moved left n
+    (docs/triangle-setup.md): (inverse, n). The area moved left n
     places has its bit 31 set, and the inverse is 2**65 - 1 divided by that,
     rounded down: 34 bits, the top one set."""
     n = 32 - area.bit_length()
@@ -931,7 +927,7 @@ def attr_setup_words(verts, head, values, half):
     sign where area is below 0: the divisions are by a number above 0.)
     Three divisions, each to the nearest, and each done as a multiplication
     by the area's reciprocal (q is `attr_quotient`, with `attr_reciprocal`
-    of the area; docs/attribute-reciprocal.md):
+    of the area; docs/triangle-setup.md):
 
         per pixel = q(16 * across)
         per row   = q(16 * down) + step * per pixel
@@ -1075,7 +1071,7 @@ def triangle_lod_word(verts, stq, nearest, tex_lod):
     nearest mip level (no trilinear filtering), so half a level is added:
     they round down. `tex_lod`: the register, for its LOD bias.
 
-    Whole numbers only (docs/triangle-lod.md). For vertices i and j
+    Whole numbers only (docs/triangle-setup.md). For vertices i and j
 
         m = S_i * Q_j - S_j * Q_i        in full, 65 bits
 
@@ -1235,7 +1231,7 @@ def perspective(s, t, q):
     return out
 
 
-COLOR_UP = 20            # colour in perspective: a colour is c << COLOR_UP times Q / 2**28 (docs/perspective-colour.md says why)
+COLOR_UP = 20            # colour in perspective: a colour is c << COLOR_UP times Q / 2**28 (docs/colour-and-alpha.md says why)
 
 
 def colour_quotient(c, q):

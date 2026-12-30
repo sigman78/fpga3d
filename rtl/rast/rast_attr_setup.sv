@@ -4,7 +4,7 @@
 // first).
 //
 // What comes out is defined by `attr_setup_words` in
-// sim/models/raster_model.py, word for word; docs/attribute-reciprocal.md
+// sim/models/raster_model.py, word for word; docs/triangle-setup.md
 // says why it is these sums. In short, with a, b, c the vertices from top to
 // bottom (sixteenths of a pixel), and va, vb, vc an attribute's values at
 // them (a whole number of 1/65536):
@@ -48,7 +48,7 @@
 //   Q        words 55..60, the same without a sign          to 55..60
 //   S2, T2   words 62..67 and 68..73, like S and T          to the same places
 //
-// With `persp_color` (docs/perspective-colour.md) the colours are C, a colour
+// With `persp_color` (docs/colour-and-alpha.md) the colours are C, a colour
 // times 1/w, and have 32 bits a vertex, low half first, where their six words
 // go, as S and T have; and they get no half unit. Then there is Q too, with
 // texture or without.

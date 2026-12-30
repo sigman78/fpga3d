@@ -1,6 +1,6 @@
 # A start screen
 
-*2026-12-30. Asked for by the user, for this project and for `pvrfpga`: "instead of test pattern draw bitmapped font project name with subtle gradient effect, underline with spectrum-era-like sectioned gradient bar, dotted 1 px screen borders. Preferably this should be initial framebuffer contents". TGT-21 in `../gpu-spec.md`.*
+*2026-12-30. Asked for by the user, for this project and for [pvrfpga](https://github.com/sigman78/pvrfpga): "instead of test pattern draw bitmapped font project name with subtle gradient effect, underline with spectrum-era-like sectioned gradient bar, dotted 1 px screen borders. Preferably this should be initial framebuffer contents". TGT-21 in `../gpu-spec.md`.*
 
 ![The start screen](../start-screen.png)
 

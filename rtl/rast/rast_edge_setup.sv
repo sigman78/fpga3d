@@ -3,7 +3,7 @@
 // vertices' x and y.
 //
 // What comes out is defined by `edge_setup_words` in sim/models/raster_model.py,
-// word for word; docs/edge-setup.md says why it is these sums. In short,
+// word for word; docs/triangle-setup.md says why it is these sums. In short,
 // with a, b, c the vertices from top to bottom, in sixteenths of a pixel:
 //
 //   first row of a y   (y + 7) >> 4
@@ -30,8 +30,8 @@
 // here; whoever sorted them says in `cull_left` which one that makes
 // unwanted.)
 //
-// How. One thing after another, since triangle setup has thousands of
-// clocks to spare (the serial line takes 555 for a word): one multiplier,
+// How. One thing after another, which is small and makes this the longest
+// part of a small triangle's setup (docs/performance.md): one multiplier,
 // one divider (rtl/common/div_serial.sv), one sum. Four jobs, and each is
 // "two products added up": the direction's sum, then the three edges' p.
 //
