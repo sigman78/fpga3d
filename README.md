@@ -10,8 +10,11 @@ setup to the DVI signal. Every picture is defined bit for bit by a reference mod
 | Mip-mapped floor in fog, glass, shadows, a lattice cut out by its alpha, a texture that the FPGA draws anew every frame | Two textures on every pixel: the walls, and a light map |
 | ![A knot of 5,642 triangles](docs/pictures/knot.png) | ![Four hundred boxes](docs/pictures/boxes.png) |
 | 5,642 small triangles, a colour at each vertex, dithered to 16 bits | 400 boxes, a draw call each |
+| ![A courtyard in Quake 2](docs/pictures/quake-courtyard.png) | ![A guard in Quake 2](docs/pictures/quake-guard.png) |
+| A level of Quake 2 at 60 frames a second: two textures on nearly every pixel | The same level: moving monsters, flickering lights, water |
 
-All pictures here were read back from the board's framebuffer (320x240, shown at twice the size).
+All pictures here were read back from the board's framebuffer (320x240, shown at twice the size). The level, its textures and
+models are id Software's, from the game's demo; none of its files are in this repository.
 
 ## What it can do
 
