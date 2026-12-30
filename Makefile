@@ -83,7 +83,7 @@ help:
 	@echo "setup:   bootstrap  docs  diagrams (render docs/diagrams/*.mmd, see scripts/bootstrap_diagrams.sh)"
 	@echo "checks:  lint  sim  test  formal  check (= all four); run side by side, JOBS=N to limit"
 	@echo "         test and formal pass over what has not changed since it passed; FRESH=1 runs all"
-	@echo "replay:  frames of the Quake 2 level on the rasteriser's RTL: clocks, and a digest of the pixels (PAK=...)"
+	@echo "replay:  workloads on the rasteriser's RTL: what they send, the PC's time, clocks, a digest of the pixels (PAK=... for Quake 2 too)"
 	@echo "view:    live window showing the simulated video output (needs libsdl2-dev)"
 	@echo "build:   synth  pnr  bit;  seeds (place with 8 seeds, print each one's worst path)"
 	@echo "         FAST=1 with any of them: patched yosys and nextpnr, less time (see ECP5_FAST in the Makefile)"
@@ -147,23 +147,21 @@ view:
 	    -LDFLAGS "$$(pkg-config --libs sdl2)" $(SIM_VIDEO_SRC)
 	$(BUILD)/sim/view/sim_video
 
-# Frames of the Quake 2 level drawn on the rasteriser's RTL at the board's sizes, with the clocks that each takes and a
-# digest of the pixels written: for comparing two designs, with no placing and no board. PAK is the game's (sw/host/walk.py).
-#   make replay PAK=~/games/quake2-demo/baseq2/pak0.pak            (REPLAY="--csv" for each frame's numbers)
+# Workloads (sw/host/workloads.py) drawn on the rasteriser's RTL at the board's sizes, behind the real host bridge: what each sends, what the
+# PC takes for it, how long the drawing takes, and a digest of the pixels written. For comparing two designs or two libraries, with no
+# placing and no board. With PAK, the game's file (sw/host/walk.py), frames of the Quake 2 level too.
+#   make replay [PAK=~/games/quake2-demo/baseq2/pak0.pak] [REPLAY="terrain knot --link 0"]
 PAK    ?=
-REPLAY ?= --link 6.5
-REPLAY_RTL := $(sort $(wildcard rtl/rast/*.sv rtl/common/*.sv))
+REPLAY ?=
+REPLAY_RTL := sim/replay/replay_top.sv rtl/host/host_bridge.sv $(sort $(wildcard rtl/rast/*.sv rtl/common/*.sv))
 
 .PHONY: replay
-replay: $(BUILD)/replay/frames.bin
-	@verilator --cc --exe --build -j 0 -O3 -Wall --assert --top-module rasteriser -GDEPTH_WORDS=76800 \
+replay:
+	@mkdir -p $(BUILD)/replay
+	@verilator --cc --exe --build -j 0 -O3 -Wall --assert --top-module replay_top \
 	    -Mdir $(BUILD)/replay/sim -CFLAGS -O2 -o replay $(REPLAY_RTL) sim/replay/replay.cpp > $(BUILD)/replay/build.log 2>&1 \
 	    || { cat $(BUILD)/replay/build.log; exit 1; }
-	@$(BUILD)/replay/sim/replay $< $(REPLAY)
-
-$(BUILD)/replay/frames.bin: sim/replay/capture.py $(wildcard sw/host/*.py) sw/host/routes/demo1.txt
-	@test -n "$(PAK)" || { echo "make replay PAK=.../pak0.pak: the level's file"; exit 1; }
-	python sim/replay/capture.py $(PAK) $@ > /dev/null
+	@python sim/replay/measure.py $(BUILD)/replay/sim/replay $(if $(PAK),--pak $(PAK)) $(REPLAY)
 
 # Each test file builds in its own directory, so they can run side by side.
 # A test file is passed over while nothing it reads has changed since it last

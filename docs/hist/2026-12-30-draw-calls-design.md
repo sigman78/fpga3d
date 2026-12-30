@@ -15,7 +15,9 @@ It began with a question about compact vertices: is an 8-bit index not too small
   (always the triangle that adds fewest vertices) brought nothing on a terrain stored row by row, 0.68 as before. With ties going to the triangle whose vertices came first they grow round, and it is 0.58.
 - **Sharing and two-stage setup need each other:** 2.2 and 2.1 ms alone, 6.1 together. Each alone only moves the wait to the other.
 - **The guard band is no substitute for clipping.** The idea was that uncut triangles can share. The FPGA then walks the pixels outside the picture: 27 ms busy instead of 19.
-- **The replay was wrong about the link.** `make replay` gave the same time for a slow link and for none, to within 500 clocks in 2.5 million. Its stand-in for the bridge is slower than the link, so the link never mattered. Comparing designs with it was fair for the rasteriser's own time, not for the whole frame's.
+- **The link was not what a frame waits for, but nearly.** `make replay` gave the same time for a slow link and for none, to within 500 clocks in 2.5 million. The first explanation was that its stand-in for the bridge was too slow. It was (30.8 ms where the real bridge gives
+  27.5), but with the real one the link still costs 0 to 0.4 ms: the bridge and triangle setup take longer. The next guess, that a faster bridge would then help everything, held for Quake and not for the general workloads, drawn for the first time that evening: they gain 0.1 to
+  3.5 ms and then wait for the link. Only with shared vertices is there something to gain behind it.
 
 ## Decided by the user
 
@@ -32,4 +34,4 @@ what was culled. And can the step from polygons to triangles not be somewhere el
 
 ## Angles for a write-up
 
-A function whose name says what it does not do. Two optimisations that are worth little alone. A simulator that agrees with itself and not with the world.
+A function whose name says what it does not do. Two optimisations that are worth little alone. Three bottlenecks within a few milliseconds of each other: each measurement alone names the wrong one. A second workload that overturns what the first one said.

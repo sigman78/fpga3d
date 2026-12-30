@@ -148,7 +148,7 @@ With a scratch copy of the library, not the code to come.
 A row of a terrain 256 cells wide does not fit a meshlet: 1.01 as given, so `optimize` matters most there. A vertex buffer of 512 would bring next to nothing on these meshes: it stays at 256.
 Optimizing took 0.1 to 0.3 s for 8,192 triangles, which is for loading and not for a frame.
 
-**Frames of the Quake 2 level** on the RTL, with the link at its measured speed. The heaviest view, and the mean of 24 along the route:
+**Frames of the Quake 2 level** on the RTL, with the real bridge and the link at its measured speed. The heaviest view, and the mean of 24 along the route:
 
 | | Vertices, kB | Frame, ms | Frame with setup in two stages (step 3), ms |
 | --- | --- | --- | --- |
@@ -161,20 +161,29 @@ Optimizing took 0.1 to 0.3 s for 8,192 triangles, which is for loading and not f
 - **Faces are worth having:** without them a wall at the edge of the view is cut triangle by triangle, 7% more triangles on the route and 0.3 to 0.5 ms.
 - **Clipping stays at the edge of the view.** Leaving it to the guard band would let more triangles share, but the FPGA walks the pixels outside, 7 ms of them in the heaviest view.
 
-## Workloads
+## Workloads, and where they stand before step 1
 
-`sw/host/workloads.py`, beside the Quake frames, so that no choice rests on one game:
+`sw/host/workloads.py`, beside the Quake frames, so that no choice rests on one game. `make replay` captures them, draws them on the RTL behind the real host bridge, and prints this table (20 s; `PAK=` for the last two rows):
 
 | Workload | What it is for |
 | --- | --- |
-| Terrain with a repeating texture | large mesh, the range of u and v, near and far in one draw |
-| Smooth closed mesh of several thousand vertices | culling within meshlets |
-| Many small separate objects | packing, state changes |
-| A mesh in random order | the worst case, with and without `optimize` |
+| `terrain` | 18,432 triangles in one draw, near and far at once, and a texture that repeats beyond the range of u and v |
+| `shuffled` | the same in random order: the worst case, with and without `optimize` |
+| `knot` | a smooth closed mesh of 6,000 vertices with colours and no texture: culling within meshlets |
+| `strips` | the same as triangle strips |
+| `boxes` | 400 objects, each with a draw call and a transform: packing, state changes |
 
-Each says: triangles, vertices and bytes a triangle, batches, the PC's time, and clocks on the RTL. `sim/replay/capture.py` learns to take them.
+| 2026-12-30, before | Triangles | Vertices a triangle | Batches | Bytes a triangle | Prepare, ms | Send, ms | Frame, ms | Busy, ms |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| terrain | 2,351 | 2.94 | 28 | 70.6 | 9.6 | 2.7 | 14.0 | 9.1 |
+| shuffled | 2,351 | 2.94 | 28 | 70.6 | 9.1 | 2.8 | 13.9 | 9.2 |
+| knot | 5,488 | 2.99 | 65 | 48.0 | 12.2 | 4.6 | 24.3 | 17.4 |
+| strips | 5,488 | 2.99 | 65 | 48.0 | 10.5 | 4.6 | 24.3 | 17.4 |
+| boxes | 2,145 | 2.94 | 361 | 71.2 | 13.8 | 9.0 | 12.0 | 8.8 |
+| quake, 24 frames on the route | 1,068 | 2.34 | 87 | 61.5 | 2.6 | 2.7 | 9.4 | 7.6 |
+| quake, the heaviest frame | 4,879 | 2.35 | 287 | 60.5 | 8.0 | 9.8 | 27.5 | 19.4 |
 
-`sim/replay/replay.cpp` gets the real `host_bridge` in front of the rasteriser. It has a simple stand-in now that is slower than the link: it says 30.8 ms for the heaviest view where the real bridge gives 27.5, and the same whether the link is fast or slow.
+(The route's frames are others than those of the table further up, so its mean is another one. The PC's times change by some tenths from run to run.)
 
 ## How it is checked
 
@@ -184,17 +193,33 @@ Each says: triangles, vertices and bytes a triangle, batches, the PC's time, and
 - **Steady:** a vertex gives the same words whatever is culled or drawn beside it, and a picture stays the same in every pixel when something is added behind it.
 - Each limit in the table of loose triangles has a test on either side of it.
 - Deliberate faults, as for the other modules.
-- Goals: at most 25.3 and 9.4 ms in the table above, and no more of the PC's time than today: 10.6 ms to prepare and 10.5 to send for the heaviest view, 3.3 and 3.2 in the mean, without the link. The scratch copy took as long to prepare (11.1 and 3.1) and
+- Goals: for the Quake frames at most 25.3 and 9.4 ms in the table of frames above; for terrain and knot at most 0.7 vertices a triangle after `optimize` and before culling; for all, no more of the PC's time than today: 10.6 ms to prepare and 10.5 to send for the heaviest view, 3.3 and 3.2 in the mean, without the link. The scratch copy took as long to prepare (11.1 and 3.1) and
   twice as long to send, since it found equal vertices by comparing whole rows. The design knows them by their index, which is far cheaper. The workloads report preparing and sending apart.
 
 ## The order of the work
 
-1. Workloads and the real bridge in the replay; today's numbers for all of them.
+1. Workloads and the real bridge in the replay; today's numbers for all of them. **Done 2026-12-30.**
 2. `mesh.py` with its tests.
 3. `send_batch` in `raster.py`.
 4. The new path in `gpu.py` and `gpu_pass.py`; compare old and new.
 5. Port `walk.py`, the demos and the tests; remove the old calls and topologies.
 6. On the board; `graphics-api.md`, `command-stream.md`, `vertex-buffer.md`, `glossary.md` and the checklist brought up to date.
+
+## Found while building: link, bridge and setup are close to each other
+
+Before, the link was taken for what a frame waits for. As the FPGA is, it is not: with everything there from the start a frame takes 0 to 0.4 ms less. Two units behind it cost more. The **host bridge** takes a word in about seven clocks, and none while the
+rasteriser makes a write wait. And **triangle setup** does one triangle at a time. But the link is right behind them. Frames in ms, today's library, with scratch versions of the two (the faster bridge takes a word in two clocks and lets two writes wait on their own):
+
+| | As it is | Faster bridge | Two-stage setup | Both | Both, and no link to wait for |
+| --- | --- | --- | --- | --- | --- |
+| terrain | 14.0 | 13.4 | 13.3 | 13.3 | 8.3 |
+| knot | 24.3 | 20.8 | 20.7 | 20.7 | 15.5 |
+| boxes | 12.0 | 11.9 | 11.9 | 11.9 | 7.1 |
+| quake, the heaviest frame | 27.5 | 25.6 | 25.4 | 23.9 | 18.8 |
+| the same with shared vertices | 25.3 | 21.8 | 21.4 | 18.2 | 17.9 |
+
+So sharing vertices comes first: without it the general workloads gain next to nothing from faster hardware. And after steps 1 and 3 the bridge is what is left. **A faster bridge is proposed as a step of its own, not decided.** It touches one module; the scratch version knows
+writes only.
 
 ## Later, and what this prepares
 
