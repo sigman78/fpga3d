@@ -4,7 +4,7 @@ How the design is made to meet its clock: how to find what to fix, what worked, 
 
 | As of 2026-12-30 | |
 |---|---|
-| Size | 19,347 LUT4 as synthesised, 19,463 flip-flops, 175 of 208 block RAMs, 45 of 156 multipliers ([performance.md](performance.md)) |
+| Size | 29,631 LUT4 as placed (35%), 19,347 of them logic, 19,463 flip-flops, 175 of 208 block RAMs, 45 of 156 multipliers ([performance.md](performance.md)) |
 | Default seed (`SEED` in the Makefile) | 15: 93.0 MHz with the standard tools, 96.5 with `FAST=1` |
 | 16 placements, standard tools | 15 meet the clock, 77.9 to 93.0 MHz, middle 89.7 |
 | 16 placements, `FAST=1` | 14 meet the clock, 81.8 to 96.5 MHz, middle 90.8 |

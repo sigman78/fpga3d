@@ -9,7 +9,7 @@ What the design does in numbers, and how to measure it. "RTL" is the design simu
 | --- | --- |
 | System clock | 83.33 MHz (500 MHz / `SYS_DIV` 6); a refresh of the screen (59.52 Hz, 16.8 ms) is 1.4 million clocks |
 | Timing | the default seed, 15, allows 93.0 MHz with the standard tools ([timing-notes.md](timing-notes.md)) |
-| LUT4, as synthesised | 19,347 |
+| LUT4 | 29,631 of 83,640 as placed (35%): 19,347 of logic, the rest carry chains and small memories |
 | Flip-flops | 19,463 |
 | Block RAMs | 175 of 208 |
 | Multipliers | 45 of 156 |
@@ -54,14 +54,17 @@ the slower stage takes. **RTL, 2026-12-30**, clocks for each further small trian
 
 The second stage is the slower one unless most triangles are culled; edge setup takes 111 to 150 clocks of it, mostly in its divisions. A triangle by itself goes through both stages in turn. A change of render state waits for all triangles on their way.
 
-**Board, 2026-12-30**, `scripts/bench_grid.py`, 450 small triangles again and again, thousands of triangles a second (and how much of the time the FPGA is busy):
+**Board, 2026-12-30**, `scripts/bench_grid.py`, 450 small triangles again and again for half a second, with the display on, thousands of triangles a second (and how much of the time the FPGA is busy):
 
 | | FT232H, list | FT232H, strips | Serial line, list | Serial line, strips |
 | --- | --- | --- | --- | --- |
-| Depth only | 415 (85%) | 450 (92%) | 28 (11%) | 50 (19%) |
-| With colours | 386 (89%) | 385 (89%) | 24 (10%) | 37 (15%) |
-| With colours and a texture | 338 (81%) | 337 (81%) | 17 (8%) | 22 (10%) |
-| That in perspective, with mip levels | 318 (79%) | 318 (79%) | 15 (8%) | 19 (10%) |
+| Depth only | 471 (96%) | 471 (96%) | 28 (11%) | 50 (19%) |
+| With colours | 407 (94%) | 408 (94%) | 24 (10%) | 37 (15%) |
+| With colours and a texture | 372 (89%) | 372 (89%) | 17 (8%) | 22 (10%) |
+| That in perspective, with mip levels | 351 (87%) | 352 (87%) | 15 (8%) | 19 (10%) |
+
+Over the FT232H the FPGA is the limit, so a list is as fast as strips; over the serial line the bytes are. With the display off (`--no-display`) it is 2 to 5% more. FT232H rates in older entries of `hist/`
+were taken over a few milliseconds, and the link answers in steps of 1 ms: they can be too low by about a tenth.
 
 The demo (`raster.py demo`, 103 triangles and 109,900 pixels a frame) keeps it busy for 2.76 ms a frame.
 

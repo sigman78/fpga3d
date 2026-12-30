@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Triangles a second on the board: a grid of 16 x 16 vertices (450 small
-triangles) drawn twelve times over, off screen, as a batch with a list of
-indices and with strips; with
+triangles) drawn again and again for half a second, off screen, as a batch with
+a list of indices and with strips; with
 depth only, with colours, with a texture, and with perspective and mip
 levels as well.
 
-    python scripts/bench_grid.py [--link ft245]
+    python scripts/bench_grid.py [--link ft245] [--no-display]
+
+The framebuffer is on meanwhile, as in every program: the display reads the
+memory too. With --no-display it is off. (Half a second, because the
+last answer comes in USB's steps of a millisecond.)
 
 Prints, for each: triangles a second (from the first byte to the FPGA's
 last pixel), bytes a triangle on the line, and how much of the time the
@@ -19,9 +23,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sw" / "host"))
 import numpy  # noqa: E402, F401  (the library loads it when it first draws: that would be in the first measurement)
 import raster  # noqa: E402
+from gfx import FB_CTRL  # noqa: E402
 from hostlink import add_link_options, open_link  # noqa: E402
 
-N, STEP, REPEAT = 16, 7.0, 12
+N, STEP, SECONDS = 16, 7.0, 0.5
 W, H, AT = 128, 128, 0x300000
 
 def grid(what):
@@ -33,9 +38,12 @@ def grid(what):
 
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 add_link_options(parser)
+parser.add_argument("--no-display", action="store_true", help="with the framebuffer off")
 args = parser.parse_args()
 
 with open_link(args) as link:
+    shown = link.read(FB_CTRL)
+    link.write(FB_CTRL, 0 if args.no_display else 1)
     r = raster.Raster(link, AT, W, H)
     link.mem_write(AT + W * H + 4096, raster.texture_words(raster.texture_tiles(64)))
     at = lambda i, j: j * N + i
@@ -49,7 +57,7 @@ with open_link(args) as link:
         for how in ("list", "strips"):
             r.clear_depth(); r.sync(); r.clear_stats()
             sent, t0, count = link.sent, time.perf_counter(), 0
-            for _ in range(REPEAT):
+            while time.perf_counter() - t0 < SECONDS:
                 r.clear_depth()
                 indices, topology = ([n for t in tris for n in t], "list") if how == "list" else (strips, "strip")
                 count += r.draw_batch(pts, indices, topology, cols, uvs, ws)
@@ -60,3 +68,4 @@ with open_link(args) as link:
         print(" + ".join(what))
         for line in out:
             print("   ", line)
+    link.write(FB_CTRL, shown)

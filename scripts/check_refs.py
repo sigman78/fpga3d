@@ -6,7 +6,8 @@
 Looked at are the links of Markdown files, and every path to a file of this repo that is written out in a doc, a comment
 or a script (`docs/design.md`, `rast_regs.sv`). A path may be from the repo's root, from the file it is in, or from docs/. A bare
 file name is enough if there is a file of that name. The entries in docs/hist/ and docs/archive/ and the worklog tell what was, with
-the names of their day: of them only the links are checked. Paths into somebody's home folder are reported everywhere.
+the names of their day: of them only the links are checked. Paths into somebody's home folder, and
+to folders beside this repo, are reported everywhere but in the worklog, which is only ever added to.
 """
 
 import re
@@ -18,7 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCES = "md|py|sv|sby|mmd|cpp|sh|lpf"
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 PATH = re.compile(rf"(?<![\w/.*<{{$-])((?:\.\./)*(?:[\w.-]+/)*[\w-][\w.-]*\.(?:{SOURCES}|png|svg))(?![\w/*])")
-HOME = re.compile(r"/home/\w+|(?<![\w/])~/sandbox|\$HOME/")
+HOME = re.compile(r"/home/\w+|(?<![\w/~])~/[\w.]|\$HOME/")
+ABOVE = re.compile(r"(?<![\w/.])(?:\.\./)+[\w-][\w.-]*")                       # ../../another-project
 RECORDS = ("docs/hist/", "docs/archive/", "docs/worklog.md")
 SKIPPED = ("docs/board/", "docs/diagrams/", "uv.lock")
 EXAMPLES = {"cat.png", "view.png", "corridor.png", "knot.png", "FILE.png", "file.py", "YYYY-MM-DD-topic.md",      # names in examples of use
@@ -47,6 +49,12 @@ def main():
                 places = [(ROOT / name).parent / target, *(() if link else (ROOT / target, ROOT / "docs" / target))]
                 if not any(place.exists() for place in places) and (link or "/" in target or target not in names):
                     print(f"{name}:{number}: {target}")
+                    wrong += 1
+            if name == "docs/worklog.md":
+                continue
+            for target in ABOVE.findall(re.sub(r"https?://\S+", "", line)):
+                if not ((ROOT / name).parent / target).resolve().is_relative_to(ROOT):
+                    print(f"{name}:{number}: outside this repo: {target}")
                     wrong += 1
             if HOME.search(line):
                 print(f"{name}:{number}: a path on somebody's disk: {HOME.search(line)[0]}")

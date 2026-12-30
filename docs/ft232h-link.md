@@ -107,7 +107,7 @@ Use an oscilloscope, or step 4's design.
 
 ### Step 4: loopback through the FPGA
 
-Now wire it. The board may be shared: take the lease (`fpga-lease`) before loading it.
+Now wire it. If you share the board and have a lease tool for it called `fpga-lease` (not part of this repo; the Makefile and `hostlink.py` ask it if it is there), take the lease first.
 
 ```sh
 make loop-prog                              # the test design into the FPGA (SRAM only)

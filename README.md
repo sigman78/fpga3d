@@ -1,6 +1,6 @@
-# vgafpga
+# Fpga3D
 
-A 3D graphics card on an FPGA, of about the class of the first Voodoo cards: a triangle rasteriser with textures, depth, fog and blending, written in SystemVerilog for the
+A 3D graphics card on an FPGA (working name `vgafpga`), of about the class of the first Voodoo cards: a triangle rasteriser with textures, depth, fog and blending, written in SystemVerilog for the
 [ULX3S](https://radiona.org/ulx3s/) board (Lattice ECP5-85F) and built with open-source tools only. The PC transforms vertices and sends them over USB; the FPGA does the rest, from triangle
 setup to the DVI signal. Every picture is defined bit for bit by a reference model in Python, and the hardware is tested against it.
 
@@ -29,15 +29,17 @@ Not there: transform and lighting in the FPGA, stencil, anti-aliasing, a screen 
 
 ## How fast it is
 
-System clock 83.3 MHz. The design takes 23% of the FPGA's LUTs, 84% of its block RAMs and 29% of its multipliers.
+System clock 83.3 MHz. The design takes 35% of the FPGA's LUTs, 84% of its block RAMs and 29% of its multipliers.
 
 | | |
 | --- | --- |
-| Opaque pixels, textured, bilinear | 75 million a second |
+| Opaque pixels | 75 million a second |
 | Blended pixels | 32 million a second |
-| Small triangles, depth only | 143 clocks each; 450,000 a second from the PC |
-| Small triangles, everything on | 196 clocks each; 318,000 a second from the PC |
+| Small triangles, depth only | 143 clocks each; 470,000 a second from the PC |
+| Small triangles, everything on | 196 clocks each; 351,000 a second from the PC |
 | Link to the PC | 12.9 MB/s over an FT232H breakout, or 3 Mbaud over the board's own USB port |
+
+Measured on the board: triangles on 2026-12-30, the link on 2026-12-28, pixels on 2026-12-20.
 
 | Scene | Triangles a frame | FPGA busy | Whole frame |
 | --- | ---: | ---: | ---: |
@@ -47,7 +49,7 @@ System clock 83.3 MHz. The design takes 23% of the FPGA's LUTs, 84% of its block
 | Level of Quake 2, mean of 24 views | 1,069 | 6.7 ms | 7.9 ms |
 | Level of Quake 2, heaviest view | 4,882 | 15.4 ms | 20.6 ms |
 
-Measured on 2026-12-30 with `make replay`, which runs the scenes on the design in simulation. "Whole frame" is from the first byte sent to the last pixel; before that the PC needs
+These scenes were measured on 2026-12-30 with `make replay`, which runs them on the design in simulation. "Whole frame" is from the first byte sent to the last pixel; before that the PC needs
 3 to 8 ms to prepare it, in Python, and does so while the frame before is drawn where time is short. A ride through the Quake 2 level on the board runs at 59.6 frames a second, 98% of them on time for a
 display of 59.5 Hz. What limits what, and how to measure:
 [docs/performance.md](docs/performance.md).

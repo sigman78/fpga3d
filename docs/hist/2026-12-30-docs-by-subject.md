@@ -26,7 +26,9 @@ Around it there was more:
 - `gpu.Stats.words`, from which `walk.py` prints kilobytes a frame, left out 1/w for vertices with a colour in perspective and no texture. It has a test now.
 - DEF-09 said that beyond the end of the depth buffer pixels are drawn as if the depth test were off. They are not drawn at all. DEF-06 cannot be reached since the FPGA makes all edges itself.
 - Headers in `rtl/rast/` still said that the PC works out the edges, and that a triangle's setup has thousands of clocks to spare. It is what small triangles wait for.
-- The rate "451,000 triangles a second as a list" was most likely that of strips. Measured again on today's bitstream: 415,000 as a list, 450,000 as strips, with depth only; 318,000 either way with everything on.
+- `scripts/bench_grid.py` measured too short. It drew 5,400 triangles, 12 to 17 ms, and the last answer comes in the link's steps of 1 ms, so a rate was one of a few values: 450,000 (12 ms), 415,000 (13 ms), 318,000 (17 ms).
+  One and the same bitstream gave 450,000 and 415,000 for the same list, and for a while that looked like a difference between lists and strips. It draws for half a second now: 471,000 a second with depth only and 351,000 with everything
+  on, lists and strips alike, and the same on the bitstream before the start screen. FT232H rates in earlier entries can be too low by about a tenth, for the same reason.
 
 Three names that nothing used were removed (`colour_words`, `BUSY`, `alloc_vertices`).
 

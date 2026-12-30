@@ -63,7 +63,7 @@ does triangle setup itself and has a small vertex buffer with indexed lists, str
 | --- | --- |
 | Device | ULX3S, Lattice ECP5 LFE5U-85F; 32 MB SDRAM (16 M words of 16 bits) |
 | System clock | 83.33 MHz |
-| Size | 19,347 LUT4 as synthesised, 19,463 flip-flops, 175 of 208 block RAMs, 45 of 156 multipliers (2026-12-30) |
+| Size | 29,631 LUT4 as placed (35%), 19,347 of them logic, 19,463 flip-flops, 175 of 208 block RAMs, 45 of 156 multipliers (2026-12-30) |
 | Host interface | registers over USB serial at 3 Mbaud, or over the FT232H link at 14.8 MB/s (`command-stream.md`, `ft232h-link.md`) |
 | Display | 640x480 at 60 Hz, DVI |
 
@@ -325,8 +325,8 @@ More of it, and how it is measured: `performance.md`.
 | SPD-02 | Pixels, blended | 2.59 clocks a pixel: 32 million a second. 2026-12-20 |
 | SPD-03 | Pixels, trilinear | 2 clocks a pixel before blending |
 | SPD-04 | Setup of an indexed triangle, depth only / everything on | 143 / 196 clocks for each further small triangle, in simulation, 2026-12-30. Alone, a triangle goes through all of setup in turn: `triangle-setup.md` |
-| SPD-05 | Triangles a second over the link, indexed strips, depth only | 450,000 over the FT232H link (the FPGA busy 92 % of the time), as lists 415,000; 50,000 over the serial line (busy 19 %). 2026-12-30 |
-| SPD-06 | The same with shading, texture, perspective, mip levels | 318,000 over the FT232H link (busy 79 %), as lists too; 19,500 over the serial line (busy 10 %). 2026-12-30 |
+| SPD-05 | Triangles a second over the link, indexed strips, depth only | 471,000 over the FT232H link (the FPGA busy 96 % of the time), as lists too; 50,000 over the serial line (busy 19 %). 2026-12-30 |
+| SPD-06 | The same with shading, texture, perspective, mip levels | 351,000 over the FT232H link (busy 87 %), as lists too; 19,500 over the serial line (busy 10 %). 2026-12-30 |
 | SPD-07 | Demo, 103 triangles and 109,900 pixels a frame | 2.76 ms busy a frame at 60 frames a second. 2026-12-30 |
 
 | ID | Item | Status | Notes |
@@ -337,7 +337,7 @@ More of it, and how it is measured: `performance.md`.
 | SPD-11 | A culled triangle dropped as soon as its winding is known | **Done** | Ten clocks into edge setup |
 | SPD-14 | Triangle setup in two stages | **Done** | Since 2026-12-30: a triangle's vertices are assembled while the one before it is in edge and attribute setup. Small triangles in a row take 143 clocks each with depth only and 196 with everything on (173 and 336 before). `hist/2026-12-30-setup-in-two-stages.md` |
 | SPD-13 | Depth test before the texture | **Done** | Added 2026-12-29, on the board the same day. A hidden pixel costs one clock at most and fetches no texels, whatever the pixel would have taken; also with the alpha test, since the depth is still written at the end. `hist/2026-12-29-depth-test-first.md` |
-| SPD-15 | The PC prepares the next frame while the FPGA draws this one | **Done** | Since 2026-12-30, in the library only (`Device.present`), for frames that would otherwise be late. The Quake ride: 57.1 to 59.3 frames a second, 93% to 98% on time, the lag no longer. `hist/2026-12-30-frames-side-by-side.md` |
+| SPD-15 | The PC prepares the next frame while the FPGA draws this one | **Done** | Since 2026-12-30, in the library only (`Device.present`), for frames that would otherwise be late. The Quake ride went from 57.1 to 59.3 frames a second, and is at 59.6, 98% on time, since SPD-14; the lag is no longer. `hist/2026-12-30-frames-side-by-side.md` |
 | SPD-12 | A culled triangle found before primitive assembly's perspective work | **Planned** | Part of the same proposal. A culled triangle in perspective still pays primitive assembly's products: with three of four triangles culled and everything on, 155 clocks each. Postponed by the user, 2026-12-30: the library culls on the PC, so no workload has a triangle for it. Triangles that face the viewer and cover no pixel are the larger matter, 6 to 49% of those sent; whether the PC or the FPGA takes them out is open. `hist/2026-12-30-triangles-without-pixels.md` |
 
 ## 13. The checklist in short
@@ -389,7 +389,7 @@ compatibility (CMD-09), triangles without indices (GEO-05).
 
 Things that are wrong or awkward in what is built, as distinct from things that are not
 built. Collected on 2026-12-21 from the documents named in the last column; DEF-01 to DEF-06
-are the open findings of the review of 2026-12-19 and have not been looked at again since.
+are findings of the review of 2026-12-19; those still open have not been looked at again since.
 None of them is reached by the library, the demos or the checks as they are.
 
 | ID | Defect | Status | Where, and what would fix it |
