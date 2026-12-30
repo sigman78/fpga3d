@@ -74,6 +74,8 @@ A place in the vertex buffer, a memory of 256 places, 16 words each, of which 11
 
 256 vertices are 4,096 words, four block RAMs of the 208 the chip has (150 are in use).
 
+(Since 2026-12-30 the library picks no distance: 1/w is the vertex's own, moved by one power of two for a whole batch, `draw-calls.md`. What the FPGA does with it is as below.)
+
 **Words 9 and 10 are 1/w, not the distance w**: 2**31 times a distance the PC picks, divided
 by the vertex's distance (what Direct3D of the time called rhw and Glide oow). The picked
 distance is one for everything drawn, the nearest that anything may be; a vertex there has

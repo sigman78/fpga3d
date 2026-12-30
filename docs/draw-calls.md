@@ -193,6 +193,26 @@ What the design left open, or what came out another way:
 - **Draw calls that are one state to the FPGA share a batch**, whatever their transforms: 20 batches for 400 boxes instead of 361.
 - **Vertices that a clipped triangle keeps are sent again.** They could be shared with its neighbours. Not tried, and not counted.
 
+## On the board
+
+2026-12-30, with the bitstream of the day before: step 1 changes nothing in the FPGA. All 8 views of each workload, 24 frames of the Quake route and its heaviest one, 73 pictures, are the same as the model's in every pixel.
+
+A frame from the first draw call until the FPGA has drawn it, with nothing overlapping: the PC prepares, sends, and waits. Mean of two runs, old library (before step 1) and new in turns; the FT232H link answers in whole milliseconds, more or less:
+
+| | Before, ms | Now, ms | of it the PC prepares: before | now | FPGA busy, now |
+| --- | --- | --- | --- | --- | --- |
+| terrain | 27.6 | 18.1 | 11.5 | 5.4 | 8.8 |
+| shuffled | 25.7 | 29.0 | 10.3 | 13.5 | 8.9 |
+| knot | 38.8 | 24.0 | 12.6 | 3.1 | 17.4 |
+| strips | 39.3 | 23.7 | 13.0 | 3.5 | 16.8 |
+| boxes | 39.6 | 25.9 | 14.0 | 6.6 | 8.3 |
+| quake, 24 frames on the route | 15.5 | 15.3 | 2.7 | 3.0 | 7.4 |
+| quake, the heaviest frame | 42.1 | 37.8 | 8.6 | 7.9 | 18.9 |
+
+- **Busy is what the replay said**, within half a millisecond.
+- **The whole route,** 69 s, where sending and drawing overlap: 57.1 frames a second instead of 56.5, 92.9% of them on time instead of 91.7%, 99% of the frames within 25 ms instead of 28. The PC takes 4.7 ms a frame at the median and took 4.0: walls share few vertices, and cutting and packing costs something.
+- **`shuffled` is slower than before,** as expected: nothing to share, and the search for it costs 3 ms. `mesh.optimize` at loading is for such meshes.
+
 ## Workloads, and where they stand before step 1
 
 `sw/host/workloads.py`, beside the Quake frames, so that no choice rests on one game. `make replay` captures them, draws them on the RTL behind the real host bridge, and prints this table (20 s; `PAK=` for the last two rows):
@@ -235,7 +255,7 @@ What the design left open, or what came out another way:
 3. `send_batch` in `raster.py`, and 1/w as the vertex's own. **Done 2026-12-30.**
 4. The new path in `gpu.py` and `gpu_pass.py`; compare old and new. **Done 2026-12-30**, see "As built".
 5. Port `walk.py`, the demos and the tests; remove the old calls and topologies. **Done 2026-12-30.** The tests of the vertex buffer itself keep the old calls, in `sim/models/vertex_buffer.py`.
-6. On the board; `graphics-api.md`, `command-stream.md`, `vertex-buffer.md`, `glossary.md` and the checklist brought up to date. (All but `command-stream.md` and the board: done with item 5, and the block diagrams in `design.md`.)
+6. On the board; `graphics-api.md`, `command-stream.md`, `vertex-buffer.md`, `glossary.md`, the checklist and the block diagrams brought up to date. **Done 2026-12-30**, see "On the board". With this, step 1 is done.
 
 ## Found while building: link, bridge and setup are close to each other
 

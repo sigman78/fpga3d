@@ -123,12 +123,22 @@ row. `RAST_SCISSOR_MAX` (+0x64): the first column right of it and the first row 
 same bits. Triangles draw only inside it, and inside the target. After reset 0, 0 and 1024,
 1024, which is everything; there is no enable bit. Two writes, 14 bytes, to change it.
 
-Measured on the board, a 15 x 15 grid of quads, triangles a second (bytes a triangle):
+Measured on the board, a 15 x 15 grid of quads, triangles a second (bytes a triangle). Over the serial line, and with the
+PC still sending a triangle LOD with each triangle:
 
 | | `unindexed` | `indexed`, list | `indexed`, strips |
 | --- | --- | --- | --- |
 | depth only | 12,361 (23.0) | 28,128 (9.5) | 49,555 (5.8) |
 | shading, texture, perspective, mip | 3,858 (73.1) | 13,208 (20.6) | 14,481 (16.9) |
+
+The same over the FT232H link on 2026-12-30, each grid one batch (`Raster.draw_batch`). With indices the FPGA is busy 84 to 92% of the time:
+
+| | `unindexed` | `indexed`, list | `indexed`, strips |
+| --- | --- | --- | --- |
+| shading | 96,398 (35.0) | 317,596 (11.7) | 337,303 (7.9) |
+| shading, texture, perspective, mip | 55,082 (71.0) | 234,803 (18.6) | 245,426 (14.7) |
+
+The library sends all meshes this way, as batches of up to 256 vertices, each once, and then indices (`draw-calls.md`). `RAST_PARAM` is used by tests only.
 
 ## What the pipeline looks like behind it
 

@@ -1,6 +1,6 @@
 # Shared vertices: one way from a draw call to the FPGA
 
-*2026-12-30, the evening of the day the design was settled (`../draw-calls.md`, order of work 2 to 4). On the model and the RTL; not on the board yet.*
+*2026-12-30, the evening of the day the design was settled (`../draw-calls.md`, order of work 2 to 4). On the model and the RTL; on the board later that night, see `../draw-calls.md`, "On the board".*
 
 ## What was built
 

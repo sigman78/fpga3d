@@ -1,6 +1,6 @@
 # The old calls are gone, and the diagrams show today's design
 
-*2026-12-30, item 5 of step 1 in `../draw-calls.md`. On the model and the RTL; not on the board yet.*
+*2026-12-30, item 5 of step 1 in `../draw-calls.md`. On the model and the RTL, and later that night on the board: every pixel as on the model, times in `../draw-calls.md`, "On the board".*
 
 ## What changed
 

@@ -161,7 +161,7 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | GEO-06 | Points and lines | **No?** | Drawn by the program as thin triangles, as on the Voodoo |
 | GEO-07 | Quads, polygons | **No?** | A fan does it. In the library `mesh.polygons` makes triangles of them, marked as one face |
 | GEO-08 | Drawing a run of vertices without indices (`draw(first, count)`) | **Missing** | Every vertex of a run needs an index word today (`command-stream.md`, rough edge 3) |
-| GEO-09 | More than 256 vertices, 16- and 32-bit indices | **Done**, in the library (not on the board yet) | A mesh of any size is cut into meshlets of 256 vertices, which share them (`draw-calls.md`, step 1) |
+| GEO-09 | More than 256 vertices, 16- and 32-bit indices | **Done**, in the library | A mesh of any size is cut into meshlets of 256 vertices, which share them (`draw-calls.md`, step 1) |
 | GEO-10 | Sub-pixel positions, 4 bits | **Done** | |
 | GEO-11 | Fill rule | **Done** | A pixel is drawn if its centre is inside; on a shared edge exactly one triangle draws it (left and top edges count as inside). Exact edges: no rounding that adds up |
 | GEO-12 | Guard band | **Done** | Positions may be up to 2,047 pixels away; nothing off the target is drawn |
