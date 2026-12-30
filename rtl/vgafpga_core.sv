@@ -458,13 +458,26 @@ module vgafpga_core #(
         .rsp_rdata(user_rdata)
     );
 
+    // The reset for the memory controller, a clock later than everybody else's and from a flip-flop
+    // of its own. The controller is at the SDRAM's pins, the reset's synchroniser is where the PLLs are,
+    // and the way across the chip and then through the controller's logic was the slowest path in
+    // seven placements of 16. Whoever asks for memory does so from flip-flops that the reset has
+    // cleared, so nobody asks in the clock in which the controller alone is still in reset.
+    logic rst_mem;
+    always_ff @(posedge clk) rst_mem <= rst;
+
+    always_ff @(posedge clk) if (!rst) begin
+        assert (!(rst_mem && req_valid))
+            else $error("a request to the memory controller while it is still in reset");
+    end
+
     sdram_ctrl #(
         .CLK_HZ     (CLK_HZ),
         .CAS_LATENCY(SDRAM_CAS_LATENCY),
         .READ_DELAY (SDRAM_READ_DELAY)
     ) u_sdram (
         .clk         (clk),
-        .rst         (rst),
+        .rst         (rst_mem),
         .req_valid   (req_valid),
         .req_ready   (req_ready),
         .req_write   (req_write),
