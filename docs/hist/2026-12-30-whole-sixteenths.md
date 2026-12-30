@@ -26,7 +26,7 @@ The reciprocal is not what loses most. S is cut to 18 bits before the product, b
 - S and T keep 22 bits. The upper 18 go through the multiplier block as before. The lower 4 are multiplied by the upper 8 bits of the reciprocal in LUTs, beside it.
 - The sum is made in 32nds of a sixteenth, with 6 of these added, in the clock that also shifts for the mip level. Still 20 clocks.
 - The 6 are left out where the reciprocal is exact (Q a power of two). So everything without perspective is as it was, bit for bit.
-- 6 and not more: with 8, a texture enlarged 32 times could take the next texel one pixel early.
+- 6 and not more: the last pixel before a texel's border is 8/32 of a sixteenth from it at 32 pixels a texel, and must not be carried over.
 - A colour in perspective has its own product with 18 bits (`rast_persp_color.sv`), which is finer than it needs. It has not changed, and has its own function in the model now, `colour_quotient`.
 
 | | before | now |
@@ -38,6 +38,9 @@ The reciprocal is not what loses most. S is cut to 18 bits before the product, b
 | 1,024 to 2,048 | 15% | 72% |
 
 Far from 0 it is the reciprocal's 16 bits that count: one part in 32768 of 1,024 texels is half a sixteenth. Nothing is more than one sixteenth off there either. It can be had by a longer reciprocal, if something ever needs it.
+
+**How far it can be enlarged.** A facing surface is exactly what it is without perspective up to 32 pixels a texel, filtered or not, in all of a texture of 256. At 64 it is not: the places are finer there than the 32nds of the sum. Without filtering 3% of the pixels have the texel beside theirs (5% before), and with it about 36% differ by a sixteenth (55% before). A
+place can also come out too large now, by 6/32 of a sixteenth at most, which it never did before.
 
 Drawn by the model with real triangle setup, at random distances: of 392,000 filtered pixels with 1, 2, 4 and 8 pixels a texel, 97 to 99 of 100 differed from the same surface without perspective, and none does now.
 

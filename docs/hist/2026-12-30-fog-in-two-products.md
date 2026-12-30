@@ -16,7 +16,7 @@ Placements of 16 that meet 83.33 MHz:
 | standard tools | 15 (82.2 to 92.9, middle 88.9) | 12 (79.9 to 95.7, middle 87.8) | 14 (79.1 to 94.6, middle 89.4) |
 | fast tools (`FAST=1`) | 11 (78.6 to 92.7, middle 87.6) | 15 (78.8 to 93.4, middle 87.2) | **16** (83.8 to 95.6, middle 88.9) |
 
-One or two of 16 more or less is what another arrangement brings by itself, so the standard tools' numbers say "as before". That the fog is gone from the slow paths is certain: it was the end of the slowest path in placements of both columns before, and is that in one of 32 now, at 91.8 MHz. What is slowest now is the host's FIFO, the texture filter and the setup, each a little.
+The counts prove little: the finer coordinates have nothing to do with the fog, and with them alone the fast tools went from 11 to 15 and the standard ones from 15 to 12 (one of the four that failed ran out of its time, on a busy machine). This step by itself gave 12 to 14 and 15 to 16. For the standard tools the day's end is what it was before, 14 against 15. That the fog is gone from the slow paths is certain: it was the end of the slowest path in placements of both columns before, and is that in one of 32 now, at 91.8 MHz. What is slowest now is the host's FIFO, the texture filter and the setup, each a little.
 
 The default seed is 10: 91.8 MHz with the standard tools, 95.6 with the fast ones, all other clocks met in both.
 

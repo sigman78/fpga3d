@@ -60,7 +60,7 @@ The same 16 seeds, placements that meet 83.33 MHz:
 
 With the fast tools fewer are good enough although the middle is higher. The five that fail do so in the fog's multiplication (three), in the FIFO of the host bridge and in the one of the blending (one each), none of which this step touches. The fog's and the
 host bridge's paths were among the slowest before as well, but their worst was 84 to 86 MHz in step 2 and is 79 to 80 now. Whether that is chance or the fuller chip is not known. The fog's (from `u_fog.weight` to the colour, and from `sz[38]` to
-`u_fog.amount_3`) would be the next to take: a product and what follows it in one clock.
+`u_fog.amount_3`) would be the next to take: a product and what follows it in one clock. (Done the same day: `2026-12-30-fog-in-two-products.md`.)
 
 The default seed is 1 again: 91.7 MHz with the standard tools, 92.7 with the fast ones, all other clocks met in both.
 

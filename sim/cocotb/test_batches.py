@@ -414,8 +414,8 @@ def test_a_shared_vertex_is_sent_once():
 
     apart, _tables, more = frame_of(draw_apart)
     assert more.vertices == 3 * more.triangles and np.count_nonzero(shared) > W * H / 4
-    # (The texture's coordinates are moved for each triangle there and not at all here. The FPGA rounds them the other way then on many pixels, by a sixteenth of a texel: hence so little contrast.)
-    assert steps(shared, apart).max() <= 2
+    # (The texture's coordinates are moved for each triangle there and not at all here, so a few places are rounded the other way, by a sixteenth of a texel.)
+    assert steps(shared, apart).max() <= 1
 
 
 @pytest.mark.parametrize("cull", ["none", "back", "front"])

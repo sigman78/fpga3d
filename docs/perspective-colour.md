@@ -66,6 +66,7 @@ would be black, or an alpha of 0. Of 430,845 pixels with vertices 10,000 to 100 
 
 ## In the hardware
 
+- (Since 2026-12-30 S and T have 22 bits in the pixel's division, `hist/2026-12-30-whole-sixteenths.md`. A colour has 18 as described here: a 256th of a step is fine enough.)
 - **Primitive assembly** makes `C` with the multiplier that makes S and T. The step that makes those takes six clocks a value: for twelve values 72, less the 6 in which the colours are
   copied today, so **66 clocks** a triangle more, on about 310. With a step of its own, a product every second clock as fast as the list takes the two words, 24 and a few to start, less the
   same 6: **about 22**. Proposed: the second. Without texture 15 to 45 more than that, since 1/w has to be read and scaled.
