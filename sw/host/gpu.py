@@ -203,6 +203,16 @@ def _order(width, height):
     return _orders[width, height]
 
 
+_places = {}
+
+
+def _place(width, height):
+    """The other way round: where in the memory each texel of the picture is."""
+    if (width, height) not in _places:
+        _places[width, height] = np.argsort(_order(width, height))
+    return _places[width, height]
+
+
 def pack(picture, format="rgb565"):
     """An array of colours with alpha, 0 to 1 in its last dimension, as words of one of raster.TEX_FORMATS."""
     bits = raster.TEXEL_BITS[format]
@@ -278,14 +288,35 @@ class Texture:
         self.picture[y:y + height, x:x + width] = picture
         self._upload()
 
+    def write_texels(self, x, y, colors):
+        """Other colours for single texels: `x` and `y` say where, `colors` (red, green, blue, 0 to 1) are a row for each. For many small parts of a
+        texture at once, which are then sent once: light maps. Not for one with mip levels, or one that was resized. Between passes."""
+        self.device._between_passes("a texture is written")
+        if self.picture is None or self.native.levels or self.size != raster.sides(self.native.size):
+            raise ValueError("texels can be written in a texture that was made from a picture, without mip levels, and not resized")
+        x, y, colors = np.asarray(x), np.asarray(y), np.asarray(colors, float)
+        width, height = self.size
+        if len(x) and (x.min() < 0 or y.min() < 0 or x.max() >= width or y.max() >= height):
+            raise ValueError("the texels reach beyond the texture")
+        self.picture[y, x, :colors.shape[1]] = colors
+        places = _place(width, height)[y * width + x]
+        words, old = pack(self.picture[y, x][None], self.native.format)[0], self._words.reshape(-1)
+        changed = np.unique(places[old[places] != words] // 64)
+        old[places] = words
+        self._write_blocks(changed)
+
     def _upload(self):
         words = image_words(self.picture, self.native.levels, self.native.format)
         blocks = np.append(words, np.zeros(-len(words) % 64, int)).reshape(-1, 64)
         changed = np.arange(len(blocks)) if self._words is None else np.flatnonzero((blocks != self._words).any(axis=1))
-        self._words = blocks
+        self._words, self._length = blocks, len(words)
+        self._write_blocks(changed)
+
+    def _write_blocks(self, changed):
+        words = self._words.reshape(-1)
         for run in np.split(changed, np.flatnonzero(np.diff(changed) != 1) + 1):
             if len(run):
-                first, last = int(run[0]) * 64, min(int(run[-1] + 1) * 64, len(words))
+                first, last = int(run[0]) * 64, min(int(run[-1] + 1) * 64, self._length)
                 self.device.link.mem_write(self.native.base + first, words[first:last].tolist())
         if len(changed):
             self.device.raster.textures_changed()

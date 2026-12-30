@@ -103,6 +103,9 @@ def travel(entity, low, high):
     return way * max(np.abs(way) @ (high - low) - float(entity.get("lip", lips[entity["classname"]])), 0)
 
 
+NOT_MEDIUM = 0x200                # the spawn flag of what is not there at medium skill
+
+
 def flags(entity):
     return int(entity.get("spawnflags", 0))
 
@@ -139,7 +142,8 @@ class Level:
             return np.frombuffer(lumps[lump], dtype)
 
         self.pak, self.name = pak, name
-        self.entities = entities(lumps["entities"].decode("latin1"))
+        # (As the game does when one plays alone at medium skill: some things are only there at other skills or in deathmatch.)
+        self.entities = [thing for n, thing in enumerate(entities(lumps["entities"].decode("latin1"))) if not n or not flags(thing) & NOT_MEDIUM]
         self.planes, self.nodes, self.leaves = read("planes", PLANE), read("nodes", NODE), read("leaves", LEAF)
         self.models = read("models", MODEL)
         self.leaf_faces = read("leaf_faces", "<u2")
@@ -182,6 +186,7 @@ class Level:
         self.points = points[rows]
         self.tex_coords = (np.stack([s, t], axis=1) / sizes[np.repeat(texture, counts)])[rows]
         self.light_coords = light[rows]
+        self.warps = (what & SURF_WARP != 0)[order]           # the surfaces of water, slime and lava
         side = np.where(faces["side"] != 0, -1.0, 1.0)[order]
         self.normals = self.planes["normal"][faces["plane"]][order] * side[:, None]
         self.dists = self.planes["dist"][faces["plane"]][order] * side
@@ -190,8 +195,21 @@ class Level:
         self.middles = np.add.reduceat(self.points, self.starts) / self.counts[:, None]
         self.place_of = np.empty(len(faces), int)            # where a face of the file is in these arrays
         self.place_of[order] = np.arange(len(faces))
+        self.changing = self.place_of[self.changing]
+        self._pictures_in_turn(texinfo, names, numbers)
         self._things()
         self._seen = {}
+
+    def _pictures_in_turn(self, texinfo, names, numbers):
+        """Animated textures. `turns`: for each texture, the numbers of the pictures it goes through, itself first."""
+        self.turns = {}
+        for n, name in enumerate(names):
+            turn, at = [n], int(texinfo["next"][n])
+            while at > 0 and at not in turn:
+                turn.append(at)
+                at = int(texinfo["next"][at])
+            if len(turn) > 1:
+                self.turns.setdefault(numbers[name], [numbers[names[k]] for k in turn])
 
     # -- light
     def styles(self):
@@ -205,6 +223,8 @@ class Level:
 
     def _light_maps(self, faces, starts, counts, s, t, kind, lighting):
         """Put the light maps into pages. Returns each face's page (-1: none) and each corner's place in it, 0 to 1.
+        The texels of those whose light can change are kept too, for light_of(): `changing` are these faces, `light_styles` their
+        four styles each, `luxel_first` and `luxel_count` which rows of `luxels` are theirs; a row is a page, x, y and the light of each style.
 
         A light map's first texel is the light at the first multiple of 16 of the texture's coordinates
         below the face. Before the first column and row they are there once more: a coordinate can come out of the FPGA's division
@@ -218,19 +238,67 @@ class Level:
             page[n], x, y = places[n] = packer.place(int(sides[0][n]) + 1, int(sides[1][n]) + 1)
             corner[n] = x, y
         self.pages = np.zeros((packer.pages, PAGE, PAGE, 3), np.uint8)
+        changing, where, lights = [], [], []
         for n, (at, x, y) in places.items():
             width, height = int(sides[0][n]), int(sides[1][n])
-            light, start = np.zeros((height, width, 3)), int(faces["light"][n])
-            for style in faces["styles"][n]:
-                if style == 255:
-                    break
-                light += level[style] * lighting[start:start + 3 * width * height].reshape(height, width, 3)
-                start += 3 * width * height
-            light *= (255 / np.maximum(light.max(axis=2, keepdims=True), 255))        # too bright: as bright as can be, in its own colour
-            self.pages[at, y:y + height + 1, x:x + width + 1] = np.rint(np.pad(light, ((1, 0), (1, 0), (0, 0)), "edge"))
+            styles, start, size = faces["styles"][n].tolist(), int(faces["light"][n]), 3 * width * height
+            styles = styles[:styles.index(255)] if 255 in styles else styles
+            each = np.zeros((height + 1, width + 1, 4, 3), np.uint8)
+            for k in range(len(styles)):
+                each[:, :, k] = np.pad(lighting[start + k * size:start + (k + 1) * size].reshape(height, width, 3), ((1, 0), (1, 0), (0, 0)), "edge")
+            each = each.reshape(-1, 4, 3)
+            self.pages[at, y:y + height + 1, x:x + width + 1] = self._added(each, level[styles + [255] * (4 - len(styles))]).reshape(height + 1, width + 1, 3)
+            if any(styles):
+                changing.append(n)
+                v, u = np.mgrid[y:y + height + 1, x:x + width + 1].reshape(2, -1)
+                where.append(np.stack([np.full(len(u), at), u, v], axis=1))
+                lights.append(each)
+        self.changing, self.light_styles = np.array(changing, int), faces["styles"][changing].astype(int).reshape(-1, 4)
+        self.luxel_count = np.array([len(each) for each in lights], int)
+        self.luxel_first = np.cumsum(self.luxel_count) - self.luxel_count
+        self.luxels = np.concatenate(where) if where else np.empty((0, 3), int), np.concatenate(lights) if lights else np.empty((0, 4, 3), np.uint8)
         of = np.repeat(np.arange(len(faces)), counts)
         at = np.stack([s / LUXEL - low[0][of], t / LUXEL - low[1][of]], axis=1)       # 0: the centre of the first texel
         return page, (at + corner[of] + 1.5) / PAGE
+
+    @staticmethod
+    def _added(lights, strengths):
+        """Light maps' texels, 0 to 255: the light of up to four styles, each as strong as it is. `strengths`: four numbers, or four for each texel."""
+        light = (lights * np.asarray(strengths, np.float32)[..., None]).sum(axis=-2)
+        light *= 255 / np.maximum(light.max(axis=-1, keepdims=True), 255)            # too bright: as bright as can be, in its own colour
+        return np.rint(light)
+
+    def light_of(self, which, strengths):
+        """The light maps of the faces changing[which] with the 256 styles as bright as `strengths` says. Returns pages, x, y and colours, 0 to 255, a row for each texel."""
+        counts = self.luxel_count[which]
+        rows = np.repeat(self.luxel_first[which] - (np.cumsum(counts) - counts), counts) + np.arange(int(counts.sum()))
+        where, lights = self.luxels
+        return (*where[rows].T, self._added(lights[rows], np.repeat(strengths[self.light_styles[which]], counts, axis=0)))
+
+    def light_below(self, place):
+        """The light on the first surface straight below: of up to four styles (a row each: red, green, blue, 0 to 255), and which styles these are."""
+        up = self.normals[:, 2]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            deep = np.where(np.abs(up) > 1e-3, (self.normals @ place - self.dists) / up, -1.0)
+        for face in np.flatnonzero((deep >= 0) & (self.kind == LIT) & (self.thing_of < 0))[np.argsort(deep[(deep >= 0) & (self.kind == LIT) & (self.thing_of < 0)])]:
+            rows = slice(self.starts[face], self.starts[face] + self.counts[face])
+            ring = self.points[rows][:, :2]
+            along, there = np.roll(ring, -1, axis=0) - ring, place[:2] - ring
+            side = along[:, 0] * there[:, 1] - along[:, 1] * there[:, 0]
+            if not ((side >= -1e-3).all() or (side <= 1e-3).all()):
+                continue
+            # Where that is in the light map: as the corners say.
+            table = np.concatenate([ring, np.ones((len(ring), 1))], axis=1)
+            x, y = np.append(place[:2], 1) @ np.linalg.lstsq(table, self.light_coords[rows] * PAGE, rcond=None)[0]
+            page, x, y = self.page[face], int(x), int(y)
+            which = np.flatnonzero(self.changing == face)
+            if len(which):
+                k = which[0]
+                mine = slice(self.luxel_first[k], self.luxel_first[k] + self.luxel_count[k])
+                row = np.flatnonzero((self.luxels[0][mine] == (page, x, y)).all(axis=1))[0]
+                return self.luxels[1][mine][row].astype(float), self.light_styles[k]
+            return np.concatenate([self.pages[page, y, x][None], np.zeros((3, 3))]).astype(float), np.array([0, 255, 255, 255])
+        return np.full((4, 3), 0.0) + np.array([[64.0], [0], [0], [0]]), np.array([0, 255, 255, 255])            # over nothing: a little
 
     # -- textures
     def texture_size(self, name):
@@ -338,7 +406,7 @@ class Level:
             self.thing_of[faces] = len(self.things)
             low, high = model["mins"] + origin, model["maxs"] + origin
             way = travel(thing, model["mins"] + 1, model["maxs"] - 1)                          # (the file's boxes are larger by 1)
-            self.things.append(Thing(int(name[1:]), thing, faces, low, high, self._clusters_in(np.minimum(low, low + way), np.maximum(high, high + way)), way))
+            self.things.append(Thing(int(name[1:]), thing, faces, low, high, self.clusters_in(np.minimum(low, low + way), np.maximum(high, high + way)), way))
 
     def brushes_of(self, number):
         """The brushes of a part of the level: 0 is the level itself, others are Thing.number."""
@@ -352,7 +420,7 @@ class Level:
                 out.append(self.leaf_brushes[leaf["first_brush"]:leaf["first_brush"] + leaf["brushes"]])
         return np.unique(np.concatenate(out)).astype(int)
 
-    def _clusters_in(self, mins, maxs):
+    def clusters_in(self, mins, maxs):
         """The clusters that a box touches. None if it is in no cluster at all."""
         out, todo = set(), [0]
         while todo:

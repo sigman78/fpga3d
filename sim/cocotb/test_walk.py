@@ -14,6 +14,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sw" / "host"))
 
+import actors  # noqa: E402
+import alive  # noqa: E402
 import bsp  # noqa: E402
 import gfx  # noqa: E402
 import gpu  # noqa: E402
@@ -37,12 +39,13 @@ def picture(link):
 SKY_COLOURS = {"rt": (255, 0, 0), "lf": (0, 255, 0), "bk": (255, 255, 0), "ft": (0, 255, 255), "up": (0, 0, 255), "dn": (255, 0, 255)}
 
 
-def small_level(door="-40 0 8", angle="90", lip="8"):
+def small_level(door="-40 0 8", angle="90", lip="8", glass=bsp.SURF_TRANS33, more="", animated=False, others=()):
     """A .pak with a level of two rooms side by side, open to each other: A, x from -64 to 64, and B, from 64 to 192. Both are 128
     wide and high. B has sky for a ceiling and glass across it. From A only A is seen (so the file says), from B both. In A there is a door, whose place is
-    given by its origin, and a trigger; and a light that is switched off lights A's floor."""
+    given by its origin, and a trigger; and a light that is switched off lights A's floor. `glass`: what that surface is; `more` things; `animated`:
+    the walls show the glass's picture in turn with their own; `others`: more files."""
     planes, points, edges, surf_edges, faces, lighting = [], [], [(0, 0)], [], [], bytearray()
-    texinfo = [("wall", 0), ("sky", bsp.SURF_SKY | bsp.SURF_NODRAW), ("glass", bsp.SURF_TRANS33), ("hidden", bsp.SURF_NODRAW)]
+    texinfo = [("wall", 0), ("sky", bsp.SURF_SKY | bsp.SURF_NODRAW), ("glass", glass), ("hidden", bsp.SURF_NODRAW)]
 
     def plane(normal, dist):
         planes.append(struct.pack("<4fi", *normal, dist, 0))
@@ -100,7 +103,7 @@ def small_level(door="-40 0 8", angle="90", lip="8"):
     things = """{ "classname" "worldspawn" "sky" "s_" } { "classname" "info_player_start" "origin" "0 0 24" "angle" "180" }
         { "classname" "info_player_start" "origin" "128 0 24" "targetname" "back" }
         { "classname" "light" "origin" "0 0 90" "style" "32" "spawnflags" "1" "targetname" "lamp" }
-        { "classname" "func_door" "angle" "ANGLE" "lip" "LIP" "model" "*1" "origin" "DOOR" } { "classname" "trigger_once" "model" "*2" }""".replace("DOOR", door).replace("ANGLE", angle).replace("LIP", lip)
+        { "classname" "func_door" "angle" "ANGLE" "lip" "LIP" "model" "*1" "origin" "DOOR" } { "classname" "trigger_once" "model" "*2" } MORE""".replace("MORE", more).replace("DOOR", door).replace("ANGLE", angle).replace("LIP", lip)
     # Brushes: the rock under the floor, the door (8 thick, 32 wide and high), and the trigger.
     brushes, sides = [], []
     for low, high in (((-64, -64, -40), (192, 64, 0)), ((-8, -16, 0), (0, 16, 32)), ((-8, -16, 0), (0, 16, 32))):
@@ -110,7 +113,8 @@ def small_level(door="-40 0 8", angle="90", lip="8"):
     lumps = {
         "entities": things.encode(), "planes": b"".join(planes), "vertices": b"".join(struct.pack("<3f", *p) for p in points), "visibility": vis,
         "nodes": b"".join(nodes), "faces": b"".join(faces), "lighting": bytes(lighting),
-        "texinfo": b"".join(struct.pack("<8f2i32si", *s, *t, what, 0, name.encode(), -1) for s, t in axes for name, what in texinfo),
+        "texinfo": b"".join(struct.pack("<8f2i32si", *s, *t, what, 0, name.encode(), {0: 4 * n + 2, 2: 4 * n}.get(k, -1) if animated else -1)
+                            for n, (s, t) in enumerate(axes) for k, (name, what) in enumerate(texinfo)),
         "leaves": b"".join(struct.pack("<i2h6h4H", contents, cluster, 0, *[0] * 6, *rest) for contents, cluster, *rest in leaves),
         "leaf_brushes": struct.pack("<3H", 0, 1, 2), "brushes": b"".join(struct.pack("<3i", *brush) for brush in brushes),
         "brush_sides": b"".join(struct.pack("<Hh", side, 0) for side in sides),
@@ -137,6 +141,7 @@ def small_level(door="-40 0 8", angle="90", lip="8"):
     palette[3:6], palette[6:9] = bytes([200, 100, 50]), bytes([0, 255, 0])
     files = {"maps/small.bsp": head + body, "textures/wall.wal": wal("wall", 1), "textures/glass.wal": wal("glass", 2), "pics/colormap.pcx": bytes(palette)}
     files.update({f"env/s_{side}.tga": sky.getvalue() for side, sky in skies.items()})
+    files.update(others)
     data, table = b"", b""
     for name, content in files.items():
         table += struct.pack("<56s2i", name.encode(), 12 + len(data), len(content))
@@ -645,3 +650,315 @@ def test_flying():
     flyer.move(1, forward=1, right=1)
     assert np.isclose(np.linalg.norm(flyer.eye), flyer.SPEED)             # two keys are not faster than one
     assert flyer.eye[2] > 0
+
+
+# ---- what goes on by itself --------------------------------------------------------
+def other_level(tmp_path, **how):
+    (tmp_path / "other.pak").write_bytes(small_level(**how))
+    return bsp.Level(bsp.Pak(tmp_path / "other.pak"), "small")
+
+
+def test_light_styles_run_ten_letters_a_second(level):
+    life = alive.Alive(level)
+    assert life.strengths[0] == 1 and life.strengths[32] == 0                    # (the lamp is off at the start)
+    seen = []
+    for _ in range(60):
+        seen.append(life.strengths[1])
+        life.move(0.05)
+    letters = "mmnmmommommnonmmonqnmmo"
+    assert np.allclose(seen, [(ord(letters[n // 2 % 23]) - ord("a")) / 12 for n in range(60)])
+
+
+def test_timers_relays_and_ramps_switch_lights(tmp_path):
+    """A timer sets off two relays, one a little later: the lamp is on for that long. A second timer, set off by the first one's end, would
+    switch it for good; a ramp makes another light slowly brighter."""
+    more = """{ "classname" "func_timer" "spawnflags" "1" "wait" "2" "target" "both" }
+        { "classname" "trigger_relay" "targetname" "both" "target" "lamp" } { "classname" "trigger_relay" "targetname" "both" "target" "lamp" "delay" "0.5" }
+        { "classname" "light" "style" "33" "spawnflags" "1" "targetname" "slow" }
+        { "classname" "target_lightramp" "message" "am" "speed" "2" "targetname" "go" "target" "slow" }
+        { "classname" "trigger_always" "target" "go" "delay" "1" }"""
+    life, on, slow = alive.Alive(other_level(tmp_path, more=more)), [], []
+    for _ in range(80):
+        life.move(0.1)
+        on.append(life.strengths[32])
+        slow.append(life.strengths[33])
+    # The timer goes off at 3, 5 and 7 seconds.
+    moments = 0.1 * np.arange(1, 81)
+    middle = np.abs((moments + 0.05) * 10 % 5 - 0) > 0.6                         # (not at the very moment of a change)
+    want = (moments > 3) & ((moments - 3) % 2 < 0.5)
+    assert (np.array(on) == want)[middle].all() and 0 < want.sum() < 80
+    assert np.allclose(slow, np.clip((moments - 1) / 2, 0, 1), atol=0.06)
+
+
+def test_a_timer_that_is_switched_off_stays_off(tmp_path):
+    more = """{ "classname" "func_timer" "spawnflags" "1" "wait" "1" "target" "lamp" "targetname" "clock" }
+        { "classname" "trigger_always" "target" "clock" "delay" "2.5" }"""
+    life, seen = alive.Alive(other_level(tmp_path, more=more)), []
+    for _ in range(100):
+        life.move(0.1)
+        seen.append(life.strengths[32])
+    assert seen[:18] == [0] * 18 and seen[21] == 1 and seen[23:] == [1] * 77
+
+
+def test_a_trigger_is_set_off_when_it_is_touched(tmp_path):
+    more = """{ "classname" "trigger_multiple" "model" "*2" "target" "lamp" } { "classname" "trigger_once" "model" "*2" "target" "lamp2" }
+        { "classname" "light" "style" "34" "targetname" "lamp2" }"""
+    life = alive.Alive(other_level(tmp_path, more=more))
+    low, high = np.array([-5.0, -5, 0]), np.array([5.0, 5, 50])
+    def there(far):
+        life.move(0.1, low + (far, 0, 0), high + (far, 0, 0))
+        return life.strengths[[32, 34]].tolist()
+    assert there(-40) == [0, 1] and there(0) == [1, 0] and there(0) == [1, 0]    # once for each time it is entered
+    assert there(-40) == [1, 0] and there(0) == [0, 0]                           # the one that works once has done so
+
+
+def changed_view(level, **now):
+    link, device = new_device()
+    view = walk.View(device, level, 1.0)
+    for name, value in now.items():
+        setattr(view, name, value)
+    return link, view
+
+
+def test_light_maps_follow_their_lights(level):
+    """The memory then holds what it would if the level had been read with the lights so; only faces that are seen are
+    brought up to date, and only when their light changed."""
+    link, view = changed_view(level)
+    strengths = level.styles()
+    strengths[[1, 32]] = 0.25, 0.5
+    view.strengths = strengths
+    sent, write = [], link.mem_write
+    link.mem_write = lambda addr, words: (sent.append(len(words)), write(addr, words))
+    view.draw((0, 0, 60), 0, 0)
+    assert 0 < sum(sent) < 1500
+    sent.clear()
+    view.level = types.SimpleNamespace(**{name: getattr(level, name) for name in dir(level) if not name.startswith("__") and name != "light_of"})
+    view.draw((0, 0, 60), 0, 0)                                                  # (not even worked out again)
+    assert not sent
+    view.level = level
+
+    for number, value in ((3, 100 + 0.5 * 90), (4, 200 + 0.25 * 100)):           # the floor and the ceiling
+        face = level.place_of[number]
+        x, y = (level.light_coords[level.starts[face]:level.starts[face] + 4].min(axis=0) * bsp.PAGE - 1.5).astype(int)
+        texture = view.pages[level.page[face]]
+        assert np.allclose(texture.picture[y:y + 10, x:x + 10, 0], view.bright(np.array(value), view.light_scale), atol=0.003)
+        room = raster.texture_room((bsp.PAGE, bsp.PAGE), False)
+        fresh = view.device.create_texture(texture.picture[:, :, :3], mipmaps=False, unit=1)
+        assert link.mem_read(texture.native.base, room) == link.mem_read(fresh.native.base, room)
+
+
+def test_a_polygon_in_pieces():
+    """The pieces cover it once, are small, have its plane's texture coordinates, and neighbours are cut at the same places."""
+    ring = np.array([(10.0, 5, 0), (200, 20, 0), (230, 150, 0), (100, 220, 0), (15, 90, 0)])
+    rows = np.concatenate([ring, ring[:, :2] * (0.5, -2) + 3], axis=1)
+    pieces = alive.cut(rows)
+
+    def area(points):
+        a, b = points[:, :2], np.roll(points[:, :2], -1, axis=0)
+        return ((a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]) / 2).sum()
+    assert len(pieces) > 8 and np.isclose(sum(area(piece) for piece in pieces), area(ring)) and min(area(piece) for piece in pieces) > 0
+    for piece in pieces:
+        assert np.ptp(piece[:, :3], axis=0).max() <= 64 + 2 * 8 and np.allclose(piece[:, 3:], piece[:, :2] * (0.5, -2) + 3)
+        inside = [value for value in np.unique(piece[:, :2]) if value % 64 == 0]
+        assert inside                                                            # each has an edge on a plane that all share
+
+
+def test_water_sways(tmp_path):
+    level = other_level(tmp_path, glass=bsp.SURF_TRANS33 | bsp.SURF_WARP)
+    water, face = alive.Water(level), level.place_of[10]
+    assert np.flatnonzero(water.pieces).tolist() == [face] and water.pieces[face] == 4 and level.warps.sum() == 1
+    rest = water.texels
+    moved = water.coordinates(2.0) * (32, 16)
+    assert np.allclose(moved[:, 0], rest[:, 0] + 8 * np.sin(rest[:, 1] * 0.125 + 2)) and np.allclose(moved[:, 1], rest[:, 1] + 8 * np.sin(rest[:, 0] * 0.125 + 2))
+    # It is drawn, in its pieces, with the texture coordinates of now.
+    link, view = changed_view(level, time=2.0)
+    view.draw((90, 0, 60), 0, 0)
+    assert np.allclose(view.vertices.fields["uv0"][len(level.points):], water.coordinates(2.0))
+    seen = np.array([(w >> 11, w >> 5 & 63, w & 31) for w in picture(link)]).reshape(H, W, 3)
+    assert (seen[H // 2, :, 1] > seen[H // 2, :, 0]).all()                       # green, all the way across
+
+
+def test_what_is_seen_under_water(level):
+    """Each kind has its colour, over everything; in air there is none."""
+    plain, view = changed_view(level)
+    view.draw((0, 0, 60), 0, 0)
+    dry = np.array([(w >> 11, w >> 5 & 63, w & 31) for w in picture(plain)]) * (255 / 31, 255 / 63, 255 / 31)
+    wet_level = object.__new__(bsp.Level)
+    wet_level.__dict__.update(level.__dict__)
+    for contents, (red, green, blue, part) in alive.TINTS.items():
+        wet_level.leaves = level.leaves.copy()
+        wet_level.leaves["contents"][1] = contents
+        assert alive.tint(wet_level, (0, 0, 60)) == (red, green, blue, part) and alive.tint(wet_level, (100, 0, 60)) is None
+        link, view = changed_view(wet_level)
+        view.draw((0, 0, 60), 0, 0)
+        wet = np.array([(w >> 11, w >> 5 & 63, w & 31) for w in picture(link)]) * (255 / 31, 255 / 63, 255 / 31)
+        assert np.abs(wet - (dry * (1 - part) + 255 * part * np.array([red, green, blue]))).max() < 20
+
+
+def test_animated_textures(tmp_path):
+    """The walls show their own picture and the glass's, half a second each; the door does not, until it has the flag."""
+    for more, door in (("", 0), ("16", 1)):
+        level = other_level(tmp_path, animated=True)
+        level.things[0].entity["spawnflags"] = more or "0"
+        names = level.texture_names
+        assert {names[a]: [names[b] for b in turn] for a, turn in level.turns.items()} == {"wall": ["wall", "glass"], "glass": ["glass", "wall"]}
+        still = np.zeros((1, 3))
+        assert [alive.texture_frames(level, time, still).tolist() for time in (0, 0.4, 0.6, 1.1)] == [[0, 0], [0, 0], [door, 1], [2 * door, 2]]
+    link, view = changed_view(level)
+    colours = []
+    for time in (0, 0.6, 1.1):
+        view.time = time
+        view.frames = alive.texture_frames(level, time, still)
+        view.draw((0, 0, 60), 90, 0)
+        word = picture(link)[W * H // 2 + W // 2]
+        colours.append((word >> 11) > (word >> 6 & 31))                          # the wall is orange, the glass green
+    assert colours == [True, False, True]
+
+
+def test_a_button_shows_that_it_is_pressed(level):
+    button = types.SimpleNamespace(entity={"classname": "func_button"}, travel=np.array([0.0, 0, -8]))
+    row = types.SimpleNamespace(things=[button])
+    frames = [int(alive.texture_frames(row, time, np.array([[0, 0, z]]))[0]) for z in (0, -4, -8) for time in (0, 0.6)]
+    assert frames == [0, 1, 0, 1, 2, 3]
+
+
+def test_what_is_not_there_at_medium_skill(tmp_path):
+    more = """{ "classname" "trigger_always" "target" "lamp" "spawnflags" "1792" } { "classname" "func_wall" "model" "*2" "spawnflags" "512" }
+        { "classname" "item_health" "spawnflags" "1280" }"""
+    level = other_level(tmp_path, more=more)
+    assert [entity["classname"] for entity in level.entities[-2:]] == ["trigger_once", "item_health"] and len(level.things) == 1
+    life = alive.Alive(level)
+    life.move(1.0)
+    assert life.strengths[32] == 0
+
+
+# ---- what stands there -------------------------------------------------------------
+BLOCK = np.array([(x, y, z) for x in (0, 1) for y in (0, 1) for z in (0, 1)])                      # a corner's number has the bits x, y, z
+
+
+def small_model(names=("stand101", "stand102")):
+    """A block 20 wide and 40 high around the origin, whose lower end is 24 below it; it is 10 farther to the front (x) in each pose. Its front is
+    red: the skin's left half; the rest is green."""
+    sides = [(4, 6, 7, 5, 0), (0, 1, 3, 2, 1), (2, 3, 7, 6, 1), (0, 4, 5, 1, 1), (1, 5, 7, 3, 1), (0, 2, 6, 4, 1)]      # counterclockwise from outside; the first: x = 1
+    triangles = [((a, c, b), (half,) * 3) for a, b, c, half in [t for a, b, c, d, half in sides for t in ((a, b, c, half), (a, c, d, half))]]
+    poses = b""
+    for n, name in enumerate(names):
+        poses += struct.pack("<6f16s", 0.1, 0.1, 0.2, -10 + 10 * n, -10, -24, name.encode()) + b"".join(bytes([*(200 * corner), 0]) for corner in BLOCK.tolist() for corner in [np.array(corner)])
+    skin = b"models/monsters/soldier/s.pcx".ljust(64, b"\0") * 6
+    uvs = struct.pack("<4h", 8, 8, 24, 8)
+    table = b"".join(struct.pack("<6H", *corners, *at) for corners, at in triangles)
+    at = 68
+    head = [8, 32, 16, len(poses) // len(names), 6, 8, 2, 12, 0, len(names), at, at + len(skin), at + len(skin) + len(uvs), at + len(skin) + len(uvs) + len(table), 0, 0]
+    return b"IDP2" + struct.pack("<16i", *head) + skin + uvs + table + poses
+
+
+def small_skin():
+    from PIL import Image
+    pixels = np.zeros((16, 32), np.uint8)
+    pixels[:, 16:] = 1
+    image, out = Image.fromarray(pixels, "P"), io.BytesIO()
+    image.putpalette([255, 0, 0, 0, 255, 0] + [0] * 762)
+    image.save(out, "PCX")
+    return out.getvalue()
+
+
+def inhabited(tmp_path, more):
+    poses = [f"stand{n}" for n in range(101, 131)]
+    return other_level(tmp_path, more=more, others={"models/monsters/soldier/tris.md2": small_model(poses), "models/monsters/soldier/s.pcx": small_skin(),
+                                                   "models/items/armor/shard/tris.md2": small_model(("a",))})
+
+
+def test_a_model():
+    model = actors.Model(small_model())
+    assert model.poses == ["stand101", "stand102"] and len(model.skins) == 6 and model.triangles.shape == (12, 3)
+    assert sorted(set(map(tuple, model.uv.tolist()))) == [(8.5 / 32, 8.5 / 16), (24.5 / 32, 8.5 / 16)]
+    places, normals = model.pose(1)
+    assert places.min(axis=0).tolist() == [0, -10, -24] and np.allclose(places.max(axis=0), (20, 10, 16))
+    assert ((places - (10, 0, -4)) * normals > 0).all()                          # they look outwards
+    with pytest.raises(ValueError):
+        actors.Model(b"IDP3" + bytes(80))
+
+
+def test_things_fall_to_the_floor(tmp_path):
+    level = inhabited(tmp_path, """{ "classname" "monster_soldier" "origin" "0 0 60" "angle" "90" } { "classname" "item_armor_shard" "origin" "100 0 60" }
+        { "classname" "monster_soldier" "origin" "0 0 60" "spawnflags" "512" } { "classname" "monster_medic" "origin" "0 0 60" }""")
+    those = actors.Actors(level, walk.Solids(level))
+    assert those.count == 2 and np.allclose(those.places, [(0, 0, 24), (100, 0, 15)], atol=0.1)      # (as far as their boxes reach down)
+    assert those.clusters.tolist() == [[n == 0 for n in range(26)], [n == 1 for n in range(26)]]
+    assert those.lights[0][:2].tolist() == [[100, 100, 50], [90, 90, 45]] and those.styles[0].tolist() == [0, 32, 255, 255]
+    assert those.lights[1][0].tolist() == [128, 128, 64]
+
+
+def test_a_monster_between_two_poses(tmp_path):
+    """It moves from one pose to the next, looks where its angle says, and is as bright as the floor below it is now."""
+    level = inhabited(tmp_path, '{ "classname" "monster_soldier" "origin" "0 0 60" "angle" "90" }')
+    those = actors.Actors(level, walk.Solids(level))
+    those.behind[:] = 0
+    strengths = level.styles()
+    for time, ahead in ((0, 0), (0.05, 5), (0.1, 10), (2.95, 145), (3.0, 0)):
+        data, starts = those.pose(np.array([0]), time, strengths)
+        low, high = data["position"].min(axis=0), data["position"].max(axis=0)
+        assert starts == [0] and np.allclose(low, (-10, ahead - 10, 0), atol=0.1) and np.allclose(high, (10, ahead + 10, 40), atol=0.1)
+    strengths[32] = 0
+    dark = those.pose(np.array([0]), 0, strengths)[0]["light"]
+    strengths[32] = 1
+    assert np.allclose(those.pose(np.array([0]), 0, strengths)[0]["light"], np.clip(dark * 1.9, 0, 1)) and 0.2 < dark[:, 0].min() < 100 / 255 < dark[:, 0].max() < 0.8
+
+
+def seen_in_the_middle(link, view, eye, yaw, column=W // 2):
+    """How many triangles were turned away, and what is seen in the middle, or in another column of the middle row."""
+    stats = view.draw(eye, yaw, 0)[0]
+    word = picture(link)[W * H // 2 + column]
+    return stats.culled, "red" if word >> 11 > 2 * (word >> 6 & 31) else "green" if (word >> 6 & 31) > 2 * (word >> 11) else "wall"
+
+
+def still_view(level):
+    link, view = changed_view(level)
+    view.actors.poses[:] = 1
+    return link, view
+
+
+def test_monsters_are_seen(tmp_path):
+    """From the front and from behind, not when one looks away, and not through a door."""
+    link, view = still_view(inhabited(tmp_path, '{ "classname" "monster_soldier" "origin" "0 0 60" "angle" "0" }'))
+    empty = seen_in_the_middle(link, view, (-30, 0, 30), 180)
+    assert empty[1] == "wall"
+    assert seen_in_the_middle(link, view, (60, 0, 30), 180) == (empty[0] + 10, "red")            # (of 12 triangles, two are the front)
+    assert seen_in_the_middle(link, view, (-60, 0, 30), 0) == (empty[0] + 10, "green")
+    link, view = still_view(inhabited(tmp_path, '{ "classname" "monster_soldier" "origin" "-55 0 24" "angle" "0" }'))
+    assert seen_in_the_middle(link, view, (60, 0, 24), 180) == (empty[0] + 10, "wall")           # it is there, behind the door
+
+
+def test_two_monsters_at_once(tmp_path):
+    link, view = still_view(inhabited(tmp_path, """{ "classname" "monster_soldier" "origin" "0 -30 60" "angle" "0" }
+        { "classname" "monster_soldier" "origin" "0 30 60" "angle" "180" }"""))
+    # Looking along -x, y = -30 is on the left: 45 degrees are half the picture, so 30 of 50 are 0.6 of it.
+    left, middle, right = (seen_in_the_middle(link, view, (60, 0, 30), 180, column)[1] for column in (W // 2 + 19, W // 2, W // 2 - 19))
+    assert sorted((left, right)) == ["green", "red"] and middle == "wall"
+
+
+def test_a_monster_turns_and_is_not_mirrored(tmp_path):
+    level = inhabited(tmp_path, '{ "classname" "monster_soldier" "origin" "0 0 60" "angle" "90" }')
+    those = actors.Actors(level, walk.Solids(level))
+    those.poses[:] = 1
+    x, y, z = those.models[0].pose(0)[0].T
+    assert np.allclose(those.pose(np.array([0]), 0, level.styles())[0]["position"] - those.places[0], np.stack([-y, x, z], axis=1))
+
+
+def test_who_is_there(tmp_path):
+    """One in A, and one in B that comes when it is called; each is looked for only where its part of the level is seen, and in front of the eye."""
+    level = inhabited(tmp_path, """{ "classname" "monster_soldier" "origin" "0 0 60" }
+        { "classname" "monster_soldier" "origin" "100 0 60" "spawnflags" "2" "targetname" "come" } { "classname" "trigger_always" "target" "come" "delay" "1" }""")
+    link, view = still_view(level)
+    in_a, in_b, all_round = np.arange(26) == 0, np.arange(26) == 1, np.zeros((1, 3))
+    who = lambda seen, planes=all_round, eye=(-50.0, 0, 30): view.actors.seen(seen, np.array(eye), planes).tolist()  # noqa: E731
+    assert who(in_a) == [0] and who(in_b) == [] and who(in_a | in_b) == [0]
+    life = alive.Alive(level)
+    for seconds, there in ((0.5, []), (1.0, [1])):
+        life.move(seconds)
+        view.follow(walk.Solids(level), life)
+        assert who(in_b) == there
+    # Their poses reach 310 units to the front, and the ball around them holds them all.
+    ahead, back = np.array([(1.0, 0, 0)]), np.array([(-1.0, 0, 0)])
+    assert [who(in_a | in_b, ahead, (x, 0, 30)) for x in (-500.0, 290.0, 360.0, 500.0)] == [[0, 1], [0, 1], [1], []]
+    assert who(in_a | in_b, back, (-500.0, 0, 30)) == []

@@ -15,8 +15,9 @@ The picture is on the board's monitor. A window on the PC takes the keys and the
 move, the mouse or the arrow keys turn, Space jumps, C crouches; N flies through walls, and back (then Space and C go up and down, and Shift is
 faster). F goes to the next filter (FILTERS), P prints where the eye is, as arguments for this program; Esc ends.
 
-Doors open when one comes near, buttons work when they are touched, and what must be shot in the game breaks at a touch (sw/host/player.py). The lights are
-steady, water stands still, lifts on rails too, and there are no monsters.
+Doors open when one comes near, buttons work when they are touched, and what must be shot in the game breaks at a touch (sw/host/player.py). Lights
+flicker and are switched, water moves, animated textures run (sw/host/alive.py). Monsters stand where they wait for the player, and what can be picked up lies there (sw/host/actors.py); they do nothing. Lifts
+on rails stand still.
 
 The input latency is worked out from when the keys were polled and when the scanout of the frame began (vsync), up to the middle of the screen. It is not all of the
 input-to-photon latency: the keyboard's own time and the monitor's are missing. For those: --flash lights the board's LEDs as soon as a key is seen, and a white square with the next picture. Film key, LEDs and monitor in slow motion.
@@ -29,9 +30,12 @@ import time
 
 import numpy as np
 
+import alive
 import gpu
 import gpu_pass
 import raster
+from actors import Actors, skin
+from alive import Alive, Water
 from bsp import CLEAR, LIT, PLAIN, SKY, Level, Pak, vector
 from gpu import Device, Sampler, perspective
 from hostlink import LED, HostLinkError, add_link_options, open_link
@@ -73,27 +77,69 @@ class View:
         def bright(picture, scale=1.0):
             return (picture / 255.0) ** (1 / gamma) * scale
 
+        self.bright = bright
         used = set(level.texture[level.kind <= CLEAR].tolist())
+        used |= {n for texture in used for n in level.turns.get(texture, ())}
         self.textures = {n: device.create_texture(bright(level.picture(level.texture_names[n]))) for n in sorted(used)}
         self.sky = {side: device.create_texture(bright(picture), mipmaps=False) for side, picture in (level.sky() or {}).items()}
-        self.pages = [device.create_texture(bright(page, 2 ** (1 / gamma) / 2), mipmaps=False, unit=1) for page in level.pages]
-        self.vertices = device.create_buffer({"position": level.points, "uv0": level.tex_coords, "uv1": level.light_coords})
+        self.light_scale = 2 ** (1 / gamma) / 2
+        self.pages = [device.create_texture(bright(page, self.light_scale), mipmaps=False, unit=1) for page in level.pages]
+        self.water = Water(level)                                # its pieces' corners come after the level's own
+        self.vertices = device.create_buffer({"position": np.concatenate([level.points, self.water.points]),
+                                              "uv0": np.concatenate([level.tex_coords, self.water.coordinates(0)]),
+                                              "uv1": np.concatenate([level.light_coords, np.zeros((len(self.water.points), 2))])})
+        # What the light maps in the memory were made with, for each of level.changing; and where a face is among those (-1: its light is steady).
+        self.time, self.strengths, self.frames = 0.0, level.styles(), alive.texture_frames(level, 0, np.zeros((len(level.things), 3)))
+        self.shown = self.strengths[level.light_styles]
+        self.changes = np.full(len(level.counts), -1)
+        self.changes[level.changing] = np.arange(len(level.changing))
+        self.turns = np.zeros(len(level.texture_names), int)     # for each texture, its place in this list of the pictures it goes through
+        self.turn_of = [np.array([-1])] + [np.array(turn) for turn in level.turns.values()]
+        self.turns[list(level.turns)] = 1 + np.arange(len(level.turns))
         # (The game's light maps: 128 is a wall as its texture is.)
         wall = {"topology": "convex_polygons", "texture_combine": "modulate2x"}
         self.solid = device.create_pipeline(**wall, depth_compare="less")
         self.glass = device.create_pipeline(**wall, depth_compare="less", depth_write=False, blend="alpha")
         self.behind = device.create_pipeline(topology="convex_polygons", depth_compare="lequal")       # where nothing is: at the farthest depth
         self.sky_box = self._sky_box()
+        # What stands in the level. Its models' triangles go round clockwise, and what looks away is not sent.
+        self.actors = Actors(level, Solids(level))
+        self.skins = [device.create_texture(bright(skin(level.pak, path))) for path in self.actors.skins]
+        self.model = device.create_pipeline(attributes=(("color", "light"),), cull="back", front_face="cw", color_combine="modulate2x", depth_compare="less")
+        self.triangles = device.create_buffer(self.actors.triangles.ravel())
         self.flash = device.create_pipeline(topology="convex_polygons")
+        self.tinted = device.create_pipeline(topology="convex_polygons", blend="alpha")
+        self.everywhere = device.create_buffer({"position": np.array([(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)], float)})
         self.square = device.create_buffer({"position": np.array([(-0.3, -0.3, 0), (0.3, -0.3, 0), (0.3, 0.3, 0), (-0.3, 0.3, 0)])})
         self.projection = perspective(90, W / H, NEAR)
         self.clusters = [-1]
         self.offsets = np.zeros((len(level.things) + 1, 3))      # where each of the level's things is now, from where it was at the start; the last: the level itself
         self.gone = np.zeros(len(level.things) + 1, bool)
 
-    def follow(self, solids):
-        """Draw the level's things where they are now."""
+    def follow(self, solids, alive_=None):
+        """Draw the level's things where they are now; and its lights, water and textures as they are now."""
         self.offsets[:-1], self.gone[:-1] = solids.offsets, solids.gone
+        if alive_:
+            self.time, self.strengths = alive_.time, alive_.strengths
+            self.actors.call(alive_.fired)
+        self.frames = alive.texture_frames(self.level, self.time, self.offsets[:-1])
+
+    def _relight(self, faces):
+        """Bring the light maps of these faces up to date: those of them whose lights have changed since they were last seen."""
+        level = self.level
+        which = self.changes[faces]
+        which = which[which >= 0]
+        wanted = self.strengths[level.light_styles[which]]
+        late = (np.abs(wanted - self.shown[which]) > 1e-6).any(axis=1)
+        if not late.any():
+            return
+        which = which[late]
+        self.shown[which] = wanted[late]
+        pages, x, y, colors = level.light_of(which, self.strengths)
+        colors = self.bright(colors, self.light_scale)
+        for page in np.unique(pages).tolist():
+            here = pages == page
+            self.pages[page].write_texels(x[here], y[here], colors[here])
 
     def _sky_box(self):
         """The sky's six sides around 0, four corners each, in the order of SKY_SIDES."""
@@ -126,10 +172,13 @@ class View:
         started = time.perf_counter()
         level = self.level
         eye = np.asarray(eye, float)
+        faces = self.faces(eye)
+        self._relight(faces)
+        if level.warps[faces].any():
+            self.vertices.write({"uv0": self.water.coordinates(self.time)}, first=len(level.points))
         frame = self.device.begin_pass(clear_color=(0, 0, 0), clear_depth=1.0)
         view = view_matrix(eye, yaw, pitch)
         frame.set_uniforms(transform=self.projection @ view)
-        faces = self.faces(eye)
         kinds = level.kind[faces]
 
         frame.set_pipeline(self.solid)
@@ -145,6 +194,7 @@ class View:
                 self._draw(frame, opaque[level.thing_of[opaque] == n])
         else:
             self._draw(frame, opaque)
+        self._draw_actors(frame, eye, view)
         # Only where the faces that show the sky are: behind everything else it would be drawn for nothing, and it was, over all of the picture.
         where = self._sky_seen(faces[kinds == SKY], self.projection @ view) if self.sky and (kinds == SKY).any() else None
         if where:
@@ -158,6 +208,14 @@ class View:
             for part in np.split(np.arange(len(clear)), np.flatnonzero(np.diff(things)) + 1):          # in this order, whatever they belong to
                 frame.set_uniforms(transform=self._at(view, things[part[0]]))
                 self._draw(frame, clear[part], faded=True)
+        tint = alive.tint(level, eye)
+        if tint:
+            frame.set_pipeline(self.tinted)
+            frame.set_vertex_buffer(self.everywhere)
+            frame.set_texture(0, None)
+            frame.set_texture(1, None)
+            frame.set_uniforms(transform=np.eye(4), color=tint)
+            frame.draw(0, 4)
         if flash:
             frame.set_pipeline(self.flash)
             frame.set_vertex_buffer(self.square)
@@ -167,6 +225,30 @@ class View:
             frame.draw(0, 4)
         made = time.perf_counter() - started
         return frame.end(), made
+
+    def _draw_actors(self, frame, eye, view):
+        """What stands in the level, from near to far, behind its walls: of what they hide, only the depth is tested."""
+        actors, level = self.actors, self.level
+        clusters = level.eye_clusters(eye)
+        seen = np.any([level.clusters_seen(cluster) for cluster in clusters], axis=0)
+        # The four sides of what is in view, and the eye's own plane: as planes through the eye, looking in.
+        across, up = 1 / self.projection[0, 0], 1 / self.projection[1, 1]
+        planes = np.array([(1, 0, -across), (-1, 0, -across), (0, 1, -up), (0, -1, -up), (0, 0, -1)]) @ view[:3, :3]
+        which = actors.seen(seen, eye, planes / np.linalg.norm(planes, axis=1, keepdims=True))
+        if not len(which):
+            return
+        which = which[np.argsort(((actors.middle[which] - eye) ** 2).sum(axis=1), kind="stable")]
+        data, starts = actors.pose(which, self.time, self.strengths)
+        data["light"] = self.bright(255 * data["light"], self.light_scale)
+        frame.set_pipeline(self.model)
+        frame.set_vertex_buffer(self.device.create_buffer(data))
+        frame.set_index_buffer(self.triangles)
+        frame.set_texture(1, None)
+        frame.set_uniforms(transform=self.projection @ view, color=(1, 1, 1, 1))
+        for n, start in zip(which.tolist(), starts):
+            model = actors.model[n]
+            frame.set_texture(0, self.skins[actors.skin[n]], Sampler(mip=FILTERS[self.filter]))
+            frame.draw_indexed(3 * int(actors.first[model]), 3 * int(actors.sizes[model]), base_vertex=start)
 
     def _at(self, view, thing):
         """The transform for what belongs to this thing."""
@@ -180,7 +262,12 @@ class View:
             return
         level, sampler = self.level, Sampler(mip=FILTERS[self.filter], anisotropy=OBLIQUE)
         starts, counts, surfaces = level.starts[faces], level.counts[faces], level.surfaces[faces]
-        like = np.stack([level.texture[faces], level.page[faces], np.rint(100 * level.alpha[faces]).astype(int)])
+        textures = level.texture[faces]
+        for turn in np.unique(self.turns[textures]).tolist():
+            if turn:                                                # animated: the picture that is shown now
+                here, pictures = self.turns[textures] == turn, self.turn_of[turn]
+                textures[here] = pictures[self.frames[level.thing_of[faces[here]]] % len(pictures)]
+        like = np.stack([textures, level.page[faces], np.rint(100 * level.alpha[faces]).astype(int)])
         firsts = np.append(0, np.flatnonzero((like[:, 1:] != like[:, :-1]).any(axis=0)) + 1).tolist()
         for first, last in zip(firsts, firsts[1:] + [len(faces)]):
             texture, page, alpha = like[:, first].tolist()
@@ -188,7 +275,12 @@ class View:
             frame.set_texture(1, self.pages[page] if page >= 0 else None)
             if faded:
                 frame.set_uniforms(color=(1, 1, 1, alpha / 100))
-            frame.multi_draw(starts[first:last], counts[first:last], groups=surfaces[first:last])
+            pieces = self.water.pieces[faces[first:last]]
+            if pieces.any():
+                rows = gpu_pass.ranges(self.water.first[faces[first:last]], pieces)[0]
+                frame.multi_draw(len(level.points) + self.water.starts[rows], self.water.counts[rows], groups=np.repeat(surfaces[first:last], pieces))
+            else:
+                frame.multi_draw(starts[first:last], counts[first:last], groups=surfaces[first:last])
 
     def _sky_seen(self, faces, transform):
         """The rectangle of the picture, x, y, width and height, that these faces of the sky are in; None if none is in view."""
@@ -267,6 +359,7 @@ class Visit:
         self.view, self.flyer, self.flying = view, Flyer(eye, yaw, pitch), flying
         self.solids = Solids(view.level)
         self.doors, self.player = Doors(self.solids), Player(self.solids, self.flyer.eye - (0, 0, 22))
+        self.alive = Alive(view.level, self.doors)
 
     @property
     def eye(self):
@@ -288,7 +381,9 @@ class Visit:
         else:
             self.player.move(seconds, flyer.yaw, forward, right, up > 0, up < 0, flyer.pitch)
             self.doors.move(seconds, self.player)
-        self.view.follow(self.solids)
+        feet = self.eye - (0, 0, 22)
+        self.alive.move(seconds, feet + Player.LOW, feet + Player.TALL)
+        self.view.follow(self.solids, self.alive)
 
 
 def visit(view, somebody, record=None, flash=False):
@@ -358,12 +453,15 @@ def ride(view, route):
     """Along a route once, in its own time: a frame shows where one is when it begins, however long the last one took. Prints what came of it."""
     solids = Solids(view.level)
     doors, looks, timings = Doors(solids), [], []
+    life = Alive(view.level, doors)
     timed_frame(view, *route.at(0))                                   # (the first one after loading takes longer)
     began = now = time.perf_counter()
     while now - began < route.seconds:
         eye, yaw, pitch = route.at(now - began)
-        doors.move(now - looks[-1] if looks else 0, place=eye - (0, 0, 22))
-        view.follow(solids)
+        seconds, feet = now - looks[-1] if looks else 0, eye - (0, 0, 22)
+        doors.move(seconds, place=feet)
+        life.move(seconds, feet + Player.LOW, feet + Player.TALL)
+        view.follow(solids, life)
         looks.append(now)
         timings.append(timed_frame(view, eye, yaw, pitch))
         now = time.perf_counter()
@@ -433,11 +531,17 @@ def places(level, count):
 
 
 def bench(view, count):
-    """At each place some frames, turning by a degree each; the first is not counted: a player does not jump."""
-    spots = places(view.level, count)
+    """At each place some frames, turning by a degree each; the first is not counted: a player does not jump. Lights and water go on."""
+    spots, solids, life = places(view.level, count), Solids(view.level), Alive(view.level)
+
+    def frame(eye, yaw):
+        life.move(1 / 60)
+        view.follow(solids, life)
+        return timed_frame(view, eye, yaw, 0)
+
     for name in FILTERS:
         view.filter = name
-        table = np.array([[timed_frame(view, eye, yaw + turn, 0) for turn in range(4)][1:] for eye, yaw in spots]).reshape(-1, len(Timing._fields))
+        table = np.array([[frame(eye, yaw + turn) for turn in range(4)][1:] for eye, yaw in spots]).reshape(-1, len(Timing._fields))
         print(f"filter {name}, {len(table)} frames: {1000 * len(table) / table[:, 5].sum():.0f} a second, "
               f"{(table[:, 5] < gpu.REFRESH_MS + 1).mean():.0%} of them within one refresh of the screen")
         print("            " + "".join(f"{field:>10}" for field in Timing._fields[:-1]))
@@ -455,6 +559,7 @@ def main():
     parser.add_argument("--at", type=float, nargs=3, metavar=("X", "Y", "Z"), help="where the eye is (default: where the player starts)")
     parser.add_argument("--yaw", type=float, help="the direction, in degrees to the left from the x axis")
     parser.add_argument("--pitch", type=float, default=0.0, help="degrees up")
+    parser.add_argument("--time", type=float, default=0.0, metavar="SECONDS", help="one picture: how long the level has been going on (lights, water)")
     parser.add_argument("--gamma", type=float, default=GAMMA, help=f"brighter dark parts (default {GAMMA}; 1: as the level's files have it)")
     parser.add_argument("--filter", choices=list(FILTERS), default="auto", help="auto (default): trilinear only where a line would show without")
     parser.add_argument("--model", action="store_true", help="one picture, on the reference model: no board")
@@ -488,6 +593,11 @@ def main():
 
     def one_picture(link, fmt="indexed"):
         view = ready(link, fmt)
+        solids = Solids(level)
+        life = Alive(level, Doors(solids))
+        for _ in range(round(args.time * 60)):
+            life.move(1 / 60, np.asarray(eye) - (0, 0, 22) + Player.LOW, np.asarray(eye) - (0, 0, 22) + Player.TALL)
+        view.follow(solids, life)
         view.device.raster.clear_stats()
         stats, made = view.draw(eye, yaw, args.pitch)
         done = view.device.raster.stats()

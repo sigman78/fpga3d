@@ -858,6 +858,36 @@ def test_writing_part_of_a_texture():
         texture.write(part, x=30, y=0)
 
 
+@pytest.mark.parametrize("size", [(32, 32), (64, 32), (16, 64)])
+def test_writing_single_texels(size):
+    """As if it had been made so at once; only the blocks they are in are sent."""
+    rnd = np.random.default_rng(4)
+    width, height = size
+    whole = rnd.uniform(0, 1, (height, width, 3))
+    link, device = new_device()
+    texture = device.create_texture(whole, mipmaps=False)
+    sent, write = [], link.mem_write
+    link.mem_write = lambda addr, words: (sent.append(len(words)), write(addr, words))
+    places = rnd.permutation(width * height)[:7]
+    x, y, colors = places % width, places // width, rnd.uniform(0, 1, (7, 3))
+    texture.write_texels(x, y, colors)
+    assert 0 < sum(sent) <= 7 * 64
+    whole[y, x] = colors
+    other = device.create_texture(whole, mipmaps=False)
+    room = raster.texture_room((width, height), False)
+    assert link.mem_read(texture.native.base, room) == link.mem_read(other.native.base, room)
+    sent.clear()
+    texture.write_texels(x, y, colors)
+    assert not sent                                                              # nothing new
+    texture.write(whole[:4, :4][::-1], x=0, y=0)                                 # the two kinds of writing know of each other
+    whole[:4, :4] = whole[:4, :4][::-1].copy()
+    other = device.create_texture(whole, mipmaps=False)
+    assert link.mem_read(texture.native.base, room) == link.mem_read(other.native.base, room)
+    for wrong in (lambda: texture.write_texels([width], [0], [(0, 0, 0)]), lambda: device.create_texture(whole).write_texels([0], [0], [(0, 0, 0)])):
+        with pytest.raises(ValueError):
+            wrong()
+
+
 def test_drawing_into_a_texture():
     link, device = new_device()
     target = device.create_texture(size=(32, 16), mipmaps=False)

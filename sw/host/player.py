@@ -293,6 +293,11 @@ class Doors:
     def named(self, name):
         return [n for n, thing in enumerate(self.things) if name is not None and thing.entity["classname"] == "func_door" and thing.entity.get("targetname") == name]
 
+    def open(self, name):
+        """Open the doors that have this name."""
+        for n in self.named(name):
+            self.until[n] = self.time + self.wait[n]
+
     def move(self, seconds, player=None, place=None):
         """The next `seconds`, with the player where it is now; or only somebody at `place`, whom nothing pushes."""
         self.time += seconds
