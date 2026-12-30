@@ -1,7 +1,7 @@
 [project]
 name = "vgafpga"
 version = "0.1.0"
-description = "Basic 3d accelerator toy project"
+description = "A 3D graphics card on an FPGA (ULX3S board): the PC's library, the reference models and the tests"
 requires-python = ">=3.12"
 dependencies = [
     "numpy>=2.0",

@@ -1,143 +1,114 @@
-# Fpga3D
+# vgafpga
 
-This is playground for a 3d video 'card' approximately of Voodoo 3D era in SystemVerilog with an open-source toolchain. 
+A 3D graphics card on an FPGA, of about the class of the first Voodoo cards: a triangle rasteriser with textures, depth, fog and blending, written in SystemVerilog for the
+[ULX3S](https://radiona.org/ulx3s/) board (Lattice ECP5-85F) and built with open-source tools only. The PC transforms vertices and sends them over USB; the FPGA does the rest, from triangle
+setup to the DVI signal. Every picture is defined bit for bit by a reference model in Python, and the hardware is tested against it.
 
-## Quick start
+| | |
+| --- | --- |
+| ![Solids over a tiled floor](docs/pictures/solids.png) | ![A corridor lit by light maps](docs/pictures/light-maps.png) |
+| Mip-mapped floor in fog, glass, shadows, a lattice cut out by its alpha, a texture that the FPGA draws anew every frame | Two textures on every pixel: the walls, and a light map |
+| ![A knot of 5,642 triangles](docs/pictures/knot.png) | ![Four hundred boxes](docs/pictures/boxes.png) |
+| 5,642 small triangles, a colour at each vertex, dithered to 16 bits | 400 boxes, a draw call each |
 
-Host needs `curl`, `g++` and `make`. Everything else is downloaded into the repo.
+All pictures here were read back from the board's framebuffer (320x240, shown at twice the size).
+
+## What it can do
+
+- **Triangles:** indexed lists, strips and fans from a vertex buffer in the FPGA; edges, gradients and mip level worked out there; exact edges with 4 bits below the pixel; back-face culling; scissor.
+- **Textures:** up to 256x256 in three 16-bit formats, two of them with alpha; perspective correct for every pixel; nearest, bilinear and trilinear filtering; repeat or clamp; read from the SDRAM through a cache.
+- **Two textures on a pixel:** multiplied, added, or mixed by an alpha, each with mip levels of its own.
+- **Pixels:** 16-bit depth buffer with all eight compare functions, tested before the texture is fetched; alpha test; four blend modes; fog from a table; ordered dithering.
+- **Render to texture**, page flipping without tearing, a 2D unit that fills and copies rectangles.
+- **On the PC:** a graphics interface in Python in the style of today's (buffers, textures, pipelines, passes), which takes meshes of any size.
+
+Not there: transform and lighting in the FPGA, stencil, anti-aliasing, a screen of more than 320x240 pixels. The [specification](docs/gpu-spec.md) is a checklist of what is there, what is planned and what is left out on purpose.
+
+## How fast it is
+
+System clock 83.3 MHz. The design takes 23% of the FPGA's LUTs, 84% of its block RAMs and 29% of its multipliers.
+
+| | |
+| --- | --- |
+| Opaque pixels, textured, bilinear | 75 million a second |
+| Blended pixels | 32 million a second |
+| Small triangles, depth only | 143 clocks each; 450,000 a second from the PC |
+| Small triangles, everything on | 196 clocks each; 318,000 a second from the PC |
+| Link to the PC | 12.9 MB/s over an FT232H breakout, or 3 Mbaud over the board's own USB port |
+
+| Scene | Triangles a frame | FPGA busy | Whole frame |
+| --- | ---: | ---: | ---: |
+| Terrain, one mesh | 2,351 | 6.5 ms | 8.5 ms |
+| Knot, strips | 5,488 | 12.8 ms | 14.4 ms |
+| Boxes, many draw calls | 2,145 | 6.1 ms | 9.1 ms |
+| Level of Quake 2, mean of 24 views | 1,069 | 6.7 ms | 7.9 ms |
+| Level of Quake 2, heaviest view | 4,882 | 15.4 ms | 20.6 ms |
+
+Measured on 2026-12-30 with `make replay`, which runs the scenes on the design in simulation. "Whole frame" is from the first byte sent to the last pixel; before that the PC needs
+3 to 8 ms to prepare it, in Python, and does so while the frame before is drawn where time is short. A ride through the Quake 2 level on the board runs at 59.6 frames a second, 98% of them on time for a
+display of 59.5 Hz. What limits what, and how to measure:
+[docs/performance.md](docs/performance.md).
+
+## Try it
+
+The host needs Linux, `curl`, `g++` and `make`. Everything else is downloaded into the repo.
 
 ```bash
-make bootstrap   # pinned OSS CAD Suite + uv + Python env into .tools/ and .venv/ (~2.5 GB)
-make docs        # vendor PDFs into docs/vendor/
-make check       # lint, Verilator sim, cocotb tests, formal proofs; tests and proofs that read nothing
-                 #   changed since they passed are left out (make check FRESH=1 runs all)
-make view        # live window with the simulated video output (needs libsdl2-dev)
+make bootstrap   # OSS CAD Suite at a fixed version, uv and the Python packages, into .tools/ and .venv/ (2.5 GB)
 make bit         # build/top_ulx3s.bit
-make prog        # load it into the board (volatile); `make flash` writes the SPI flash
-fpga-lease       # who is using the board, and until when: other projects share it (--help)
+make prog        # load it into the board, until it is switched off; `make flash` keeps it
+make check       # lint, simulation, tests, proofs (what has not changed since it passed is left out)
+make help        # everything else
 ```
 
-`make help` lists all targets. To call the tools directly, `source scripts/env.sh`.
-
-With the bitstream loaded, the monitor shows the project's name on black, from the framebuffer in the SDRAM
-(the button FIRE1 is a reset and brings it back, over whatever is in the first 76,800 words of the memory). And the PC can read and write the design's registers over the board's USB
-serial port:
+After loading, the monitor shows the project's name, drawn into the framebuffer by the FPGA itself. Then, with `source scripts/env.sh`:
 
 ```bash
-python sw/host/hostlink.py info      # show the system registers
-python sw/host/hostlink.py test      # exercise the link
-python sw/host/hostlink.py memtest   # test the SDRAM word by word from the PC
-python sw/host/hostlink.py bist      # in-FPGA self-test of all 32 MB, 0.4 s a pass
-python sw/host/hostlink.py fb pattern          # test picture in the 320x240 framebuffer
-python sw/host/hostlink.py fb image cat.png    # any picture, scaled to fit
-python sw/host/hostlink.py fb scroll           # roll the picture by moving its address
-python sw/host/hostlink.py fb off              # the built-in test pattern, which needs no memory
-python sw/host/hostlink.py --link ft245 test   # any of these over the FT232H breakout, if there is one (docs/ft232h-link.md)
-python scripts/sdram_scan.py         # try a range of SDRAM pin timings on the board
+python sw/host/hostlink.py test     # is the link all right?
+python sw/host/hostlink.py bist     # test all 32 MB of memory, 0.4 s a pass
+python sw/host/raster.py demo --solids 3 --live --ball 2    # the first picture above, moving; --help lists what can be switched off
+python sw/host/corridor.py --one-pass                       # the second one
+python sw/host/raster.py check      # random triangles, compared with the reference model
+python sw/host/walk.py PAK          # walk through a level of Quake 2, given the pak0.pak of the game or its demo
 ```
 
-Removing `.tools/`, `.venv/` and `build/` returns the checkout to a clean state.
+Each takes `--link ft245` before the command to use the [fast link](docs/ft232h-link.md). No board? `python sw/host/workloads.py knot --out knot.png` draws on the reference model.
 
-## Layout
-
-```text
-rtl/              board-independent SystemVerilog
-boards/ulx3s/     top-level wrapper and pin constraints for the ULX3S
-sim/verilator/    C++ testbenches
-sim/cocotb/       Python testbenches, run by pytest
-sim/models/       simulation model of the SDRAM, reference models of the drawing units
-formal/           SymbiYosys jobs
-sw/host/          PC-side Python tools: host link, drawing libraries and demos
-scripts/          bootstrap, docs fetch, worklog helper, SDRAM timing scan, block RAM placement
-docs/             plan, design overview with block diagrams, worklog, board and vendor reference
-```
-
-## Drawing
-
-The FPGA fills rectangles, draws outlines and copies rectangles between pictures in its memory
-on its own; the PC only says where (`rtl/blit/`). It also fills triangles, in one colour or
-shaded smoothly between a colour at each vertex, with a texture if wanted (filtered or not,
-in perspective or not, from its mip levels where it is small on the screen, or with
-trilinear filtering between two of them), in fog
-if wanted, and with a depth buffer that decides pixel by pixel which triangle is
-in front (`rtl/rast/`). Textures are in the SDRAM, each side a power of two up to 256 (they need
-not be square), and the rasteriser fetches the parts it needs when it needs them. A texture can also be drawn by the rasteriser itself.
-Both are described in `docs/design.md`.
-
-```
-python sw/host/gfx.py demo      # sprites bouncing over a background, Ctrl-C stops it
-python sw/host/gfx.py check     # random drawing, compared with the reference model
-python sw/host/raster.py demo   # lit, textured solids turning through each other over a tiled floor
-                                # (--affine: no perspective, --no-mip: no mip levels of the textures,
-                                #  --no-floor, --solids 1 to 3, --no-fog,
-                                #  --no-trilinear: one mip level of the texture a pixel, lines across the floor,
-                                #  --live: one solid shows a picture that the FPGA draws anew every frame,
-                                #  --no-frieze: without the band at the back, a texture of 128 x 16,
-                                #  --no-window: without the window at the upper left, which shows the scissor
-                                #    rectangle and a texture clamped at its edges, four ways in turn,
-                                #  --no-shadows: without the solids' shadows on the floor (multiplying blend),
-                                #  --linear-color: the light at the vertices straight across the screen, not in perspective,
-                                #  --slow: watch a frame being made, triangle by triangle,
-                                #  --plain: no textures, --blocky: no filtering, --flat: one colour a triangle)
-python sw/host/raster.py caps   # what the design on the board is and has: version, capabilities, sizes
-python sw/host/raster.py check  # random triangles, compared with the reference model
-                                # (--screen: drawn on the screen instead of off it, --slow: one at a time)
-python sim/models/cache_study.py  # no board: how many texture fetches a frame costs, for several caches
-```
+A program:
 
 ```python
+import sys; sys.path.insert(0, "sw/host")
+import numpy as np
+from gpu import Device
 from hostlink import HostLink
-from gfx import Gfx, rgb
 
-with HostLink() as link:
-    g = Gfx(link)                                  # the 320x240 framebuffer
-    g.clear(rgb(0, 0, 64))
-    g.fill(20, 30, 100, 50, rgb(255, 200, 0))
-    g.box(18, 28, 104, 54, rgb(255, 255, 255))
-    g.copy(20, 30, 100, 50, 150, 120)              # that rectangle again, further down
-    g.show()
+with HostLink() as link:                          # HostLink(link="ft245"): over the fast link
+    gpu = Device(link, 320, 240)
+    triangle = gpu.create_buffer({
+        "position": np.array([[-0.8, -0.7, 0.5], [0.8, -0.7, 0.5], [0.0, 0.8, 0.5]]),
+        "color": np.array([[1.0, 0, 0, 1], [0, 1, 0, 1], [0, 0, 1, 1]])})
+    pipeline = gpu.create_pipeline(depth_compare="less")
+
+    frame = gpu.begin_pass(clear_color=(0.05, 0.05, 0.15), clear_depth=1.0)
+    frame.set_pipeline(pipeline)
+    frame.set_vertex_buffer(triangle)
+    frame.draw(0, 3)
+    frame.end()
+    gpu.present()
 ```
 
-```python
-from raster import Raster, Textures
+## Where things are
 
-    r = Raster(link)
-    r.clear_depth()
-    # vertices are (x, y, depth): x, y in pixels, depth 0 (near) to 65535 (far)
-    r.triangle((160, 20, 100), (300, 200, 100), (20, 220, 100), rgb(255, 160, 0))
-    r.dither()                                     # mix neighbouring 16-bit colours on slopes
-    r.triangle((10, 10, 50), (90, 20, 50), (40, 90, 50),
-               colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)])   # a colour per vertex
-    textures = Textures(r, 0x40000)                # where textures go in the memory: one after the other
-    crate = textures.add(picture, levels=False)    # rows of 16-bit colours, 64 x 64
-    r.texture(crate, filter=True)                  # (the FPGA fetches the parts that the pixels need)
-    r.triangle((200, 10, 50), (300, 10, 50), (200, 110, 50),
-               uvs=[(0, 0), (64, 0), (0, 64)])     # texture coordinates per vertex
-    r.triangle((10, 120, 50), (150, 120, 50), (60, 230, 30),
-               uvs=[(0, 0), (64, 0), (32, 64)],
-               ws=[9, 9, 3])                       # and its distance from the eye: perspective
-    tiles = textures.add(picture)                  # the texture, then its mip levels
-    r.texture(tiles, filter=True)                  # triangles are drawn from the mip level that fits
-    r.trilinear()                                  #   or trilinear filtering of the two nearest: no line between levels
-
-    banner = textures.add(wide_picture)            # 128 x 16: a texture need not be square (each side
-    r.texture(banner, filter=True)                 #  a power of two); it takes 128 * 16 words, no more
-
-    drawn = textures.room(64)                      # a texture that the FPGA draws: room for it,
-    r.target(drawn)                                #   triangles go there,
-    r.triangle((0, 0, 0), (64, 0, 0), (0, 64, 0), colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)])
-    r.make_levels(drawn)                           #   its mip levels are drawn from it,
-    r.target(0, 320, 240)                          #   and back to the screen
-    r.texture(drawn, filter=True)
-
-    r.fog(color=rgb(16, 24, 56),                   # what is deep fades into this colour:
-          amounts=lambda depth: (depth - 50000) / 15000)   # not at all up to depth 50000, wholly at 65000
-
-    print(r.stats())                               # what the FPGA has counted: pixels, fetches, clocks busy
-```
+| | |
+| --- | --- |
+| `rtl/` | the design, independent of the board; `rtl/rast/` is the rasteriser |
+| `boards/ulx3s/` | top level, pins, PLL |
+| `sw/host/` | the PC's side: link, drawing libraries, demos |
+| `sim/` | tests in Python (cocotb), the reference models, programs around the simulated design |
+| `formal/` | proofs (SymbiYosys) |
+| `docs/` | [index](docs/README.md); start with [design.md](docs/design.md) for the block diagrams |
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). The files in `docs/board/` and the pin constraints
-`boards/ulx3s/ulx3s_v20.lpf` come from [emard/ulx3s](https://github.com/emard/ulx3s) and keep
-their own licence, `docs/board/LICENSE-ulx3s.md`.
+MIT, see [LICENSE](LICENSE). The files in `docs/board/` and the pin constraints `boards/ulx3s/ulx3s_v20.lpf` come from [emard/ulx3s](https://github.com/emard/ulx3s) and keep their own licence,
+`docs/board/LICENSE-ulx3s.md`.
