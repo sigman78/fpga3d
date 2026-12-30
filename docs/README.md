@@ -30,6 +30,7 @@
 | `hist/2026-12-29-depth-test-first.md` | The depth test comes before the texture (SPD-13): why the depth is still written at the end, what it brought, and what it makes harder |
 | `hist/2026-12-29-setup-overlaps-drawing.md` | The next triangle is set up while one is drawn (SPD-09): how, what it brought on the board, and what is left between triangles |
 | `hist/2026-12-29-the-level-comes-alive.md` | Lights that flicker, moving water, monsters and things to pick up in the Quake 2 level: how, and what they cost |
+| `hist/2026-12-29-gamepad.md` | A gamepad instead of the mouse in the Quake 2 level, and why the level does not become a game |
 | `hist/2026-12-29-oblique-walls.md` | Why oblique walls were blurred with a seam at the corner, and the LOD bias that makes them sharper; compared with 36 samples a pixel |
 | `timing-notes.md` | Reference, all measured: how to find the path to fix, which RTL changes raised the clock, memories of many block RAMs and the placement hook for them, running place and route, measuring congestion, and what was tried and did not work |
 | `speedup-loop.md` | Where the time of a change-check-place round goes, and the plan to shorten it |

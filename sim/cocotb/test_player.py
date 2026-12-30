@@ -247,6 +247,12 @@ def test_water_and_a_ladder():
     assert abs(player.place[2] - height) < 5
     walk(player, 0.5, forward=1, pitch=-60)
     assert player.place[2] < height - 50
+    height = player.place[2]
+    walk(player, 0.5, forward=0.2)                                        # a stick that is hardly moved climbs slowly
+    assert 10 < player.place[2] - height < 30
+    height = player.place[2]
+    walk(player, 0.2, crouch=True)
+    assert player.place[2] < height - 30
 
 
 def test_never_inside_anything():

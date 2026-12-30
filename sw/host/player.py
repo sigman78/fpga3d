@@ -177,7 +177,8 @@ class Player:
             self.speed[2], self.ground = max(self.speed[2] + self.JUMP, self.JUMP), False
         self._jumped = jump
         if self.on_ladder:
-            up = self.CLIMB * (1 if jump or forward > 0 and pitch > -15 else -1 if crouch or forward else 0)
+            climb = forward if pitch > -15 else -abs(forward)                                   # looking down: down, whichever way
+            up = self.CLIMB * (1 if jump else climb or -int(crouch))
             self.speed[2], self.ground = up, self.ground and up <= 0
         elif self.ground:
             self.speed[2] = min(self.speed[2], 0)

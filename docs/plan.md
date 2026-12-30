@@ -523,4 +523,6 @@ speed and lag and to find what a game misses. Steps: 1. still views on the refer
 same day, `docs/hist/2026-12-29-quake-level-on-the-board.md`: 58 frames a second on average);
 between 2 and 3, the same day, a graphics interface like today's, which can also ask for what the FPGA has not (`docs/graphics-api.md`);
 3. walking with collisions, and a route to measure on (done the same day, `docs/hist/2026-12-29-walking-and-lag.md`: 57 frames a second, 36 ms of input latency);
-4. flickering lights, moving water, monsters that stand and move in place (done the same day, `docs/hist/2026-12-29-the-level-comes-alive.md`: 56 frames a second). Later: monsters that walk and fight; and then, perhaps, a substitute for a real game's OpenGL.
+4. flickering lights, moving water, monsters that stand and move in place (done the same day, `docs/hist/2026-12-29-the-level-comes-alive.md`: 56 frames a second);
+5. a gamepad instead of the mouse (done the same day, `docs/hist/2026-12-29-gamepad.md`).
+**The game ends here** (decided 2026-12-29): the level shows what the renderer can do, and is not on its way to a game. Monsters that walk and fight are not planned; a game to be played would be written in C or C++, not in Python.

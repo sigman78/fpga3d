@@ -11,16 +11,25 @@
 
 PAK is the game's pak0.pak: the free demo's will do. It is not in this repository, and pictures made of it do not belong here (sw/host/bsp.py).
 
-The picture is on the board's monitor. A window on the PC takes the keys and the mouse and shows how long each part of a frame takes. W A S D
-move, the mouse or the arrow keys turn, Space jumps, C crouches; N flies through walls, and back (then Space and C go up and down, and Shift is
-faster). F goes to the next filter (FILTERS), P prints where the eye is, as arguments for this program; Esc ends.
+The picture is on the board's monitor. A window on the PC takes the keys and shows how long each part of a frame takes. A gamepad works
+too, also one that is connected later, and whichever window has the focus (sw/host/pad.py).
+
+    gamepad          keys
+    left stick       W A S D         move
+    right stick      arrow keys      look around
+    A, B             Space, C        jump, crouch; when flying: up, down
+    Y                N               fly through walls, and back
+    right trigger    left Shift      faster, when flying
+    X                F               the next filter (FILTERS)
+    Back             P               print where the eye is, as arguments for this program
+                     Esc             end
 
 Doors open when one comes near, buttons work when they are touched, and what must be shot in the game breaks at a touch (sw/host/player.py). Lights
 flicker and are switched, water moves, animated textures run (sw/host/alive.py). Monsters stand where they wait for the player, and what can be picked up lies there (sw/host/actors.py); they do nothing. Lifts
 on rails stand still.
 
 The input latency is worked out from when the keys were polled and when the scanout of the frame began (vsync), up to the middle of the screen. It is not all of the
-input-to-photon latency: the keyboard's own time and the monitor's are missing. For those: --flash lights the board's LEDs as soon as a key is seen, and a white square with the next picture. Film key, LEDs and monitor in slow motion.
+input-to-photon latency: the keyboard's or gamepad's own time and the monitor's are missing. For those: --flash lights the board's LEDs as soon as a key or a button is seen, and a white square with the next picture. Film key, LEDs and monitor in slow motion.
 """
 
 import argparse
@@ -39,6 +48,7 @@ from alive import Alive, Water
 from bsp import CLEAR, LIT, PLAIN, SKY, Level, Pak, vector
 from gpu import Device, Sampler, perspective
 from hostlink import LED, HostLinkError, add_link_options, open_link
+from pad import Pad
 from player import Doors, Player, Solids
 from route import Explorer, Route, lags, percentile
 
@@ -332,9 +342,10 @@ def timed_frame(view, eye, yaw, pitch, flash=False):
 
 
 class Flyer:
-    """Where the eye is and looks, and how the keys move it."""
+    """Where the eye is and looks, and how keys and gamepad move it."""
 
     SPEED, TURN = 320.0, 120.0          # units (the game's players run 300) and degrees a second
+    STICK = 220.0, 140.0                # degrees a second, to the side and up, with the gamepad's stick all the way out
 
     def __init__(self, eye, yaw, pitch=0.0):
         self.eye, self.yaw, self.pitch = np.array(eye, float), float(yaw), float(pitch)
@@ -392,11 +403,9 @@ def visit(view, somebody, record=None, flash=False):
 
     pygame.init()
     window = pygame.display.set_mode((560, 350))
-    pygame.display.set_caption("walk: click here for keys and mouse")
+    pygame.display.set_caption("walk: click here for keys")
     font = pygame.font.SysFont("monospace", 16)
-    pygame.event.set_grab(True)
-    pygame.mouse.set_visible(False)
-    pygame.mouse.get_rel()
+    pad = Pad()
     flyer, recent, looks = somebody.flyer, collections.deque(maxlen=60), collections.deque(maxlen=60)
     began = then = time.perf_counter()
     kept, lit = [], False
@@ -406,15 +415,16 @@ def visit(view, somebody, record=None, flash=False):
             for event in pygame.event.get():
                 if event.type == pygame.QUIT or event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
                     return
-                pressed |= event.type in (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN)
-                if event.type == pygame.KEYDOWN and event.key == pygame.K_f:
+                key, button = event.key if event.type == pygame.KEYDOWN else None, pad.event(event)
+                pressed |= key is not None or button is not None
+                if key == pygame.K_f or button == pygame.CONTROLLER_BUTTON_X:
                     names = list(FILTERS)
                     view.filter = names[(names.index(view.filter) + 1) % len(names)]
                     recent.clear()
                     looks.clear()
-                if event.type == pygame.KEYDOWN and event.key == pygame.K_n:
+                if key == pygame.K_n or button == pygame.CONTROLLER_BUTTON_Y:
                     somebody.change()
-                if event.type == pygame.KEYDOWN and event.key == pygame.K_p:
+                if key == pygame.K_p or button == pygame.CONTROLLER_BUTTON_BACK:
                     print(arguments(somebody.eye, flyer.yaw, flyer.pitch), flush=True)
             if flash and pressed != lit:
                 view.device.link.write(LED, 0xFF * pressed)
@@ -422,18 +432,20 @@ def visit(view, somebody, record=None, flash=False):
                 lit = pressed
             now = time.perf_counter()
             seconds, then = min(now - then, 0.1), now
-            keys, (across, down) = pygame.key.get_pressed(), pygame.mouse.get_rel()
+            keys, sticks = pygame.key.get_pressed(), pad.held()
             held = lambda plus, minus: int(keys[plus]) - int(keys[minus])  # noqa: E731
-            turn = flyer.TURN * seconds
-            flyer.turn(-0.15 * across + turn * held(pygame.K_LEFT, pygame.K_RIGHT), -0.15 * down + turn * held(pygame.K_UP, pygame.K_DOWN))
-            somebody.move(seconds, held(pygame.K_w, pygame.K_s), held(pygame.K_d, pygame.K_a), held(pygame.K_SPACE, pygame.K_c), keys[pygame.K_LSHIFT])
+            both = lambda key, stick: min(max(key + stick, -1), 1)  # noqa: E731
+            flyer.turn(seconds * (flyer.TURN * held(pygame.K_LEFT, pygame.K_RIGHT) + flyer.STICK[0] * sticks.left),
+                       seconds * (flyer.TURN * held(pygame.K_UP, pygame.K_DOWN) + flyer.STICK[1] * sticks.up))
+            somebody.move(seconds, both(held(pygame.K_w, pygame.K_s), sticks.forward), both(held(pygame.K_d, pygame.K_a), sticks.right),
+                          both(held(pygame.K_SPACE, pygame.K_c), sticks.lift), keys[pygame.K_LSHIFT] or sticks.fast)
             if record:
                 kept.append((now - began, somebody.eye.copy(), (flyer.yaw, flyer.pitch)))
             looks.append(now)
             recent.append(timed_frame(view, somebody.eye, flyer.yaw, flyer.pitch, flash and pressed))
             if len(recent) % 10 == 0:
                 window.fill((16, 16, 24))
-                for n, line in enumerate(report(recent, view.filter, looks)):
+                for n, line in enumerate([*report(recent, view.filter, looks), f"gamepad: {pad.name or 'none'}"]):
                     window.blit(font.render(line, True, (220, 220, 220)), (12, 10 + 22 * n))
                 pygame.display.flip()
     finally:
@@ -565,7 +577,7 @@ def main():
     parser.add_argument("--model", action="store_true", help="one picture, on the reference model: no board")
     parser.add_argument("--compare", action="store_true", help="one picture, on the board and on the model, and compare them")
     parser.add_argument("--fly", action="store_true", help="begin flying, not walking")
-    parser.add_argument("--flash", action="store_true", help="LEDs and a white square when a key is pressed, to film the lag")
+    parser.add_argument("--flash", action="store_true", help="LEDs and a white square when a key or a button is pressed, to film the lag")
     parser.add_argument("--route", metavar="FILE", help="on the board: ride along this route once, and say how fast it was")
     parser.add_argument("--record", metavar="FILE", help="keep the way that is walked, as a route")
     parser.add_argument("--find-route", metavar="FILE", help="let a program find a way through the level, and keep it as a route")

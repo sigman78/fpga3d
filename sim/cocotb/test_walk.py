@@ -19,6 +19,7 @@ import alive  # noqa: E402
 import bsp  # noqa: E402
 import gfx  # noqa: E402
 import gpu  # noqa: E402
+import pad  # noqa: E402
 import raster  # noqa: E402
 import walk  # noqa: E402
 from corridor import ModelLink  # noqa: E402
@@ -596,6 +597,105 @@ def test_a_window_with_keys(level, monkeypatch, tmp_path, capsys):
     said = capsys.readouterr().out
     assert "--at 0 0 46 --yaw 180 --pitch 0" in said and "way.txt" in said and view.filter == "trilinear"
     assert np.allclose(walk.Route.load(tmp_path / "way.txt").eyes, (0, 0, 46), atol=0.6)
+
+
+def test_a_stick():
+    assert pad.stick(0.1, -0.1) == (0, 0)                                 # at rest it is never quite in the middle
+    assert np.allclose(pad.stick(0, -0.96), (0, -1)) and np.allclose(pad.stick(1, 1), (0.5 ** 0.5,) * 2)
+    x, y = pad.stick(0.3, 0.4)
+    assert np.isclose(y / x, 4 / 3) and np.isclose(np.hypot(x, y), (0.5 - pad.DEAD) / (pad.FULL - pad.DEAD))
+    assert np.isclose(np.hypot(*pad.stick(0.3, 0.4, power=2)), np.hypot(x, y) ** 2)
+    assert np.hypot(*pad.stick(pad.DEAD + 0.001, 0)) < 0.01               # no jump where it begins
+
+
+class FakeController:
+    """Stands in for pygame's module of gamepads, and for the one gamepad that it has."""
+
+    def __init__(self):
+        self.there, self.known, self.axes, self.buttons, self.name = False, True, {}, set(), "a pad"
+
+    def init(self):
+        pass
+
+    def get_count(self):
+        return int(self.there)
+
+    def is_controller(self, n):
+        return self.known
+
+    def Controller(self, n):  # noqa: N802
+        return self
+
+    def attached(self):
+        return self.there
+
+    def get_axis(self, n):
+        return self.axes.get(n, 0)
+
+    def get_button(self, n):
+        return n in self.buttons
+
+
+@pytest.fixture
+def gamepad(monkeypatch):
+    pytest.importorskip("pygame")
+    import pygame._sdl2
+
+    fake = FakeController()
+    monkeypatch.setitem(sys.modules, "pygame._sdl2.controller", fake)
+    monkeypatch.setattr(pygame._sdl2, "controller", fake, raising=False)
+    return fake
+
+
+def test_a_gamepad_comes_and_goes(gamepad):
+    import pygame
+
+    one, full = pad.Pad(), pad.FULL_SCALE
+    came, went = (pygame.event.Event(kind) for kind in (pygame.CONTROLLERDEVICEADDED, pygame.CONTROLLERDEVICEREMOVED))
+    gamepad.axes = {pygame.CONTROLLER_AXIS_LEFTX: full, pygame.CONTROLLER_AXIS_RIGHTY: -full, pygame.CONTROLLER_AXIS_TRIGGERRIGHT: full}
+    assert one.held() == pad.Held() and one.name is None
+    gamepad.there, gamepad.known = True, False
+    assert one.event(came) is None and one.name is None                   # a joystick, but no gamepad
+    gamepad.known = True
+    one.event(came)
+    assert one.name == "a pad" and np.allclose(one.held(), (1, 0, 0, 1, 0, True))         # up is up
+    gamepad.axes = {pygame.CONTROLLER_AXIS_LEFTY: -full, pygame.CONTROLLER_AXIS_RIGHTX: -full}
+    gamepad.buttons = {pygame.CONTROLLER_BUTTON_B}
+    assert np.allclose(one.held(), (0, 1, 1, 0, -1, False))
+    assert one.event(pygame.event.Event(pygame.CONTROLLERBUTTONDOWN, button=pygame.CONTROLLER_BUTTON_X)) == pygame.CONTROLLER_BUTTON_X
+    gamepad.there = False
+    one.event(went)
+    assert one.held() == pad.Held()                                       # and nobody goes on walking
+
+
+def test_a_window_with_a_gamepad(level, gamepad, monkeypatch, capsys):
+    """The sticks walk and look around, the buttons do what the keys do; until Esc."""
+    import pygame
+
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    view = walk.View(gpu.Device(ScreenLink(), 64, 48, pages=walk.PAGES, fmt="indexed"), level)
+    somebody = walk.Visit(view, (0, 0, 46.5), 180)
+    gamepad.there = True
+    full, seen, was = pad.FULL_SCALE, [], walk.timed_frame
+    presses = {2: "Y", 4: "Y", 6: "X", 8: "BACK"}
+
+    def timed_frame(view, eye, yaw, pitch, flash=False):
+        seen.append((somebody.flying, flash, eye.copy(), yaw, pitch))
+        if len(seen) in presses:
+            pygame.event.post(pygame.event.Event(pygame.CONTROLLERBUTTONDOWN, button=getattr(pygame, "CONTROLLER_BUTTON_" + presses[len(seen)])))
+        if len(seen) == 8:
+            gamepad.axes = {pygame.CONTROLLER_AXIS_LEFTY: -full, pygame.CONTROLLER_AXIS_RIGHTX: -full, pygame.CONTROLLER_AXIS_RIGHTY: -full}
+        if len(seen) == 16:
+            pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE))
+        return was(view, eye, yaw, pitch, flash)
+
+    monkeypatch.setattr(walk, "timed_frame", timed_frame)
+    walk.visit(view, somebody, flash=True)
+    flying, flashes, eyes, yaws, pitches = zip(*seen)
+    assert flying == (False,) * 2 + (True,) * 2 + (False,) * 12 and flashes == tuple(n in presses for n in range(16))
+    assert view.filter == "trilinear" and "--at 0 0 46 --yaw 180 --pitch 0" in capsys.readouterr().out
+    assert np.allclose(eyes[7][:2], 0) and eyes[-1][0] < -1               # forward is where one looks
+    assert yaws[7] == 180 < yaws[-1] and pitches[7] == 0 < pitches[-1]    # to the left, and up
 
 
 def test_walking_and_flying_go_on_from_each_other(level):
