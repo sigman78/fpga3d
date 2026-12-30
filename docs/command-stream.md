@@ -217,7 +217,7 @@ waits, everything else waits behind it in the 4,096-byte FIFO between the UART a
 What follows from that:
 
 - **Nothing overlaps.** *(Until 2026-12-29. Since then the next triangle's vertices are taken and it
-  is set up while one is drawn: the first two ideas below, `hist/2026-12-29-setup-overlaps-drawing.md`. A change of state
+  is set up while one is drawn: the first two ideas below, `hist/2026-12-29-setup-overlaps-drawing.md`. Since 2026-12-30 the one after that is assembled meanwhile, too: `hist/2026-12-30-setup-in-two-stages.md`. A change of state
   still waits for everything before it.)* A vertex load for the next batch waits for the current triangle's
   pixels, though it only needs the vertex buffer's write port. Primitive assembly and setup of
   triangle n+1 wait for the pixels of triangle n, though they need neither the SDRAM nor the

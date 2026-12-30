@@ -12,15 +12,15 @@ flowchart TB
     topo -->|"3 indices"| asm["1. rast_prim_assembly<br/>sorts the three from top to bottom; brings<br/>their 1/w (floats) to one exponent;<br/>S = u * Q, T = v * Q, the same for u2, v2<br/>and for colour in perspective"]
     vtx --> asm
 
-    asm ==>|"values at the<br/>three vertices"| list[("parameter list<br/>80 words, for one triangle;<br/>each step reads what it needs<br/>and writes its results here")]
+    asm ==>|"values at the<br/>three vertices"| halves[("vertex words, in two halves<br/>primitive assembly fills one while<br/>the steps below read the other;<br/>they change places when<br/>the parameter list is free")]
 
-    list --> edge["2. rast_edge_setup<br/>rows, and the three edges, exactly;<br/>the area. Ends early if the triangle<br/>is culled or covers no row"]
-    list --> lod["beside it: rast_triangle_lod, two of them<br/>how many texels a pixel is wide at the<br/>triangle's middle, for each texture"]
+    halves --> edge["2. rast_edge_setup<br/>rows, and the three edges, exactly;<br/>the area. Ends early if the triangle<br/>is culled or covers no row"]
+    halves --> lod["beside it: rast_triangle_lod, two of them<br/>how many texels a pixel is wide at the<br/>triangle's middle, for each texture"]
     edge -->|"the area,<br/>early"| recip["rast_attr_recip<br/>1 / area"]
     recip --> attr["3. rast_attr_setup<br/>for depth, colour, alpha, S, T, Q, S2, T2:<br/>value at the first pixel, gradient<br/>per row, gradient per pixel"]
     edge -->|"done"| attr
-    list --> attr
-    edge ==> list
+    halves --> attr
+    edge ==> list[("parameter list<br/>80 words, for one triangle:<br/>the results of steps 2 and 3")]
     lod ==> list
     attr ==> list
 
@@ -28,5 +28,5 @@ flowchart TB
 
     classDef sysd fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
     classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
-    class vtx,topo,asm,list,edge,lod,recip,attr sysd
+    class vtx,topo,asm,halves,list,edge,lod,recip,attr sysd
     class bus,engine ext

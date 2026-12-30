@@ -1,6 +1,8 @@
-// Primitive assembly: what the rasteriser's parameter list first has of a
-// triangle, made of three vertices that are in the vertex buffer. Triangle
-// setup goes on from there (rtl/rast/rast_regs.sv).
+// Primitive assembly: a triangle's list of vertex words, made of three
+// vertices that are in the vertex buffer. Edge and attribute setup go on
+// from there (rtl/rast/rast_regs.sv, which keeps the words where each is
+// read). "The list" is that one here, and not yet the parameter list, whose
+// places have the same numbers.
 //
 // What comes out is defined by `assemble` in sim/models/raster_model.py, word
 // for word; docs/vertex-buffer.md says what it is for. A vertex is 16 words

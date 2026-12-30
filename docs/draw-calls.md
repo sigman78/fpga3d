@@ -1,6 +1,6 @@
 # Draw calls and meshlets: design
 
-*2026-12-30. The design is settled; it is being built (see "The plan"). The direction is the user's: an explicit interface that looks modern, with
+*2026-12-30. The design is settled, and all three steps of it are built (see "The plan"). The direction is the user's: an explicit interface that looks modern, with
 triangle lists, triangle strips and indexed meshes, which the library turns into what the FPGA draws; the old calls go at once; 1/w without a "nearest vertex"; and
 Quake 2 is one sample workload, not what the design is fitted to. The rest are my choices, each with its reason, agreed by the user on the same day.*
 
@@ -12,7 +12,7 @@ Quake 2 is one sample workload, not what the design is fitted to. The rest are m
 | --- | --- | --- | --- |
 | **1. Draw calls** (done 2026-12-30) | the interface below, meshlets, shared vertices, 1/w as a value of the vertex, faces | PC only | the goals under "How it is checked"; old calls and topologies gone |
 | **2. Old formats out** (done 2026-12-30) | `pc_setup`, `unindexed` and `RAST_PARAM` go; 1/w becomes a 32-bit float; the registers' version goes up | FPGA, model, library | the tests catch setup faults without `pc_setup` to compare with; 83.33 MHz in as many placements as before |
-| **3. Setup in two stages** | one triangle's vertices are assembled while the one before it goes through edge and attribute setup | FPGA | about 21.4 and 8.5 ms in the table of frames below; the clock as before |
+| **3. Setup in two stages** (done 2026-12-30) | one triangle's vertices are assembled while the one before it goes through edge and attribute setup | FPGA | about 21.4 and 8.5 ms in the table of frames below; the clock as before |
 
 Each step is on the board before the next begins. Step 1 has an order of its own, at the end.
 
@@ -192,6 +192,20 @@ What the design left open, or what came out another way:
 - **One colour for a whole draw goes into a register, and that is now decided by all its vertices**, seen or not. Before, it was by those in view, and the pixels of a box changed by a step when its last other-coloured side turned away.
 - **Draw calls that are one state to the FPGA share a batch**, whatever their transforms: 20 batches for 400 boxes instead of 361.
 - **Vertices that a clipped triangle keeps are sent again.** They could be shared with its neighbours. Not tried, and not counted.
+
+## As built: setup in two stages (step 3)
+
+While edge setup and attribute setup work on one triangle, primitive assembly already makes the words of the next. The same frames as above on the RTL, the pictures the same in every pixel:
+
+| Frame, ms | terrain | shuffled | optimized | knot | strips | boxes | quake, 24 frames | quake, the heaviest |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| step 2 | 11.1 | 13.8 | 10.8 | 19.0 | 18.4 | 11.5 | 8.7 | 24.5 |
+| **step 3** | **8.5** | **13.0** | **8.2** | **14.4** | **14.4** | **9.1** | **7.9** | **20.6** |
+
+- **A small triangle costs what the slower stage takes,** which is the second but where most triangles are culled: 143 clocks with depth only, 196 with everything on, where it was 173 and 336.
+- **What a frame of small triangles waits for now is edge setup**, 111 to 150 clocks of it, most of them in its divisions. A third stage would divide that from attribute setup.
+- **On the board** the FPGA is busy for 6.3 ms of a terrain's frame instead of 8.9, for 13.1 instead of 17.5 of a knot's, and for 15.2 instead of 19.1 of the heaviest Quake view; all 73 pictures are the model's.
+- How it is made and tested: `hist/2026-12-30-setup-in-two-stages.md`.
 
 ## On the board
 

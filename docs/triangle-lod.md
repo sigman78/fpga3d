@@ -81,7 +81,7 @@ and v; S, T and Q are in the parameter list for both formats. One way for both.
   shifts and logarithms. The shortest edge setup of a triangle that is drawn is 111 clocks, and attribute setup takes 40 more after it, so
   a triangle takes no clock longer. An assertion in `rast_regs.sv` watches that.
 - **What it takes** (synthesis of the unit alone): one multiplier block, 1,221 LUTs and 178 carry cells, 759 flip-flops, 25 small LUT memories, no block RAM.
-- **S, T and Q** are caught in two small memories as the list is written, so the unit does not read the list.
+- **S, T and Q** are caught in two small memories as primitive assembly makes them, so the unit does not read the list. (Since 2026-12-30 with two halves each: the next triangle's come while this one's are read.)
 - **The word** goes straight into place 61. The list's own way in is edge setup's at that time.
 - **A triangle that is rejected or culled** stops the unit. Otherwise its word could overwrite the one of a `pc_setup` triangle after it.
 - **Primitive assembly** does not wait for a word after an index any more, and is a clock shorter with texture.

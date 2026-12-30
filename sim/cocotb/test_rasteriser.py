@@ -33,6 +33,7 @@ import random
 from pathlib import Path
 
 import cocotb
+import pytest
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, Timer
 from cocotb_tools.runner import get_runner
@@ -114,8 +115,7 @@ class Bench:
         self.busy_clocks = 0
         self.ahead = 0         # clocks in which `busy` was high and the flip-flop that is counted from was not yet
         self.errors = []
-        self.overlap = 0       # clocks in which a triangle was set up while another was drawn,
-        self.queued = 0        #   and in which one was ready and waited for that
+        self.seen = collections.Counter()      # what the two stages of triangle setup did beside each other and beside the drawing
 
     async def start(self):
         dut = self.dut
@@ -171,9 +171,8 @@ class Bench:
             busy = int(dut.busy.value)
             self.busy_clocks += busy
             self.ahead += busy and not int(dut.u_regs.busy_q.value)
-            if busy and int(dut.u_engine.working.value):
-                self.overlap += int(dut.u_regs.setting_up.value)
-                self.queued += int(dut.u_regs.waiting.value)
+            if busy:
+                self._look(dut.u_regs, int(dut.u_engine.working.value))
 
             valid = int(dut.req_valid.value)
             write = int(dut.req_write.value) if valid else 0
@@ -225,6 +224,26 @@ class Bench:
             else:
                 dut.rsp_valid.value = 0
                 dut.rsp_rdata.value = self.rng.getrandbits(16)
+
+    def _look(self, regs, drawing):
+        """Counts the clocks in which the stages of setup are beside each other in a way that a test wants to have seen."""
+        assembling, made, setting_up, waiting = (int(signal.value) for signal in (regs.assembling, regs.made, regs.setting_up, regs.waiting))
+        seen = self.seen
+        seen["set up while another is drawn"] += drawing and setting_up
+        seen["ready while another is drawn"] += drawing and waiting
+        seen["assembled while another is set up"] += assembling and not made and setting_up
+        seen["assembled behind one that is ready"] += assembling and not made and waiting
+        seen["three on their way"] += made and waiting and drawing
+        if setting_up and int(regs.edge_done.value) and int(regs.edge_reject.value):
+            # (Never before one that is `made`: a rejection takes 12 clocks at most, and assembling 24 or more.)
+            seen["rejected before one that is being assembled"] += assembling
+            seen["rejected with nothing behind"] += not assembling
+        seen["handed over as the one before begins"] += int(regs.hand_over.value) and int(regs.start_next.value)
+        if int(regs.bus_valid.value) and int(regs.bus_write.value) and int(regs.bus_ready.value) and (setting_up or waiting):
+            addr = int(regs.bus_addr.value)
+            seen["RAST_PRIM written behind one in setup"] += addr == rm.PRIM
+            seen["vertices written behind one in setup"] += addr == rm.VTX_DATA
+            seen["the first clock for an index"] += addr in (rm.PRIM, rm.INDEX) and int(regs.edge_go.value)
 
     async def access(self, write, addr, data=0):
         """One bus access; returns the value read and the clocks it had to wait."""
@@ -288,7 +307,7 @@ async def compare(bench, draw, base=0, width=40, height=30, seed=0, textures=Non
     await bench.reset()
     await bench.write(rm.CTRL, rm.CTRL_ZERO)     # the counters: the cache has emptied itself since the reset
     bench.mem = before
-    bench.overlap = bench.queued = 0
+    bench.seen = collections.Counter()
     for addr, value in link.sent:
         if gaps and bench.rng.random() < gaps:
             await ClockCycles(bench.dut.clk, bench.rng.choice([1, 2, 3, 10, 40, 200]))
@@ -1450,7 +1469,8 @@ async def triangles_of_every_shape(dut):
 @cocotb.test()
 async def the_parameter_list(dut):
     """The whole parameter list, all 80 places, against the model's after
-    every triangle, in every mode, with two textures and with one; the place
+    every triangle, in every mode, with two textures and with one, and the words that primitive assembly
+    made for it in the first stage of setup, where the second reads them; the place
     of the next word after every word of a vertex, also when
     the mode changes within one. The scissor rectangle is empty: this is about
     the lists, and with nothing to draw there can be many. Then how much
@@ -1466,15 +1486,42 @@ async def the_parameter_list(dut):
         await bench.write(addr, value)
         model.write(addr, value)
 
+    # The model has one list, into which primitive assembly puts its words and setup then its own over them. The
+    # hardware's list has setup's only: a triangle that is rejected or culled changes nothing in it.
+    expected, assembled, drawn = [None] * rm.PLACES, {}, 0
+    real_assemble = rm.assemble
+
+    def assemble(vertices, mode):
+        words, swapped = real_assemble(vertices, mode)
+        assembled.clear()
+        assembled.update(words)
+        return words, swapped
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(rm, "assemble", assemble)
+
     async def same_list(what):
         """Wait for the setup, and compare."""
+        nonlocal drawn
         while int(dut.busy.value):
             await FallingEdge(dut.clk)
-        got = int(dut.u_regs.params.value)
-        have = [(got >> 16 * place) & 0xFFFF for place in range(rm.PLACES)]
-        wrong = [place for place in range(rm.PLACES) if have[place] != model.params[place]]
-        assert not wrong, (f"{what}, mode {model.mode:#06x}: places {wrong}\n  hardware {[have[p] for p in wrong]}\n"
-                           f"  model    {[model.params[p] for p in wrong]}")
+        if model.read(rm.TRIANGLES) != drawn:
+            drawn = model.read(rm.TRIANGLES)
+            made = [assembled.get(place, 0) for place in range(rm.PLACES)]
+            places = [*range(rm.P_Z), *(place + n for place, _values, _half in rm.vertex_attrs(made, model.mode) for n in range(6))]
+            if model.mode & rm.MODE_TEXTURE and model.mode & rm.MODE_MIP:
+                places.append(rm.P_LOD)
+            for place in places:
+                expected[place] = model.params[place]
+        regs = dut.u_regs
+        got, half = int(regs.params.value), int(regs.setup_half.value)
+        for name, have, want in (("list", {place: (got >> 16 * place) & 0xFFFF for place in range(rm.PLACES)}, dict(enumerate(expected))),
+                                 ("assembled", {place: int(regs.attr_verts[128 * half + place].value) for place in assembled}, assembled),
+                                 ("positions", {place: (int(regs.asm_xy.value) >> 16 * place) & 0xFFFF for place in range(6)},
+                                  {place: assembled[place] for place in range(6)})):
+            wrong = [place for place in want if have[place] != want[place]]
+            assert not wrong, (f"{what}, mode {model.mode:#06x}, {name}: places {wrong}\n  hardware {[have[p] for p in wrong]}\n"
+                               f"  model    {[want[p] for p in wrong]}")
 
     def positions():
         """Three vertex positions about the surface, mostly top to bottom."""
@@ -1571,6 +1618,7 @@ async def the_parameter_list(dut):
         waits.append(await bench.write(rm.COLOR, 0))
         await same_list("timed, colours")
     assert waits[1] - waits[0] == 6, waits
+    monkeypatch.undo()
 
 
 @cocotb.test()
@@ -1764,7 +1812,8 @@ async def indexed_triangles(dut):
     # triangle that is rejected, or one that is culled: primitive assembly
     # and the first clocks of edge setup only: until the direction's sum is
     # there, which says that this rejected one's vertices are on one line,
-    # and for the culled one its winding. The two wait the same.
+    # and for the culled one its winding. The two wait the same: 12 clocks, and one for the
+    # way from the first stage of setup to the second.
     async def verts(first, xys, mode=0):
         assert await bench.write(rm.MODE, mode) == 0
         assert await bench.write(rm.VTX_ADDR, first) == 0
@@ -1799,7 +1848,7 @@ async def indexed_triangles(dut):
     assert 148 + 28 + 25 < waits["depth only"] < 148 + 28 + 25 + 120
     assert abs(waits["with colours"] - waits["depth only"] - 3 * 6 - 6) < 20
     # (The edge setup of this triangle is 111 clocks: it has a flat side, so one edge has no rows.)
-    assert 25 <= waits["rejected"] <= 25 + 12 and waits["culled"] == waits["rejected"]
+    assert 25 <= waits["rejected"] <= 25 + 1 + 12 and waits["culled"] == waits["rejected"]
     assert abs(waits["the other winding culled"] - waits["depth only"]) < 20
 
     # A reset in the middle of primitive assembly, of either setup or of
@@ -2461,18 +2510,22 @@ async def overlapped(dut, stall, gaps):
 
     bench = Bench(dut, stall, seed=61)
     await bench.start()
-    overlap = queued = 0
+    seen = collections.Counter()
     for seed in range(8):
         await compare(bench, draw, *SURFACES[seed % len(SURFACES)], seed=seed, textures=some_textures(random.Random(seed)), gaps=gaps)
-        overlap, queued = overlap + bench.overlap, queued + bench.queued
-    dut._log.info(f"a triangle was set up for {overlap} clocks while another was drawn, and was ready and waited for {queued}")
-    assert overlap > 5000 and queued > 1000
+        seen += bench.seen
+    dut._log.info("".join(f"\n    {count:7} {what}" for what, count in seen.items()))
+    assert min(seen[what] for what in ("set up while another is drawn", "ready while another is drawn", "assembled while another is set up",
+                                       "three on their way", "vertices written behind one in setup")) > 4000
+    assert min(seen[what] for what in ("handed over as the one before begins", "RAST_PRIM written behind one in setup")) > 80
+    assert min(seen[what] for what in ("the first clock for an index", "rejected before one that is being assembled", "rejected with nothing behind")) > 4
+    assert not gaps or seen["assembled behind one that is ready"] > 500      # (without gaps the next one's vertices are sooner there)
 
 
 @cocotb.test()
 async def the_next_triangle_is_taken_early(dut):
     """Which writes wait, and for what, while a large triangle is drawn: the
-    next one's vertices and indices do not wait for the drawing, a third one's last index
+    next two's vertices and indices do not wait for the drawing, a fourth one's index
     does, and the state waits for all of them. And a clear is not overtaken."""
     bench = Bench(dut, seed=62)
     await bench.start()
@@ -2501,18 +2554,21 @@ async def the_next_triangle_is_taken_early(dut):
     waited = await verts(0, 200, *small)                                    # behind the large one, in its vertices' places
     assert 15 <= waited <= 27, waited                                       # primitive assembly had to read them first
     assert not bench.log and int(dut.clearing.value)
-    first = await draw(0, 1, 2)                                             # waits for the setup and then for the clear
-    assert 700 < first[0] < 1024 and max(first[1:]) <= 2, first
-    assert int(dut.u_engine.working.value) or int(dut.u_regs.start.value) or int(dut.u_regs.start_next.value)
+    assert max(await draw(0, 1, 2)) <= 2                                    # (the large one is in edge setup by now)
     waited = await verts(3, 50, *small)                                     # before the large one
+    assert 15 <= waited <= 27 and not bench.log and int(dut.clearing.value), waited
+    third = await draw(3, 4, 5)                                             # waits for the large one's setup and then for the clear
+    assert 700 < third[0] < 1024 and max(third[1:]) <= 2, third
+    assert int(dut.u_engine.working.value) or int(dut.u_regs.start.value) or int(dut.u_regs.start_next.value)
+    waited = await verts(0, 40, *small)                                     # before that, in the places of the first two
     assert waited <= 27 and int(dut.u_engine.working.value), waited
-    third = await draw(3, 4, 5)
-    assert 1000 < third[0] < 2500 and max(third[1:]) <= 2, third            # until the large one is drawn, and the second begun
+    fourth = await draw(0, 1, 2)
+    assert 1000 < fourth[0] < 2500 and max(fourth[1:]) <= 2, fourth         # until the large one is drawn, and the second begun
     assert await bench.read(rm.CTRL) == 1
     waited = await bench.write(rm.COLOR, 0x2222)
-    assert waited > 200, waited                                             # the third one's setup and drawing
-    assert await bench.read(rm.CTRL) == 0 and await bench.read(rm.TRIANGLES) == 3
-    assert len(bench.log) == 1440 + 0 + 6 and {word for _addr, word in bench.log} == {0x1111}, len(bench.log)
+    assert waited > 200, waited                                             # the last two's setup and drawing
+    assert await bench.read(rm.CTRL) == 0 and await bench.read(rm.TRIANGLES) == 4
+    assert len(bench.log) == 1440 + 0 + 6 + 6 and {word for _addr, word in bench.log} == {0x1111}, len(bench.log)
     assert not bench.errors, bench.errors[:3]
 
     # Behind a flush of the texture cache.
@@ -2523,20 +2579,65 @@ async def the_next_triangle_is_taken_early(dut):
     await bench.wait()
     assert bench.log[before:] == [(y * 60 + x, 0x2222) for y in range(2, 5) for x in range(2, 7 - y)] and not bench.errors
 
-    # A reset while one triangle is drawn, and a second is ready and waits: neither is there afterwards.
-    await verts(0, 5, *large)
-    await draw(0, 1, 2)
-    await verts(0, 4, *large)
-    await draw(0, 1, 2)
+    # A reset while one triangle is drawn, a second is ready and waits, and so does a third behind that: none is there afterwards.
+    for depth in (5, 4, 3):
+        await verts(0, depth, *large)
+        await draw(0, 1, 2)
     for _ in range(3000):
         await FallingEdge(dut.clk)
-        if int(dut.u_regs.waiting.value) and int(dut.u_engine.working.value):
+        if int(dut.u_regs.waiting.value) and int(dut.u_regs.made.value) and int(dut.u_engine.working.value):
             break
     else:
-        raise AssertionError("the second triangle never waited for the first")
+        raise AssertionError("the second and the third triangle never waited for the first")
     await bench.reset()
     await ClockCycles(dut.clk, 400)
     assert await bench.read(rm.CTRL) == 0 and await bench.read(rm.TRIANGLES) == 0 and not bench.log and not bench.errors
+
+
+@cocotb.test()
+async def small_triangles_in_a_row(dut):
+    """Setup is what triangles of a few pixels wait for, and it has a triangle in each of its two stages: so one of a long
+    row takes as long as the slower stage does, and not as long as both one after the other."""
+    bench = Bench(dut, seed=63)
+    await bench.start()
+
+    def draw(count, step, cull=None, **kinds):
+        def of(r, rng):
+            r.link.write(raster.RAST_CTRL, 0)
+            r.depth(test=False, write=False)
+            r.texture(TEX_A, 16)
+            r.texture2(*((TEX_B, 32) if "uvs2" in kinds else (None,)))
+            r.perspective_color("persp_color" in kinds)
+            points = [(2 + 3 * (n % 12) + x, 2 + 3 * (n // 12) + y, 900) for n in range(24) for x, y in ((0, 0), (2, 0), (0, 2))]
+            r.load_vertices(0, points, colors=[(9, 99, 199, 255)] * 72 if "colors" in kinds else None,
+                            uvs=[(x % 5, y % 5) for x, y, _z in points] if "uvs" in kinds else None,
+                            uvs2=[(y % 5, x % 5) for x, y, _z in points] if "uvs2" in kinds else None,
+                            ws=[1.5] * 72 if "ws" in kinds else None)
+            # Every `step`-th the way round that is seen, the others from behind.
+            r.draw_indexed([3 * (n % 24) + k for n in range(count) for k in ((0, 1, 2) if n % step == 0 else (0, 2, 1))], cull=cull, color=0x1234)
+        return of
+
+    async def each(**kinds):
+        """The clocks that a triangle more in the row takes, and those of one by itself."""
+        clocks = []
+        for count in (1, 13, 85):
+            await compare(bench, draw(count, **{"step": 1, **kinds}), 0, 64, 48, textures=some_textures(random.Random(1)), words=0)
+            clocks.append(bench.busy_clocks)
+        return (clocks[2] - clocks[1]) / 72, clocks[0]
+
+    # Edge setup 111 clocks (each has a flat side: an edge without rows), attribute setup 28 and 6 for each attribute after the
+    # depth, and 4 from one unit to the next. Assembling takes less in all of these, 25 to 170: it does not show. A
+    # culled one is 13 clocks in the second stage, so there the first is the slower one.
+    everything = dict.fromkeys(("colors", "uvs", "uvs2", "ws", "persp_color"), True)
+    for name, least, most, kinds in (("depth only", 111 + 28, 111 + 28 + 5, {}),
+                                     ("with colours", 111 + 28 + 18, 111 + 28 + 18 + 11, {"colors": True}),
+                                     ("with everything", 111 + 28 + 48, 111 + 28 + 54 + 5, everything),
+                                     ("three of four culled", 40, 64, {"step": 4, "cull": "ccw"}),
+                                     ("three of four culled, with everything", 120, 185, {"step": 4, "cull": "ccw", **everything})):
+        more, alone = await each(**kinds)
+        dut._log.info(f"{name}: {more:.1f} clocks for each triangle more in the row; {alone} for one by itself")
+        print(f"small: {name}: {more:.1f} {alone}")
+        assert least <= more <= most, (name, more, alone)
 
 
 @cocotb.test()

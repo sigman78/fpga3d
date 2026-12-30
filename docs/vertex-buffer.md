@@ -108,6 +108,8 @@ For a triangle of the vertices with indices i, j, k, in the order the indices ca
    setup now (`triangle-lod.md`).
 6. Then everything is as for a list in the `unindexed` format that has just got its last
    word: edge setup, attribute setup, the drawing. Neither of the two modules is touched.
+   (Since 2026-12-30 the places are not those of the parameter list itself but the same numbers in memories beside the units that
+   read them, so that this goes on while the triangle before is in setup: `hist/2026-12-30-setup-in-two-stages.md`.)
 
 About 40 clocks for the copying, up to 120 with perspective (the shifting is a bit a clock,
 a product with its reading and writing takes seven clocks, there are six). Against the 2,000
@@ -161,8 +163,9 @@ a strip.
 
 Since 2026-12-29 they do not wait for the drawing before them, as every other write to the
 rasteriser does (`hist/2026-12-29-setup-overlaps-drawing.md`): a vertex waits until primitive
-assembly has read the triangle before it, `RAST_PRIM` and an index until that triangle has been
-set up and its drawing has begun. As built, the rasteriser is also busy for two clocks after every word written to `RAST_INDEX`
+assembly has read the triangle before it, `RAST_PRIM` and an index until that triangle has gone on to
+edge setup, for which the one before that must have begun to be drawn (since 2026-12-30, `hist/2026-12-30-setup-in-two-stages.md`;
+until then: until the triangle before was set up and its drawing had begun). As built, the rasteriser is also busy for two clocks after every word written to `RAST_INDEX`
 that starts no triangle: the word is looked at in the clock after its write.
 (What had kept this from being done at first: it puts the register's address into the path of
 `bus_ready`, which is among the slow ones. It did. Now which of the three kinds a register is comes

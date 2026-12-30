@@ -31,7 +31,9 @@ are in `hist/2026-12-21-timing-after-reciprocal.md` and
 | A register in front of a multiplier's operand when the operand is chosen by a mux | `rast_prim_assembly.sv`, `mq` | that path gone from the slow ones |
 | A copy of far control registers next to the stage that uses them, and the choice after the product, not before it | `rast_engine.sv`, now `alpha_35`, `texture_36` | the alpha register's worst placement 81.4 to 88.2 MHz |
 | A multiplication alone in its clock: the product into a register, then the sum and the choice | `rast_engine.sv`, stages 34 to 37 | the colour's product: worst placement 82.5 MHz and both failures of 16, to no longer among the slow; 14 of 16 seeds to 16 |
-| A small memory written beside the register file, for a reader that otherwise chose among all the registers | `rast_regs.sv`, `attr_copy` | that path gone from the slow ones |
+| A small memory written beside the register file, for a reader that otherwise chose among all the registers | `rast_regs.sv`, now `attr_verts` | that path gone from the slow ones |
+| What comes next worked out ahead, into registers, where the answer is needed only every sixth clock | `rast_attr_setup.sv`, `rd_next`, `next_at` | nine LUTs in a row, the slowest path in 5 placements of 16, to none |
+| A reset of its own, a clock later, for a unit at the other end of the chip | `vgafpga_core.sv`, `rst_mem` | the slowest path in 7 placements of 16, to none; 11 of 16 seeds to 15, together with the row above |
 | The choice among four block RAMs before the first register, with the four RAMs placed side by side | `rast_depth.sv`, `rast_texram.sv`, `scripts/ram_floorplan.py` | middle 88.5 to 91.7 MHz; routing 4 times quicker and even |
 
 Two things to know about the ECP5's block RAM (`DP16KD`):

@@ -20,7 +20,7 @@
 //
 // and half a level (to round to the nearest one) and the LOD bias are added.
 //
-// How. S, T and Q go into two small memories here as the list is written. The
+// How. S, T and Q go into two small memories here as primitive assembly makes them. The
 // rest runs beside edge setup, which takes longer, so there is time to do
 // one thing after another with one of each: one multiplier of 18 by 18 bits,
 // one adder behind it, one shifter, one search for the first 1.
@@ -49,16 +49,17 @@ module rast_triangle_lod #(
     input  logic        clk,
     input  logic        rst,       // synchronous, active high
 
-    // The list, as it is written; places ST_AT to ST_AT + 11 and 55 to 60 are
-    // kept. The last word is in the clock of `go` at the latest, and none from
-    // then to `wr`. Places ST_AT and 57 are read first and must be there a
-    // clock earlier. (No list with texture on ends at 43, none at 57 or 62: one with
-    // two textures ends at 73.)
-    input  logic        list_we,
-    input  logic [6:0]  list_at,
-    input  logic [15:0] list_word,
+    // The vertices' words, as primitive assembly makes them; places ST_AT to ST_AT + 11 and 55 to 60 are
+    // kept, in one of two halves: the next triangle's come while this one's are
+    // read. This one's are all there in the clock of `go`, and none comes for its half
+    // from then to `wr`.
+    input  logic        vert_we,
+    input  logic        vert_half,
+    input  logic [6:0]  vert_at,
+    input  logic [15:0] vert_word,
+    input  logic        half,      // the half of the triangle at work, from `go` to `wr`
 
-    input  logic        go,        // one clock: the list is complete. Begins anew if it is at work
+    input  logic        go,        // one clock: the triangle's words are complete. Begins anew if it is at work
     input  logic        stop,      // one clock: the triangle is not drawn after all. No `wr` comes
 
     // All of these stay as they are from the clock after `go` to `wr`.
@@ -82,20 +83,21 @@ module rast_triangle_lod #(
     assign busy = state != IDLE;
 
     // ---- S, T and Q ------------------------------------------------------------------------
-    // Place 2 * vertex + half, T's 6 further on.
-    (* ram_style = "distributed" *) logic [15:0] st_mem [16];
-    (* ram_style = "distributed" *) logic [15:0] q_mem  [8];
+    // Place 2 * vertex + (0 the low 16 bits, 1 the high ones), T's 6 further on; and the two triangles' halves.
+    (* ram_style = "distributed" *) logic [15:0] st_mem [32];
+    (* ram_style = "distributed" *) logic [15:0] q_mem  [16];
     logic [15:0] in_word;
-    logic        in_st, in_q;
+    logic        in_st, in_q, in_half;
     logic [3:0]  in_at;
 
     always_ff @(posedge clk) begin
-        in_word <= list_word;
-        in_st   <= list_we && list_at >= ST_AT && list_at < ST_AT + 7'd12;
-        in_q    <= list_we && list_at >= 7'd55 && list_at < 7'd61;
-        in_at   <= (list_at >= 7'd55 && list_at < 7'd61) ? 4'(list_at - 7'd55) : 4'(list_at - ST_AT);
-        if (in_st) st_mem[in_at]     <= in_word;
-        if (in_q)  q_mem[in_at[2:0]] <= in_word;
+        in_word <= vert_word;
+        in_half <= vert_half;
+        in_st   <= vert_we && vert_at >= ST_AT && vert_at < ST_AT + 7'd12;
+        in_q    <= vert_we && vert_at >= 7'd55 && vert_at < 7'd61;
+        in_at   <= (vert_at >= 7'd55 && vert_at < 7'd61) ? 4'(vert_at - 7'd55) : 4'(vert_at - ST_AT);
+        if (in_st) st_mem[{in_half, in_at}]     <= in_word;
+        if (in_q)  q_mem[{in_half, in_at[2:0]}] <= in_word;
     end
 
     // ---- which product ------------------------------------------------------------------------
@@ -129,8 +131,9 @@ module rast_triangle_lod #(
     wire        q_up  = n[0];
     wire [1:0]  st_vertex = term ? second_of(pair) : first_of(pair);
     wire [1:0]  q_vertex  = term ? first_of(pair)  : second_of(pair);
-    wire [15:0] st_half   = st_mem[{1'b0, st_vertex, st_up} + (part ? 4'd6 : 4'd0)];
-    wire [15:0] q_half    = persp ? q_mem[{q_vertex, q_up}] : q_up ? 16'h1000 : 16'h0000;
+    wire [3:0]  st_place  = {1'b0, st_vertex, st_up} + (part ? 4'd6 : 4'd0);
+    wire [15:0] st_half   = st_mem[{half, st_place}];
+    wire [15:0] q_half    = persp ? q_mem[{half, q_vertex, q_up}] : q_up ? 16'h1000 : 16'h0000;
 
     ctl_t       mul_ctl;       // MUL's, for the multiplier's inputs of the next clock
     ctl_t       late_ctl;      // SUMS' and SQUARE's: the shifter comes first

@@ -88,8 +88,9 @@
 //   22..27     its two words are written, low half first
 //
 // So the next attribute's first word is read while this one's products are
-// under way, and five attributes at most are in the pipeline at once. No
-// place of the list is read after it has been written: an attribute's six
+// under way, and five attributes at most are in the pipeline at once. The
+// per-vertex words and the results may be in one list or in two (as they are
+// now, rtl/rast/rast_regs.sv): no place is read after its result has been written. An attribute's six
 // words go where only its own per-vertex words were, or (red) where the
 // colours were, and red is the last of the colours to be read. (In
 // perspective a colour's words are only its own.)
@@ -137,9 +138,9 @@ module rast_attr_setup (
     input  logic signed [15:0] long_x,     // the long edge there: its x,
     input  logic signed [16:0] long_step,  //   and its whole step per row
 
-    // The list.
+    // The per-vertex words, and the parameter list for the results.
     output logic [6:0]  rd_at,     // a place,
-    input  logic [15:0] rd_data,   //   and the word there, in the same clock
+    input  logic [15:0] rd_data,   //   and the per-vertex word there, in the same clock
     output logic        wr,        // a word for the list
     output logic [6:0]  wr_at,     // its place, 19 to 79
     output logic [15:0] wr_data,
@@ -229,8 +230,22 @@ module rast_attr_setup (
     value_t      wr_value;     //   and the attribute whose results are written
     logic        ending;       // the last word is written: `done` next
 
-    wire value_t rd_next = value_t'(after(rd_value)[3:0]);
-    wire         rd_last = after(rd_value)[4];
+    // The attribute that is read after `rd_value`, and where its words are: from registers, for it is
+    // looked at in the last of an attribute's six clocks only, and `rd_value` is steady through all six. (In one clock, the
+    // mode, what comes next, its first place and the choice for `rd_at` were nine LUTs one after
+    // the other, and the slowest path in five placements of 16.)
+    value_t      rd_next;
+    logic        rd_last;      // there is none
+    logic [6:0]  next_at;      // its first word,
+    logic        next_wide;    //   and whether it has two words a vertex;
+    logic        rd_wide;      //   the same of `rd_value`
+
+    always_ff @(posedge clk) begin
+        {rd_last, rd_next} <= after(rd_value);
+        next_at   <= first_of(rd_next);
+        next_wide <= is_wide(rd_next);
+    end
+
     wire value_t wr_next = value_t'(after(wr_value)[3:0]);
     wire         wr_last = after(wr_value)[4];
 
@@ -443,6 +458,7 @@ module rast_attr_setup (
             reading  <= 1'b1;
             rd_value <= V_Z;
             rd_at    <= first_of(V_Z);
+            rd_wide  <= 1'b0;                        // (depth is one word a vertex)
             writing  <= 1'b0;
             wr_value <= V_Z;
         end else if (running) begin
@@ -457,9 +473,10 @@ module rast_attr_setup (
                     if (rd_last) reading <= 1'b0;
                     else begin
                         rd_value <= rd_next;
-                        rd_at    <= first_of(rd_next);
+                        rd_at    <= next_at;
+                        rd_wide  <= next_wide;
                     end
-                end else if (is_wide(rd_value)) rd_at <= rd_at + 7'd1;
+                end else if (rd_wide) rd_at <= rd_at + 7'd1;
                 else if (phase == 3'd2 || phase == 3'd4) rd_at <= rd_at + (rd_value == V_Z ? 7'd1 : 7'd2);
             end
 

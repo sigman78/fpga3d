@@ -83,10 +83,11 @@ def a_triangle(rng):
 class Bench:
     def __init__(self, dut):
         self.dut = dut
+        self.half = 0
 
     async def start(self):
         dut = self.dut
-        for name in ("go", "stop", "persp", "nearest", "bias", "verts", "area", "list_we", "list_at", "list_word"):
+        for name in ("go", "stop", "persp", "nearest", "bias", "verts", "area", "vert_we", "vert_half", "vert_at", "vert_word", "half"):
             getattr(dut, name).value = 0
         dut.rst.value = 1
         cocotb.start_soon(Clock(dut.clk, 12, unit="ns").start())
@@ -95,10 +96,13 @@ class Bench:
         dut.rst.value = 0
 
     async def give(self, tri, nearest, bias, rng):
-        """The list, in any order, and `go` with its last word; the triangle's
-        other numbers are there from the clock after it, the area later."""
+        """The vertices' words, in any order, into the half that the triangle before did not have, and `go` with the last;
+        the triangle's other numbers are there from the clock after it, the area later."""
         verts, stq, persp = tri
         dut = self.dut
+        self.half ^= 1
+        self.rng = rng
+        dut.vert_half.value = self.half
         words = [((ST_AT + 6 * n if n < 2 else 55) + 2 * k + half, stq[n][k] >> 16 * half & 0xFFFF) for n in range(3) for k in range(3) for half in (0, 1)]
         if not persp:               # (then those places are not looked at: anything)
             words[12:] = [(place, rng.getrandbits(16)) for place, _ in words[12:]]
@@ -108,22 +112,27 @@ class Bench:
         words.sort(key=lambda word: word[0] in (ST_AT, 57))      # these two are read first: not the last
         words.reverse()
         for n, (place, word) in enumerate(words):
-            dut.list_we.value, dut.list_at.value, dut.list_word.value = 1, place, word
-            dut.go.value = n == len(words) - 1
+            dut.vert_we.value, dut.vert_at.value, dut.vert_word.value = 1, place, word
+            if n == len(words) - 1:
+                dut.go.value, dut.half.value = 1, self.half
             await FallingEdge(dut.clk)
-        dut.go.value, dut.list_we.value, dut.list_word.value = 0, 0, rng.getrandbits(16)
+        dut.go.value, dut.vert_we.value, dut.vert_word.value = 0, 0, rng.getrandbits(16)
         dut.verts.value, dut.area.value = pack(verts), rng.getrandbits(32)
         dut.persp.value, dut.nearest.value, dut.bias.value = persp, nearest, bias & 0xFFF
         self.area = area_of(verts)
 
     async def word(self):
-        """The clocks until `wr`, and the word."""
+        """The clocks until `wr`, and the word. Meanwhile words of the next triangle come, for the other half."""
         for n in range(1, 400):
+            dut, rng = self.dut, self.rng
+            dut.vert_we.value, dut.vert_half.value = rng.random() < 0.7, self.half ^ 1
+            dut.vert_at.value, dut.vert_word.value = rng.randrange(80), rng.getrandbits(16)
             if n == AREA_BY:
                 self.dut.area.value = self.area
             if self.dut.wr.value == 1:
                 word = int(self.dut.word.value)
                 assert self.dut.busy.value == 0
+                dut.vert_we.value = 0
                 await FallingEdge(self.dut.clk)
                 assert self.dut.wr.value == 0
                 return n, word

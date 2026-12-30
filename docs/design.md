@@ -179,7 +179,7 @@ The way of a triangle, in three pictures. On the PC, from a draw call to a batch
 ![From a draw call to the FPGA](diagrams/draw-calls.svg)
 
 In the FPGA, from vertices and indices to the parameter list. This goes on while the triangle
-before is drawn:
+before is drawn, and has two stages with a triangle in each:
 
 ![Triangle setup](diagrams/setup.svg)
 
@@ -538,9 +538,11 @@ the place written 21 clocks ago. Only the bit "there is a pixel" goes from stage
 **The next triangle** is set up while this one is drawn. The engine takes a copy of what it needs
 of the parameter list when it starts (the gradients, the edges' steps; the start values go straight
 to where they are counted on), and from then on the list belongs to the next triangle. That one,
-once set up, waits in the list until everything of this one is in the memory. So there are three kinds of write to
+once set up, waits in the list until everything of this one is in the memory. And while it is set up or waits, primitive
+assembly makes the words of the one after it, in the other half of the small memories that setup reads them from; it goes on
+to edge setup when the list is free. So three triangles can be on their way. There are three kinds of write to
 the rasteriser's registers (`rtl/rast/rast_write_kind.sv`): a vertex waits until the vertex buffer
-is not being read, an index or a parameter word until the list is free, and everything else, the
+is not being read, an index until primitive assembly is free, and everything else, the
 state, until all before it is done. The state therefore never changes under a triangle, and nothing of it
 has to be kept twice.
 
