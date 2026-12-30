@@ -40,6 +40,9 @@ A new file, `sw/host/mesh.py`, has what is done once, when a mesh is loaded:
 
 `optimize` is a call of its own, because the order of triangles is visible with blending: only the program knows whether it is free. The library itself never reorders within a mesh.
 
+**Nothing is compared while drawing.** Which vertices are shared is what the program says: by its indices, or by the order of a strip. A `triangle_list` drawn with `draw` shares nothing and goes out as it is, even if some
+of its vertices are equal; a program that wants them shared calls `weld` once, when it loads the mesh.
+
 ## From a draw call to batches
 
 A **meshlet** is a run of a draw's triangles with at most 256 different vertices. A **batch** is one load of the vertex buffer and the indices that draw from it.
