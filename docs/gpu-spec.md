@@ -161,7 +161,7 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | GEO-06 | Points and lines | **No?** | Drawn by the program as thin triangles, as on the Voodoo |
 | GEO-07 | Quads, polygons | **No?** | A fan does it |
 | GEO-08 | Drawing a run of vertices without indices (`draw(first, count)`) | **Missing** | Every vertex of a run needs an index word today (`command-stream.md`, rough edge 3) |
-| GEO-09 | More than 256 vertices, 16-bit indices | **Missing** | A mesh is cut into batches by the PC. Tied to where the vertex buffer lives (`vertex-buffer.md`) |
+| GEO-09 | More than 256 vertices, 16- and 32-bit indices | **Planned**, in the library | A mesh of any size is cut into meshlets of 256 vertices, which share them (`draw-calls.md`, step 1). Until then `gpu.py` takes any index and sends every triangle with three vertices of its own |
 | GEO-10 | Sub-pixel positions, 4 bits | **Done** | |
 | GEO-11 | Fill rule | **Done** | A pixel is drawn if its centre is inside; on a shared edge exactly one triangle draws it (left and top edges count as inside). Exact edges: no rounding that adds up |
 | GEO-12 | Guard band | **Done** | Positions may be up to 2,047 pixels away; nothing off the target is drawn |
@@ -334,6 +334,7 @@ alpha test and depth test; depth write; blend; dither; write.
 | SPD-09 | Setup that overlaps drawing | **Done** | Since 2026-12-29: the next triangle's vertices are taken and it is set up while one is drawn. A change of state still waits for everything before it. `hist/2026-12-29-setup-overlaps-drawing.md` |
 | SPD-10 | More than one pixel a clock | **Planned** | `plan.md` phase 7 |
 | SPD-11 | A culled triangle dropped as soon as its winding is known | **Done** | Ten clocks into edge setup: 39 clocks a culled triangle with depth only, measured on the board (about 180 before) |
+| SPD-14 | Triangle setup in two stages | **Planned** | Added 2026-12-30. A triangle's vertices are assembled while the one before it is in edge and attribute setup (`draw-calls.md`, step 3) |
 | SPD-13 | Depth test before the texture | **Done** | Added 2026-12-29, on the board the same day. A hidden pixel costs one clock at most and fetches no texels, whatever the pixel would have taken; also with the alpha test, since the depth is still written at the end. `hist/2026-12-29-depth-test-first.md` |
 | SPD-12 | A culled triangle found before primitive assembly's perspective work | **Planned** | Part of the same proposal. A culled triangle in perspective still pays primitive assembly's products: 98 clocks with everything on |
 
@@ -348,7 +349,8 @@ alpha test; a second texture with mip levels of its own, multiplied with the fir
 scissor rectangle; the depth test before the texture; clamp addressing for each of u and v; a capability and version register; a link of 14.8 MB/s beside the serial line.
 
 **Planned:** 640x480 with its depth buffer (TGT-04, DEP-07); 10,000 triangles a
-frame (SPD-08, SPD-12); more pixels a clock (SPD-10).
+frame (SPD-08, SPD-12); more pixels a clock (SPD-10); meshes of any size that share their vertices
+(GEO-09) and triangle setup in two stages (SPD-14), both in `draw-calls.md`.
 
 **Missing**, in the order proposed for the plan:
 
@@ -361,7 +363,7 @@ frame (SPD-08, SPD-12); more pixels a clock (SPD-10).
 5. SHD-03, SHD-04, GEO-08: flat shading from the first vertex; a stated vertex format;
    `draw(first, count)`.
 6. TGT-09, TGT-18: drawing into a texture with alpha; the stipple pattern.
-7. GEO-09, CMD-06, CMD-07: more than 256 vertices; several state items in a command; packets
+7. CMD-06, CMD-07: several state items in a command; packets
    and a command FIFO. These depend on the link and on `goal-10k-tris.md`.
 
 **No, decided:** transform and lighting (GEO-21), viewport transform (GEO-20), clipping to

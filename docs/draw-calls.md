@@ -1,11 +1,38 @@
 # Draw calls and meshlets: design
 
-*2026-12-30. A design; nothing is built. Step 1 of three: (1) this, on the PC only; (2) the formats `pc_setup` and `unindexed`
-leave the FPGA and 1/w becomes a float; (3) triangle setup in two stages. The direction is the user's: an explicit interface that looks modern, with
-triangle lists, triangle strips and indexed meshes, which the library turns into what the FPGA draws; the old calls go at once; and
-Quake 2 is one sample workload, not what the design is fitted to. The rest are my choices, each with its reason.*
+*2026-12-30. The design is settled; it is being built (see "The plan"). The direction is the user's: an explicit interface that looks modern, with
+triangle lists, triangle strips and indexed meshes, which the library turns into what the FPGA draws; the old calls go at once; 1/w without a "nearest vertex"; and
+Quake 2 is one sample workload, not what the design is fitted to. The rest are my choices, each with its reason, agreed by the user on the same day.*
 
-*Items of `gpu-spec.md`: GEO-02, GEO-04, GEO-07, GEO-09. Not in this step: GEO-08, SHD-04, GEO-21.*
+*Items of `gpu-spec.md`: GEO-02, GEO-04, GEO-05, GEO-07, GEO-09, SPD-14. Not in this plan: GEO-08, SHD-04, GEO-21.*
+
+## The plan
+
+| Step | What | Where | Done when |
+| --- | --- | --- | --- |
+| **1. Draw calls** | the interface below, meshlets, shared vertices, 1/w as a value of the vertex, faces | PC only | the goals under "How it is checked"; old calls and topologies gone |
+| **2. Old formats out** | `pc_setup`, `unindexed` and `RAST_PARAM` go; 1/w becomes a 32-bit float; the registers' version goes up | FPGA, model, library | the tests catch setup faults without `pc_setup` to compare with; 83.33 MHz in as many placements as before |
+| **3. Setup in two stages** | one triangle's vertices are assembled while the one before it goes through edge and attribute setup | FPGA | about 21.4 and 8.5 ms in the table of frames below; the clock as before |
+
+Each step is on the board before the next begins. Step 1 has an order of its own, at the end.
+
+## What is decided
+
+| Question | Decision |
+| --- | --- |
+| Topologies | triangle lists and strips, line lists and strips, points. No fans, quads, polygons |
+| Where polygons become triangles | behind the clipping, in the library, by a hint in the index buffer (faces) |
+| What is shared | what the indices or the strip say. Nothing is compared while drawing; `weld` is for loading |
+| Order of triangles | never changed by the library. `optimize` is for loading |
+| Indices | 16 or 32 bits for the program. In the FPGA a word of 16 bits as now, 8 in use; no packing into 8 |
+| Vertex buffer | stays at 256 vertices |
+| 1/w | the vertex's own, 20 significant bits; a float in the FPGA from step 2 |
+| Filter | one for a draw, or for a group of draws |
+| Clipping | at the edge of the view, on the PC. Not left to the guard band |
+| Fans in the FPGA | stay, for the library's own use |
+| Setup | two stages, not three: two thirds of the gain, without a second hand-over between edges and attributes |
+| Compact vertices, transform in the FPGA | not now, each a decision of its own |
+| Workloads | general ones beside the Quake frames; every number says which it is from |
 
 ## In short
 
@@ -14,7 +41,7 @@ Quake 2 is one sample workload, not what the design is fitted to. The rest are m
 - A mesh may have any size. The library cuts it into **meshlets** of at most 256 different vertices, which is what the vertex buffer holds.
   A program never sees that number.
 - Fans, quads and polygons are no longer topologies. A helper turns them into indices when a mesh is loaded.
-- The FPGA does not change.
+- The FPGA does not change in this step.
 
 ## The interface
 

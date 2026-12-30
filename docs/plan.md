@@ -526,3 +526,7 @@ between 2 and 3, the same day, a graphics interface like today's, which can also
 4. flickering lights, moving water, monsters that stand and move in place (done the same day, `docs/hist/2026-12-29-the-level-comes-alive.md`: 56 frames a second);
 5. a gamepad instead of the mouse (done the same day, `docs/hist/2026-12-29-gamepad.md`).
 **The game ends here** (decided 2026-12-29): the level shows what the renderer can do, and is not on its way to a game. Monsters that walk and fight are not planned; a game to be played would be written in C or C++, not in Python.
+
+In work since 2026-12-30 (`docs/draw-calls.md`): **draw calls and vertex submission**, in three steps. 1. An explicit interface with triangle lists, strips and indexed
+meshes of any size, whose vertices are shared, on the PC only; 2. the formats `pc_setup` and `unindexed` leave the FPGA, and 1/w becomes a float;
+3. triangle setup in two stages. It is measured on general workloads and not on the Quake level alone.
