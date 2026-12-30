@@ -35,6 +35,7 @@ import blit_model
 import gfx
 import raster
 import raster_model
+from vertex_buffer import BufferRaster
 
 ROOT = Path(__file__).resolve().parents[2]
 LINK = os.environ.get("CORE_LINK", "uart")    # which of the two runs this is
@@ -467,7 +468,7 @@ async def triangles_and_rectangles(dut):
     pc = await start(dut)
     mem = Memory()
     link = DrawLink((gfx.BLT, blit_model.BlitModel(mem)), (raster.RAST, raster_model.RasterModel(mem)))
-    g, r = gfx.Gfx(link), raster.Raster(link, fmt="pc_setup")
+    g, r = gfx.Gfx(link), BufferRaster(link, fmt="pc_setup")
     await pc.write(FB_CTRL, 1)
     r.clear_depth()
     r.sync()

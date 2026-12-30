@@ -43,6 +43,7 @@ from test_raster_model import (CountingMemory, ModelLink, put_levels, quad, rand
 from test_raster_model import random_colours as three_colours
 import raster
 import raster_model as rm
+from vertex_buffer import BufferRaster
 
 ROOT = Path(__file__).resolve().parents[2]
 DEPTH_WORDS = 3000
@@ -76,7 +77,7 @@ def setup(width, height, base):
     mem = CountingMemory()
     model = rm.CachedRasterModel(mem, DEPTH_WORDS, TEX_BITS, sets=CACHE_SETS)
     link = ModelLink(model)
-    r = raster.Raster(link, base, width, height)
+    r = BufferRaster(link, base, width, height)
     r.send_as(FORMAT)
     return mem, model, link, r
 

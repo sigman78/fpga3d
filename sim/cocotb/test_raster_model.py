@@ -24,6 +24,7 @@ import pytest  # noqa: E402
 
 import raster  # noqa: E402
 import raster_model as rm  # noqa: E402
+from vertex_buffer import BufferRaster  # noqa: E402
 
 SUB, HALF = raster.SUB, raster.HALF
 # Every mode bit that is about what is drawn with one texture and in every submission format.
@@ -3311,7 +3312,7 @@ def test_not_square_drawn_and_placed():
 def indexed_setup(width=64, height=48, **more):
     mem = CountingMemory()
     model = rm.RasterModel(mem, **more)
-    r = raster.Raster(ModelLink(model), 0, width, height)
+    r = BufferRaster(ModelLink(model), 0, width, height)
     r.send_as("indexed")
     return mem, model, r
 
@@ -4736,7 +4737,7 @@ def alpha_setup(fmt, width=48, height=40, **more):
     mem = CountingMemory()
     model = rm.RasterModel(mem, **more)
     link = ModelLink(model)
-    r = raster.Raster(link, 0, width, height)
+    r = BufferRaster(link, 0, width, height)
     r.send_as(fmt)
     r.depth(test=False, write=False)
     return mem, model, link, r

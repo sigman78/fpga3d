@@ -56,10 +56,10 @@ Feature.__doc__ = """`answer`: one of ANSWERS. `spec`: its number in docs/gpu-sp
 must have for it; it is missing in one without."""
 
 FEATURES = {
-    "topology.triangles": Feature(NATIVE, "GEO-02", "lists, strips, fans; convex polygons and quads as fans"),
+    "topology.triangles": Feature(NATIVE, "GEO-02", "lists and strips, with or without indices; quads and polygons: mesh.polygons makes triangles of them"),
     "topology.lines": Feature(PC, "GEO-06", "drawn as thin rectangles; of any width"),
     "topology.points": Feature(PC, "GEO-06", "drawn as squares, or as sprites"),
-    "fill.lines": Feature(PC, "GEO-06", "the edges of the polygons, drawn as lines"),
+    "fill.lines": Feature(PC, "GEO-06", "the edges of the triangles, drawn as lines"),
     "index.any": Feature(PC, "GEO-09", "indices of any size: the PC cuts the mesh into parts of 256 vertices, which share them"),
     "vertex.program": Feature(PC, "GEO-21", "a Python function over all the vertices of a draw"),
     "cull": Feature(PC, "GEO-14", "what is turned away is not sent"),
@@ -104,7 +104,7 @@ FEATURES = {
 
 Note = collections.namedtuple("Note", "feature answer")
 
-TOPOLOGIES = ("triangle_list", "triangle_strip", "triangle_fan", "convex_polygons", "quad_list", "line_list", "line_strip", "point_list")
+TOPOLOGIES = ("triangle_list", "triangle_strip", "line_list", "line_strip", "point_list")
 COMPARES = raster.DEPTH_FUNCS
 STENCIL_OPS = ("keep", "zero", "replace", "increment", "decrement", "increment_wrap", "decrement_wrap", "invert")
 WRAPS = ("repeat", "clamp", "mirror", "border")
@@ -342,10 +342,10 @@ class Buffer:
             data = data.fields
         if not hasattr(data, "keys") and np.asarray(data).dtype.names is None:
             data = np.asarray(data)
-            if data.ndim != 1 or data.dtype.kind not in "iu":
-                raise ValueError("a buffer is a dictionary of arrays or an array with named fields, for vertices; or a flat array of whole numbers, for indices")
+            if data.ndim != 1 or data.dtype not in (np.uint16, np.uint32):
+                raise ValueError("a buffer is a dictionary of arrays or an array with named fields, for vertices; or a flat array of whole numbers of 16 or 32 bits without sign, for indices")
             self.fields, self.indices, self.count = None, data.astype(np.int64), len(data)
-            self.restart = np.iinfo(data.dtype).max if data.dtype.kind == "u" else -1
+            self.restart = np.iinfo(data.dtype).max
             if faces is not None:
                 self.face_sizes = np.asarray(faces, int).reshape(-1)
                 self.faces = self._faces()
@@ -616,12 +616,12 @@ class Pass:
 
     def draw_indexed(self, first, count, base_vertex=0):
         """Vertices `base_vertex` + index, for `count` indices from `first` on. A vertex that several triangles use is worked out and sent once. The highest number that the indices'
-        type has (without sign; else -1) starts a strip anew."""
+        type has starts a strip anew."""
         self.multi_draw_indexed([first], [count], base_vertex)
 
     def multi_draw(self, firsts, counts, groups=None):
         """Many draws in one, each `counts` vertices from `firsts` on.
-        One draw is one surface: all of it gets the same filter (Sampler mip="auto") and the same sharpness (anisotropy). `groups`: a number for each, the same for
+        With Sampler mip="auto" or `anisotropy` the library chooses the filtering between mip levels and the sharpness once for each draw, not for each triangle. `groups`: a number for each, the same for
         those that are parts of one flat surface with one texture, so that no seam shows between them."""
         self._add(firsts, counts, 0, False, groups)
 
@@ -676,7 +676,7 @@ class Pass:
             rows, at, sizes, run, sheets, sheet_of, place = shape.vertices, shape.at, shape.counts, shape.run_of, shape.sheets, shape.sheet_of, shape.place
         else:
             runs = np.arange(len(firsts))
-            if indexed and desc.topology in ("triangle_strip", "triangle_fan", "line_strip", "convex_polygons"):
+            if indexed and desc.topology.endswith("strip"):
                 firsts, counts, runs = gpu_pass.without_restarts(state.indices.indices, state.indices.restart, firsts, counts)
             rows, sizes, run = gpu_pass.assemble(desc.topology, firsts, counts)
             run = runs[run]
@@ -1079,7 +1079,7 @@ class Device:
 
     def create_buffer(self, data, faces=None):
         """Vertices: a dictionary of arrays with a row for each vertex, or one array with named fields. "position", "color", "uv0" and "uv1" are what the
-        fixed vertex stage knows. Or indices: a flat array of whole numbers. The data are copied.
+        fixed vertex stage knows. Or indices: a flat array of whole numbers of 16 or 32 bits without sign. The data are copied.
 
         `faces`, for the indices of a triangle list: how many triangles in a row make each flat convex face, a fan around its first corner, as mesh.polygons gives them. It is a hint: a
         face is culled and clipped once and takes fewer indices. The program answers for its being flat, after the vertex stage too."""

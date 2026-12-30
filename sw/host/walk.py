@@ -48,6 +48,7 @@ from alive import Alive, Water
 from bsp import CLEAR, LIT, PLAIN, SKY, Level, Pak, vector
 from gpu import Device, Sampler, perspective
 from hostlink import LED, HostLinkError, add_link_options, open_link
+from mesh import polygons
 from pad import Pad
 from player import Doors, Player, Solids
 from route import Explorer, Route, lags, percentile
@@ -95,6 +96,11 @@ class View:
         self.light_scale = 2 ** (1 / gamma) / 2
         self.pages = [device.create_texture(bright(page, self.light_scale), mipmaps=False, unit=1) for page in level.pages]
         self.water = Water(level)                                # its pieces' corners come after the level's own
+        # Walls, and the pieces of the water behind them, as triangles; the hint says which of them are one flat face.
+        self.corners = np.concatenate([level.counts, self.water.counts])
+        indices, faces = polygons(self.corners)
+        self.indices = device.create_buffer(indices, faces=faces)
+        self.first_index = 3 * (np.cumsum(faces) - faces)
         self.vertices = device.create_buffer({"position": np.concatenate([level.points, self.water.points]),
                                               "uv0": np.concatenate([level.tex_coords, self.water.coordinates(0)]),
                                               "uv1": np.concatenate([level.light_coords, np.zeros((len(self.water.points), 2))])})
@@ -107,20 +113,20 @@ class View:
         self.turn_of = [np.array([-1])] + [np.array(turn) for turn in level.turns.values()]
         self.turns[list(level.turns)] = 1 + np.arange(len(level.turns))
         # (The game's light maps: 128 is a wall as its texture is.)
-        wall = {"topology": "convex_polygons", "texture_combine": "modulate2x"}
+        wall = {"texture_combine": "modulate2x"}
         self.solid = device.create_pipeline(**wall, depth_compare="less")
         self.glass = device.create_pipeline(**wall, depth_compare="less", depth_write=False, blend="alpha")
-        self.behind = device.create_pipeline(topology="convex_polygons", depth_compare="lequal")       # where nothing is: at the farthest depth
+        self.behind = device.create_pipeline(topology="triangle_strip", depth_compare="lequal")       # where nothing is: at the farthest depth
         self.sky_box = self._sky_box()
         # What stands in the level. Its models' triangles go round clockwise, and what looks away is not sent.
         self.actors = Actors(level, Solids(level))
         self.skins = [device.create_texture(bright(skin(level.pak, path))) for path in self.actors.skins]
         self.model = device.create_pipeline(attributes=(("color", "light"),), cull="back", front_face="cw", color_combine="modulate2x", depth_compare="less")
-        self.triangles = device.create_buffer(self.actors.triangles.ravel())
-        self.flash = device.create_pipeline(topology="convex_polygons")
-        self.tinted = device.create_pipeline(topology="convex_polygons", blend="alpha")
-        self.everywhere = device.create_buffer({"position": np.array([(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)], float)})
-        self.square = device.create_buffer({"position": np.array([(-0.3, -0.3, 0), (0.3, -0.3, 0), (0.3, 0.3, 0), (-0.3, 0.3, 0)])})
+        self.triangles = device.create_buffer(self.actors.triangles.ravel().astype(np.uint32))
+        self.flash = device.create_pipeline(topology="triangle_strip")
+        self.tinted = device.create_pipeline(topology="triangle_strip", blend="alpha")
+        self.everywhere = device.create_buffer({"position": np.array([(-1, -1, 0), (1, -1, 0), (-1, 1, 0), (1, 1, 0)], float)})
+        self.square = device.create_buffer({"position": np.array([(-0.3, -0.3, 0), (0.3, -0.3, 0), (-0.3, 0.3, 0), (0.3, 0.3, 0)])})
         self.projection = perspective(90, W / H, NEAR)
         self.clusters = [-1]
         self.offsets = np.zeros((len(level.things) + 1, 3))      # where each of the level's things is now, from where it was at the start; the last: the level itself
@@ -152,8 +158,8 @@ class View:
             self.pages[page].write_texels(x[here], y[here], colors[here])
 
     def _sky_box(self):
-        """The sky's six sides around 0, four corners each, in the order of SKY_SIDES."""
-        corners = np.array([(-1, -1, 1), (-1, 1, 1), (1, 1, 1), (1, -1, 1)], float)       # across, up, away
+        """The sky's six sides around 0, a strip of two triangles each, in the order of SKY_SIDES."""
+        corners = np.array([(-1, -1, 1), (-1, 1, 1), (1, -1, 1), (1, 1, 1)], float)       # across, up, away
         places = [np.stack([np.sign(axis) * corners[:, abs(axis) - 1] for axis in axes], axis=1) * FAR_AWAY for axes in SKY_SIDES.values()]
         at = np.stack([(corners[:, 0] + 1) / 2, (1 - corners[:, 1]) / 2], axis=1)
         return self.device.create_buffer({"position": np.concatenate(places), "uv0": np.tile(at, (len(places), 1))})
@@ -193,6 +199,7 @@ class View:
 
         frame.set_pipeline(self.solid)
         frame.set_vertex_buffer(self.vertices)
+        frame.set_index_buffer(self.indices)
         opaque, clear = faces[kinds <= PLAIN], faces[kinds == CLEAR]
         moved = self.moved
         if moved.any():
@@ -215,6 +222,7 @@ class View:
             clear, things = clear[order], np.where(moved[things], things, -1)[order]
             frame.set_pipeline(self.glass)
             frame.set_vertex_buffer(self.vertices)
+            frame.set_index_buffer(self.indices)
             for part in np.split(np.arange(len(clear)), np.flatnonzero(np.diff(things)) + 1):          # in this order, whatever they belong to
                 frame.set_uniforms(transform=self._at(view, things[part[0]]))
                 self._draw(frame, clear[part], faded=True)
@@ -271,7 +279,7 @@ class View:
         if not len(faces):
             return
         level, sampler = self.level, Sampler(mip=FILTERS[self.filter], anisotropy=OBLIQUE)
-        starts, counts, surfaces = level.starts[faces], level.counts[faces], level.surfaces[faces]
+        surfaces = level.surfaces[faces]
         textures = level.texture[faces]
         for turn in np.unique(self.turns[textures]).tolist():
             if turn:                                                # animated: the picture that is shown now
@@ -287,10 +295,11 @@ class View:
                 frame.set_uniforms(color=(1, 1, 1, alpha / 100))
             pieces = self.water.pieces[faces[first:last]]
             if pieces.any():
-                rows = gpu_pass.ranges(self.water.first[faces[first:last]], pieces)[0]
-                frame.multi_draw(len(level.points) + self.water.starts[rows], self.water.counts[rows], groups=np.repeat(surfaces[first:last], pieces))
+                which = len(level.counts) + gpu_pass.ranges(self.water.first[faces[first:last]], pieces)[0]
+                groups = np.repeat(surfaces[first:last], pieces)
             else:
-                frame.multi_draw(starts[first:last], counts[first:last], groups=surfaces[first:last])
+                which, groups = faces[first:last], surfaces[first:last]
+            frame.multi_draw_indexed(self.first_index[which], 3 * (self.corners[which] - 2), groups=groups)
 
     def _sky_seen(self, faces, transform):
         """The rectangle of the picture, x, y, width and height, that these faces of the sky are in; None if none is in view."""

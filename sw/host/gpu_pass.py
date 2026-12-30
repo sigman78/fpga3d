@@ -47,21 +47,16 @@ def assemble(topology, firsts, counts):
     Returns the places, primitive after primitive; how many each primitive has; and which run it is from. The first corner of a primitive stays the
     first: flat shading takes its colour. (Every second triangle of a strip has its other two swapped, so that all turn the same way.)"""
     runs = np.arange(len(firsts))
-    if topology == "convex_polygons":
-        whole = counts >= 3
-        return ranges(firsts[whole], counts[whole])[0], counts[whole], runs[whole]
-    if topology in ("triangle_list", "quad_list", "line_list", "point_list"):
-        size = {"triangle_list": 3, "quad_list": 4, "line_list": 2, "point_list": 1}[topology]
+    if topology in ("triangle_list", "line_list", "point_list"):
+        size = {"triangle_list": 3, "line_list": 2, "point_list": 1}[topology]
         many = counts // size
         return ranges(firsts, many * size)[0], np.full(int(many.sum()), size), np.repeat(runs, many)
     many = np.maximum(counts - (1 if topology == "line_strip" else 2), 0)
     at, within = ranges(firsts, many)
     if topology == "line_strip":
         corners = [at, at + 1]
-    elif topology == "triangle_strip":
+    else:                                                                            # triangle_strip
         corners = [at, at + 1 + (within & 1), at + 2 - (within & 1)]
-    else:                                                                            # triangle_fan
-        corners = [at - within, at + 1, at + 2]
     return np.stack(corners, axis=1).ravel(), np.full(len(at), len(corners)), np.repeat(runs, many)
 
 

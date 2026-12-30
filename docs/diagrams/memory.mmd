@@ -2,13 +2,12 @@
 title: Who uses the SDRAM, and how (all on clk_sys, 83.3 MHz)
 ---
 flowchart TB
-    rxd(["rxd from the PC"]) --> rx["uart_rx"]
-    rx --> fifo["fifo_sync, 1024 bytes"]
-    fifo ==> p1["pipe_reg<br/>registered in both directions"]
-    p1 ==> bridge["host_bridge<br/>command bytes to bus accesses"]
-    bridge ==> tx["uart_tx"] --> txd(["txd to the PC"])
+    serial(["serial line<br/>(FT231X)"]) <--> uart["host_uart<br/>uart_rx, a FIFO of 4096 bytes,<br/>host_bridge, uart_tx"]
+    usb(["fast link<br/>(FT232H)"]) <--> ft["host_ft245<br/>ft245_sync, a FIFO of 32 KB,<br/>host_bridge"]
+    uart <--> turns["host_arbiter<br/>one access at a time,<br/>the two in turns"]
+    ft <--> turns
 
-    bridge <-->|"register bus: 16-bit address, 32-bit data"| dec{{"top address byte;<br/>answers pass a register"}}
+    turns <-->|"register bus: 16-bit address, 32-bit data"| dec{{"top address byte;<br/>answers pass a register"}}
     dec <-->|0x00| sysregs["sys_regs<br/>ID, LEDs, buttons,<br/>frame counter"]
     dec <-->|0x01| memregs["mem_regs<br/>address, data, status"]
     dec <-->|0x02| bist["mem_bist<br/>fills and checks<br/>all 16M words"]
@@ -39,6 +38,6 @@ flowchart TB
     classDef sysd fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
     classDef board fill:#f1f5f9,stroke:#475569,color:#0f172a
     classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
-    class rx,fifo,p1,bridge,tx,dec,sysregs,memregs,bist,fbregs,blit,rast,fetch,arb,p2,p3,ctrl sysd
+    class uart,ft,turns,dec,sysregs,memregs,bist,fbregs,blit,rast,fetch,arb,p2,p3,ctrl sysd
     class out,inreg board
-    class rxd,txd,chip ext
+    class serial,usb,chip ext

@@ -70,7 +70,6 @@ def scene(job):
     r.blend(False)
     r.filter(True)
     r.dither(True)
-    r.near_plane(corridor.NEAR)
     r.clear_depth()
     r.trilinear(first == "trilinear")
     r.texture2(grain._replace(levels=way != "none"), combine="add_signed", trilinear=way == "trilinear")

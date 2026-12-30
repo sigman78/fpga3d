@@ -100,6 +100,8 @@ about 10% of the pixels change, nearly all by one step of 32 and none by more th
 
 ## From a draw call to batches
 
+![From a draw call to the FPGA](diagrams/draw-calls.svg)
+
 A **meshlet** is a run of a draw's triangles with at most 256 different vertices. A **batch** is one load of the vertex buffer and the indices that draw from it.
 
 1. **Cut**, once. At the first draw of a range of an index buffer, its triangles are gathered in their order until the next one would bring in a 257th
@@ -163,7 +165,7 @@ Optimizing took 0.1 to 0.3 s for 8,192 triangles, which is for loading and not f
 
 ## As built: what sharing brings (order of work, 2 to 4)
 
-The new path is in, for all draw calls; `walk.py` still gives its walls as `convex_polygons`, which goes with item 5. The same frames as in the table under "Workloads", on the RTL with the real bridge; the last three columns
+The new path is in, for all draw calls; and since item 5 `walk.py` gives its walls as indexed faces (the Quake rows are from before that; after it 8.7 and 24.5 ms). The same frames as in the table under "Workloads", on the RTL with the real bridge; the last three columns
 with scratch versions of what could come next:
 
 | | Vertices a triangle | Batches | Bytes a triangle | Prepare, ms | Send, ms | Frame, ms | before | Two-stage setup | Faster bridge | Both |
@@ -232,8 +234,8 @@ What the design left open, or what came out another way:
 2. `mesh.py` with its tests. **Done 2026-12-30.**
 3. `send_batch` in `raster.py`, and 1/w as the vertex's own. **Done 2026-12-30.**
 4. The new path in `gpu.py` and `gpu_pass.py`; compare old and new. **Done 2026-12-30**, see "As built".
-5. Port `walk.py`, the demos and the tests; remove the old calls and topologies.
-6. On the board; `graphics-api.md`, `command-stream.md`, `vertex-buffer.md`, `glossary.md` and the checklist brought up to date.
+5. Port `walk.py`, the demos and the tests; remove the old calls and topologies. **Done 2026-12-30.** The tests of the vertex buffer itself keep the old calls, in `sim/models/vertex_buffer.py`.
+6. On the board; `graphics-api.md`, `command-stream.md`, `vertex-buffer.md`, `glossary.md` and the checklist brought up to date. (All but `command-stream.md` and the board: done with item 5, and the block diagrams in `design.md`.)
 
 ## Found while building: link, bridge and setup are close to each other
 

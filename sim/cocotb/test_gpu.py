@@ -19,6 +19,7 @@ import gpu_pass  # noqa: E402
 import raster  # noqa: E402
 from corridor import ModelLink, clipped  # noqa: E402
 from gpu import Blend, Device, Sampler, Stencil, perspective  # noqa: E402
+from mesh import polygons  # noqa: E402
 from walk import view_matrix  # noqa: E402
 
 W, H = 64, 48
@@ -41,8 +42,14 @@ def colours(link):
     return np.stack([(words >> 11) / 31, (words >> 5 & 63) / 63, (words & 31) / 31], axis=2)
 
 
-def draw(device, frame, vertices, first=0, count=None, uniforms=None, textures=(), indices=None, **desc):
-    """One draw call with a pipeline of its own; with lists for `first` and `count` a multi_draw."""
+def draw_quads(device, frame, firsts=(0,), counts=(4,), groups=None):
+    """Quads of the vertex buffer that is set, four vertices in a row each, as triangles by index: a draw for each of `firsts`."""
+    frame.set_index_buffer(device.create_buffer(*polygons(np.full(frame.state.vertices.count // 4, 4))))
+    frame.multi_draw_indexed([first // 4 * 6 for first in firsts], [count // 4 * 6 for count in counts], groups=groups)
+
+
+def draw(device, frame, vertices, first=0, count=None, uniforms=None, textures=(), indices=None, quads=False, **desc):
+    """One draw call with a pipeline of its own; with lists for `first` and `count` one for each. `quads`: see draw_quads."""
     frame.set_pipeline(device.create_pipeline(**{"dither": False, **desc}))
     vertices = device.create_buffer(vertices)
     frame.set_vertex_buffer(vertices)
@@ -51,8 +58,9 @@ def draw(device, frame, vertices, first=0, count=None, uniforms=None, textures=(
     for unit in (0, 1):
         texture = textures[unit] if unit < len(textures) else None
         frame.set_texture(unit, *(texture if isinstance(texture, tuple) else (texture,)))
-    if isinstance(first, list):
-        frame.multi_draw(first, count)
+    if quads:
+        many = isinstance(first, list)
+        draw_quads(device, frame, first if many else [first], count if many else [vertices.count if count is None else count])
     elif indices is None:
         frame.draw(first, vertices.count if count is None else count)
     else:
@@ -66,7 +74,7 @@ def rectangle(left=-1.0, bottom=-1.0, right=1.0, top=1.0, z=0.0, **more):
             "uv0": np.array([(0, 1), (1, 1), (1, 0), (0, 0)], float), "uv1": np.array([(0, 1), (1, 1), (1, 0), (0, 0)], float), **more}
 
 
-QUAD = {"topology": "convex_polygons"}
+QUAD = {"quads": True}
 
 
 # ---- words and polygons --------------------------------------------------------------
@@ -126,11 +134,10 @@ def test_texture_words_with_alpha_are_the_librarys(format):
 def one_by_one(topology, first, count):
     """The primitives of a run of vertices, as the textbook has them."""
     v = list(range(first, first + count))
-    return {"triangle_list": [v[n:n + 3] for n in range(0, count - 2, 3)], "quad_list": [v[n:n + 4] for n in range(0, count - 3, 4)],
+    return {"triangle_list": [v[n:n + 3] for n in range(0, count - 2, 3)],
             "line_list": [v[n:n + 2] for n in range(0, count - 1, 2)], "point_list": [[n] for n in v],
-            "line_strip": [v[n:n + 2] for n in range(count - 1)], "convex_polygons": [v] if count >= 3 else [],
-            "triangle_strip": [[v[n], v[n + 1 + n % 2], v[n + 2 - n % 2]] for n in range(count - 2)],
-            "triangle_fan": [[v[0], v[n + 1], v[n + 2]] for n in range(count - 2)]}[topology]
+            "line_strip": [v[n:n + 2] for n in range(count - 1)],
+            "triangle_strip": [[v[n], v[n + 1 + n % 2], v[n + 2 - n % 2]] for n in range(count - 2)]}[topology]
 
 
 @pytest.mark.parametrize("topology", gpu.TOPOLOGIES)
@@ -189,7 +196,7 @@ def ball(rings=9, sides=40):
     places = np.stack([np.sin(up) * np.sin(round_), np.cos(up), np.sin(up) * np.cos(round_)], axis=2).reshape(-1, 3)
     n, side = np.meshgrid(np.arange(rings - 1), np.arange(sides), indexing="ij")
     a, b = (n * sides + side).ravel(), (n * sides + (side + 1) % sides).ravel()
-    return {"position": places * 6 - (0, 0, 14), "color": (places + 1) / 2}, np.stack([a, a + sides, b, b, a + sides, b + sides], axis=1).ravel(), (rings, sides)
+    return {"position": places * 6 - (0, 0, 14), "color": (places + 1) / 2}, np.stack([a, a + sides, b, b, a + sides, b + sides], axis=1).ravel().astype(np.uint16), (rings, sides)
 
 
 def test_indices_of_any_size_strips_and_restart():
@@ -259,7 +266,7 @@ def test_trilinear_only_where_the_level_changes():
         link, device = new_device()
         frame = device.begin_pass(clear_color=(0, 0, 0), clear_depth=1.0)
         draw(device, frame, {"position": np.concatenate([floor(5, 200), wall]), "uv0": np.concatenate([FLOOR_AT, at_wall])}, [0, 4], [4, 4], {"transform": VIEW},
-             [(noise(device), Sampler(mip=mip))], topology="quad_list", depth_compare="less")
+             [(noise(device), Sampler(mip=mip))], quads=True, depth_compare="less")
         frame.end()
         pictures[mip] = picture(link)
     upper, lower = slice(0, H // 2), slice(H // 2 + 2, H)
@@ -283,11 +290,11 @@ def test_parts_of_one_surface_get_one_filter(monkeypatch):
     for groups in ([7, 7], [7, 8], None):
         _link, device = new_device()
         frame = device.begin_pass()
-        frame.set_pipeline(device.create_pipeline(**QUAD))
+        frame.set_pipeline(device.create_pipeline())
         frame.set_uniforms(transform=VIEW)
         frame.set_vertex_buffer(device.create_buffer({"position": np.concatenate([floor(5, 6), floor(6, 200)]), "uv0": at}))
         frame.set_texture(0, noise(device), Sampler(mip="auto"))
-        frame.multi_draw([0, 4], [4, 4], groups=groups)
+        draw_quads(device, frame, [0, 4], [4, 4], groups)
         frame.end()
     assert smooth == [[True, True], [False, True], [False, True]]
 
@@ -348,11 +355,11 @@ def test_a_surface_in_parts_has_one_sharpness():
 
         def one_pass():
             frame = device.begin_pass()
-            frame.set_pipeline(device.create_pipeline(**QUAD, depth_compare="less"))
+            frame.set_pipeline(device.create_pipeline(depth_compare="less"))
             frame.set_uniforms(transform=VIEW)
             frame.set_vertex_buffer(device.create_buffer({"position": np.concatenate([floor(5, 8), floor(8, 200)]), "uv0": at}))
             frame.set_texture(0, texture, Sampler(anisotropy=1024))
-            frame.multi_draw([0, 4], [4, 4], groups=groups)
+            draw_quads(device, frame, [0, 4], [4, 4], groups)
             frame.end()
 
         biases[name] = lod_words(link, one_pass)
@@ -365,7 +372,7 @@ def test_a_surface_in_parts_has_one_sharpness():
         frame = device.begin_pass(clear_color=(0, 0, 0), clear_depth=1.0)
         all_of_them = {"position": np.concatenate([places + (n - 2, 0, n / 3) for n, (places, _at) in enumerate(walls)]), "uv0": np.concatenate([at / 4 for _places, at in walls])}
         for first, count in [([0, 4, 8, 12, 16], [4] * 5)] if together else [(4 * n, 4) for n in range(5)]:
-            draw(device, frame, all_of_them, first, count, {"transform": VIEW}, [(texture, Sampler(mip="auto", anisotropy=8))], topology="quad_list", depth_compare="less")
+            draw(device, frame, all_of_them, first, count, {"transform": VIEW}, [(texture, Sampler(mip="auto", anisotropy=8))], quads=True, depth_compare="less")
         frame.end()
         pictures.append(picture(link))
     assert (pictures[0] == pictures[1]).all() and len(np.unique(pictures[0])) > 50
@@ -378,7 +385,7 @@ def test_a_surface_in_parts_has_one_sharpness():
     def one_call():
         frame = device.begin_pass(clear_color=(0, 0, 0), clear_depth=1.0)
         draw(device, frame, {"position": np.concatenate([places for places, _at in walls]), "uv0": np.concatenate([at * 8 for _places, at in walls])}, [0, 4, 8, 12, 16], [4] * 5,
-             {"transform": VIEW}, [(texture, Sampler(anisotropy=8))], topology="quad_list", depth_compare="less")
+             {"transform": VIEW}, [(texture, Sampler(anisotropy=8))], quads=True, depth_compare="less")
         frame.end()
 
     assert len([word for word in lod_words(link, one_call) if word]) == 1 and len(lod_words(link, one_call)) <= 2
@@ -429,7 +436,7 @@ def test_the_filter_does_not_change_the_order(state):
         frame = device.begin_pass(clear_color=BLUE, clear_depth=1.0)
         both = {"position": np.concatenate([floor(5, 200)] * 2), "uv0": np.concatenate([FLOOR_AT, np.full((4, 2), 0.01)])}
         for first, count in [(0, 8)] if together else [(0, 4), (4, 4)]:
-            draw(device, frame, both, first, count, {"transform": VIEW, "color": (1, 1, 1, 0.5)}, [(noise(device), Sampler(mip="auto"))], topology="quad_list", **state)
+            draw(device, frame, both, first, count, {"transform": VIEW, "color": (1, 1, 1, 0.5)}, [(noise(device), Sampler(mip="auto"))], quads=True, **state)
         frame.end()
         pictures.append(picture(link))
     assert (pictures[0] == pictures[1]).all()
@@ -453,7 +460,7 @@ def test_a_room_around_the_eye_covers_every_pixel_once():
         frame = device.begin_pass(clear_color=BLUE, clear_depth=1.0)
         device.raster.clear_stats()
         view = view_matrix(np.array([rnd.uniform(-60, 60) for _ in range(3)]), rnd.uniform(0, 360), rnd.uniform(-90, 90))
-        draw(device, frame, {"position": box(100)}, uniforms={"transform": VIEW @ view, "color": RED}, topology="quad_list", depth_compare="less")
+        draw(device, frame, {"position": box(100)}, uniforms={"transform": VIEW @ view, "color": RED}, quads=True, depth_compare="less")
         frame.end()
         done = device.raster.stats()
         assert (picture(link) == 0xF800).all()
@@ -489,15 +496,15 @@ def test_each_draw_has_its_own_state():
 def test_draws_with_one_pipeline_have_their_own_matrix_and_viewport():
     link, device = new_device()
     frame = device.begin_pass(clear_color=(0, 0, 0))
-    frame.set_pipeline(device.create_pipeline(**QUAD))
+    frame.set_pipeline(device.create_pipeline())
     frame.set_vertex_buffer(device.create_buffer(rectangle(-0.25, -0.25, 0.25, 0.25)))
     for x in (-0.5, 0.5):
         move = np.eye(4)
         move[0, 3] = x
         frame.set_uniforms(transform=move)
-        frame.draw(0, 4)
+        draw_quads(device, frame)
     frame.set_viewport(0, 0, W // 2, H // 2)
-    frame.draw(0, 4)
+    draw_quads(device, frame)
     frame.end()
     want = np.zeros((H, W), bool)
     for x in (W // 4, 3 * W // 4):
@@ -538,6 +545,17 @@ def test_depth():
 
 
 # ---- what the PC does in the FPGA's place ----------------------------------------------
+def test_a_strip_of_lines_starts_anew():
+    """At the highest index, as a strip of triangles does."""
+    link, device = new_device()
+    frame = device.begin_pass(clear_color=(0, 0, 0))
+    places = np.array([(-0.5, 0.5, 0), (0.5, 0.5, 0), (0.5, -0.5, 0), (-0.5, -0.5, 0)])
+    draw(device, frame, {"position": places}, indices=np.array([0, 1, 65535, 2, 3], np.uint16), topology="line_strip", line_width=4)
+    assert frame.end().polygons == 2
+    seen = picture(link) != 0
+    assert seen[H // 4, W // 2] and seen[3 * H // 4, W // 2] and not seen[H // 2].any()
+
+
 def test_lines():
     """Of a width in pixels, wherever they go, and cut at the near plane."""
     link, device = new_device()
@@ -609,12 +627,12 @@ def test_a_pass_asks_the_board_nothing():
 def test_state_that_was_changed_below_is_set_again():
     """`raster` may be used between passes."""
     link, device = new_device()
-    pipeline, buffer = device.create_pipeline(**QUAD), device.create_buffer(rectangle())
+    pipeline, buffer = device.create_pipeline(), device.create_buffer(rectangle())
     for _ in range(2):
         frame = device.begin_pass(clear_color=(0, 0, 0))
         frame.set_pipeline(pipeline)
         frame.set_vertex_buffer(buffer)
-        frame.draw(0, 4)
+        draw_quads(device, frame)
         frame.end()
         assert picture(link).all()
         device.raster.scissor(0, 0, 1, 1)
@@ -622,16 +640,20 @@ def test_state_that_was_changed_below_is_set_again():
         device.raster.depth(True, True, "never")
 
 
-def test_polygons_as_lines():
+def test_triangles_as_lines():
+    """The edges of each triangle: of a square also the one across it, whatever its faces are."""
     link, device = new_device()
     frame = device.begin_pass(clear_color=(0, 0, 0))
     draw(device, frame, rectangle(-0.5, -0.5, 0.5, 0.5), **QUAD, fill="lines", line_width=2)
-    assert frame.end().polygons == 4
+    assert frame.end().polygons == 6
     seen = picture(link) != 0
     want = np.zeros((H, W), bool)
     want[H // 4 - 1:3 * H // 4 + 1, W // 4 - 1:3 * W // 4 + 1] = True
     want[H // 4 + 1:3 * H // 4 - 1, W // 4 + 1:3 * W // 4 - 1] = False
-    assert (seen != want).sum() <= 4                                # (the corners)
+    y, x = np.mgrid[:H, :W] + 0.5
+    off = np.abs((x - W / 2) * H / 2 + (y - H / 2) * W / 2) / np.hypot(W / 2, H / 2)         # from the line across
+    want |= (off < 1) & (np.abs(x - W / 2) < W / 4)
+    assert (seen != want).sum() <= 8                                # (the corners)
 
 
 def test_flat_shading_takes_the_first_corner():
@@ -750,7 +772,7 @@ def test_blends_that_are_not_there():
     for blend, name in ((Blend("one_minus_dst_color", "one"), "blend.near"), (Blend("dst_color", "src_color"), "blend.near"),
                         (Blend("zero", "one_minus_src_color"), "blend.other"), (Blend("one", "one", "reverse_subtract"), "blend.other")):
         link, device = new_device()
-        pipeline = device.create_pipeline(blend=blend, **QUAD)
+        pipeline = device.create_pipeline(blend=blend)
         assert name in [note.feature for note in pipeline.notes] and pipeline.native.blend != "off" and pipeline.native.skip == (name == "blend.other")
         frame = device.begin_pass(clear_color=(0.5, 0.5, 0.5))
         before = picture(link)
@@ -1016,9 +1038,9 @@ def test_mistakes_are_refused():
             wrong()
     frame.set_pipeline(device.create_pipeline())
     frame.set_vertex_buffer(triangle)
-    frame.set_index_buffer(device.create_buffer([0, 1, 3]))
+    frame.set_index_buffer(device.create_buffer(np.array([0, 1, 3], np.uint16)))
     for wrong in (lambda: frame.draw(1, 3), lambda: frame.draw_indexed(1, 3), lambda: device.create_buffer({"position": np.zeros((3, 3)), "uv0": np.zeros((2, 2))}),
-                  lambda: device.create_buffer([0.5, 1.5]), lambda: triangle.write({"position": np.zeros((2, 3))}, first=2)):
+                  lambda: device.create_buffer([0.5, 1.5]), lambda: device.create_buffer([0, 1, 2]), lambda: device.create_buffer(np.zeros(3, np.uint8)), lambda: triangle.write({"position": np.zeros((2, 3))}, first=2)):
         with pytest.raises(ValueError):
             wrong()
     frame.draw_indexed(0, 3)
@@ -1035,16 +1057,16 @@ def test_buffers_are_copies_and_can_be_written():
     buffer = device.create_buffer(np.array([(tuple(place), (255, 0, 0, 255)) for place in places.tolist()], [("position", "<f4", 3), ("color", "u1", 4)]))
     places[:] = 0
     frame = device.begin_pass(clear_color=(0, 0, 0))
-    frame.set_pipeline(device.create_pipeline(**QUAD))
+    frame.set_pipeline(device.create_pipeline())
     frame.set_vertex_buffer(buffer)
-    frame.draw(0, 4)
+    draw_quads(device, frame)
     frame.end()
     assert (colours(link) == RED).all()
     buffer.write({"position": np.array([(0.0, 1, 0), (0, -1, 0)])}, first=2)
     buffer.write({"position": np.array([(-1.0, -1, 0), (-1, 1, 0)])}, first=0)
     frame = device.begin_pass(clear_color=(0, 0, 0))
-    frame.set_pipeline(device.create_pipeline(**QUAD))
+    frame.set_pipeline(device.create_pipeline())
     frame.set_vertex_buffer(buffer)
-    frame.draw(0, 4)
+    draw_quads(device, frame)
     frame.end()
     assert (colours(link)[:, :W // 2] == RED).all() and not picture(link)[:, W // 2:].any()

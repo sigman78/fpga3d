@@ -1,0 +1,35 @@
+---
+title: From a draw call to the FPGA - what the library does on the PC (sw/host/gpu.py, gpu_pass.py, raster.py)
+config:
+  flowchart:
+    wrappingWidth: 340
+---
+flowchart TB
+    subgraph load["Once, when a mesh is loaded"]
+        polys["mesh.polygons<br/>polygons to triangles; 'faces' says which<br/>triangles are one flat face"]
+        weld["mesh.weld, mesh.optimize<br/>equal vertices become one;<br/>neighbours follow each other"]
+        buffers["create_buffer<br/>vertices: named arrays, any number;<br/>indices: 16 or 32 bits, with 'faces'"]
+        polys --> weld --> buffers
+    end
+
+    drawcall["draw, draw_indexed,<br/>multi_draw, multi_draw_indexed<br/>list or strip; noted, nothing sent yet"]
+    buffers --> drawcall
+
+    subgraph finish["Pass.end(), for all draws of the pass together"]
+        cut["meshlets<br/>runs of triangles with at most<br/>256 different vertices; cut at the<br/>first use of a range, then kept"]
+        stage["vertex stage<br/>transform (or the vertex program),<br/>once for each vertex of a meshlet"]
+        cull["cull and clip<br/>faces out of view or turned away go;<br/>one that crosses the edge of the view<br/>is cut there, as a whole face"]
+        choose["per draw call (or 'groups' of them):<br/>mip filtering and anisotropy,<br/>chosen from its triangles in view"]
+        pack["pack into batches<br/>at most 256 vertices and their indices;<br/>draws with the same FPGA state share one"]
+        cut --> stage --> cull --> pack
+        cull --> choose --> pack
+    end
+
+    drawcall --> cut
+    pack --> batch["Raster.send_batch<br/>registers that changed; vertices, each<br/>once; then 16-bit index words"]
+    batch ==>|"USB"| fpga(["the FPGA:<br/>setup.svg goes on from here"])
+
+    classDef pc fill:#ffffff,stroke:#334155,color:#0f172a
+    classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
+    class polys,weld,buffers,drawcall,cut,stage,cull,choose,pack,batch pc
+    class fpga ext

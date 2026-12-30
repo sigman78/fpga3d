@@ -161,9 +161,9 @@ it can show a texture, a picture stretched over it, lit by that colour.
 
 The work is split between the PC and the FPGA where the arithmetic changes character:
 
-- **The PC** (`sw/host/raster.py`) transforms, projects and lights the vertices, and sends them:
-  three with their attributes for a triangle (the submission format `unindexed`), or each one once
-  into the FPGA's vertex buffer and then indices (`indexed`).
+- **The PC** transforms, clips and lights the vertices, and sends them in batches: up to 256
+  vertices, each once, into the FPGA's vertex buffer, and then the indices of the triangles
+  (`sw/host/gpu.py` for meshes of any size, on top of `sw/host/raster.py`; `draw-calls.md`).
 - **The FPGA's triangle setup** does what needs division once per triangle. It makes the parameter
   list, 16-bit numbers for the drawing to go by: 25 for a triangle of one colour, 18 more with
   shading, 12 more with a texture, 6 more if the texture is to be in perspective, 1 more if it is
@@ -171,9 +171,21 @@ The work is split between the PC and the FPGA where the arithmetic changes chara
 - **The FPGA's drawing** does what happens per row and per pixel: additions, and for a texture one
   division per pixel.
 
-(The PC can do the triangle setup too and send the finished list, as it did at first: the format
-`pc_setup`. That is obsolete, and kept for old designs and for comparing with. `command-stream.md`
-has the formats, `edge-setup.md` and `attribute-setup.md` the setup.)
+(Two older formats go straight to the parameter list: `unindexed`, three vertices with their
+attributes for each triangle, and `pc_setup`, the finished list, as the PC sent it at first. Only
+tests use them, and they are to go: step 2 of `draw-calls.md`. `command-stream.md` has the formats,
+`vertex-buffer.md`, `edge-setup.md` and `attribute-setup.md` the setup.)
+
+The way of a triangle, in three pictures. On the PC, from a draw call to a batch:
+
+![From a draw call to the FPGA](diagrams/draw-calls.svg)
+
+In the FPGA, from vertices and indices to the parameter list. This goes on while the triangle
+before is drawn:
+
+![Triangle setup](diagrams/setup.svg)
+
+And from the parameter list to the memory, pixel by pixel:
 
 ![Inside the rasteriser](diagrams/raster.svg)
 

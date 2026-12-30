@@ -17,13 +17,14 @@ import raster  # noqa: E402
 import raster_model  # noqa: E402
 import workloads  # noqa: E402
 from corridor import ModelLink  # noqa: E402
+from vertex_buffer import BufferRaster, primitives  # noqa: E402
 
 W, H = 64, 48
 
 
 def new_raster():
     link = ModelLink()
-    r = raster.Raster(link, 0, W, H, "indexed")
+    r = BufferRaster(link, 0, W, H, "indexed")
     r.depth(False)
     textures = raster.Textures(r, W * H)
     rnd = np.random.default_rng(9)
@@ -112,7 +113,7 @@ def test_a_batch_is_what_the_slower_calls_draw(kind):
             r.color_combine("modulate", False, True)
         for topology, indices in zip(("list", "strip", "fan"), three):
             if batch:
-                assert r.send_batch(raster.vertex_table(points, ws, uvs, uvs2, colours, np.array([0])), indices, topology, **kind, color=0x5A7F) == len(raster.primitives(indices, topology))
+                assert r.send_batch(raster.vertex_table(points, ws, uvs, uvs2, colours, np.array([0])), indices, topology, **kind, color=0x5A7F) == len(primitives(indices, topology))
             else:
                 r.near_plane(1)
                 r.load_vertices(0, points.tolist(), colours[:, :4 if kind["alpha"] else 3].tolist() if kind["shade"] else None, uvs.tolist() if kind["texture"] else None,
@@ -120,6 +121,61 @@ def test_a_batch_is_what_the_slower_calls_draw(kind):
                 r.draw_indexed(indices.tolist(), topology, color=0x5A7F)
         pictures.append(picture(link))
     assert (pictures[0] == pictures[1]).all() and np.count_nonzero(pictures[0]) > W * H / 3
+
+
+@pytest.mark.parametrize("cull", [None, "cw", "ccw"])
+@pytest.mark.parametrize("persp", [True, False])
+@pytest.mark.parametrize("kind", KINDS)
+def test_lists_of_vertices_as_a_batch(kind, persp, cull):
+    """draw_batch, which takes lists, against vertices loaded and drawn by hand: with and without perspective, and culled by the FPGA."""
+    points, ws, uvs, uvs2, colours = corners(30, 13, lambda rnd, n: 2.0 ** rnd.integers(1, 6, n))
+    more = {"uvs": uvs.tolist()} if kind["texture"] else {}
+    more |= {"uvs2": uvs2.tolist()} if kind["two"] else {}
+    more |= {"colors": np.rint(colours[:, :4 if kind["alpha"] else 3]).astype(int).tolist()} if kind["shade"] else {}
+    more |= {"ws": ws.tolist()} if persp else {}
+    pictures, culled = [], []
+    for by_hand in (True, False):
+        link, r = new_raster()
+        r.perspective_color(True)                                          # which is for triangles in perspective only
+        r.blend(True)                                                      # so that an alpha shows
+        link.mem_write(0, [0x2104] * (W * H))
+        for topology, indices in (("list", range(30)), ("strip", [3, 7, 1, 12, 20, 25, 6]), ("fan", [9, 2, 28, 17, 4])):
+            if by_hand:
+                r.load_vertices(0, points.tolist(), **more)
+                drawn = r.draw_indexed(indices, topology, cull, 0x5A7F)
+            else:
+                drawn = r.draw_batch(points.tolist(), indices, topology, cull=cull, color=0x5A7F, **more)
+            assert drawn == {"list": 10, "strip": 5, "fan": 3}[topology]
+        pictures.append(picture(link))
+        culled.append(link.units[1][1].culled)
+    assert (pictures[0] == pictures[1]).all() and np.count_nonzero(pictures[0]) > 300
+    assert culled[0] == culled[1] and (culled[0] > 0) == (cull is not None)
+
+
+def test_what_a_list_of_vertices_refuses():
+    _link, r = new_raster()
+    three = [(0, 0, 0), (9, 0, 0), (0, 9, 0)]
+    assert r.draw_batch(three, range(3)) == 1 and r.draw_batch([], []) == 0
+    for wrong in ({"colors": [(1, 2, 3)]}, {"colors": [(1, 2, 256)] * 3}, {"colors": [(1, 2, 3), (1, 2, 3), (1, 2, 3, 4)]}, {"uvs": [(0, 0)] * 2}, {"ws": [1, 1, 0], "uvs": [(0, 0)] * 3},
+                  {"uvs": [(2049, 0)] * 3, "ws": [1, 1, 1]}, {"indices": [0, 1, 3]}, {"points": [(3000, 0, 0)] * 3}, {"points": [(0, 0, 0)] * 257}):
+        with pytest.raises(ValueError):
+            r.draw_batch(**{"points": three, "indices": [0, 1, 2], **wrong})
+    r.draw_batch(three, range(3), uvs=[(2049, 0)] * 3)                     # without perspective: further
+    r.texture2(raster.Textures(r, W * H).add([[1] * 8] * 8), clamp=True)
+    with pytest.raises(ValueError):
+        r.draw_batch(three, range(3), uvs=[(0, 0)] * 3, uvs2=[(raster.MAX_UV_CLAMP + 1, 0)] * 3)
+
+
+def test_a_pause_after_each_batch(monkeypatch):
+    """slow() lets one see how a picture is made: every batch is on the screen before the pause."""
+    _link, r = new_raster()
+    done = []
+    monkeypatch.setattr(r, "sync", lambda: done.append("drawn"))
+    monkeypatch.setattr(raster.time, "sleep", done.append)
+    r.slow(0.25)
+    done.clear()
+    r.draw_batch([(0, 0, 0), (9, 0, 0), (0, 9, 0)], range(3))
+    assert done == ["drawn", 0.25]
 
 
 def test_shared_vertices_and_vertices_of_ones_own():
@@ -154,7 +210,7 @@ def test_restart():
                 if how == "apart":
                     r.send_batch(table, run, topology, shade=True)
                 else:
-                    r.send_batch(table, [index for _at, three in raster.primitives(run, topology) for index in three], shade=True)
+                    r.send_batch(table, [index for _at, three in primitives(run, topology) for index in three], shade=True)
             pictures.append(picture(link))
         assert (pictures[0] == pictures[1]).all() and (pictures[0] == pictures[2]).all() and pictures[0].any()
 
@@ -166,10 +222,6 @@ def test_what_a_batch_refuses():
     for rows, indices in ((table, [0, 1, 2]), (table[:3], [0, 1, 3])):
         with pytest.raises(ValueError):
             r.send_batch(rows, indices)
-    r.load_vertices(0, [(0, 0, 0), (9, 0, 0), (0, 9, 0)])
-    r.send_batch(table[:3], [0, 1, 2])
-    with pytest.raises(ValueError):                                        # what was there before may be gone
-        r.draw_indexed([0, 1, 2])
 
 
 # ---- cutting ---------------------------------------------------------------------------------
@@ -291,15 +343,15 @@ def test_faces():
 @pytest.mark.parametrize("indices, faces", [([0, 1, 2, 0, 2, 3], [1]), ([0, 1, 2, 0, 2, 3], [3]), ([0, 1, 2, 0, 3, 4], [2]), ([0, 1, 2, 5, 2, 3], [2]), ([0, 1, 2], [1, 0])])
 def test_faces_that_are_none(indices, faces):
     with pytest.raises(ValueError):
-        gpu.Buffer(np.array(indices), faces)
+        gpu.Buffer(np.array(indices, np.uint16), faces)
 
 
 def test_faces_are_of_indices():
     with pytest.raises(ValueError):
         gpu.Buffer({"position": np.zeros((3, 3))}, faces=[1])
-    buffer = gpu.Buffer(np.array([0, 1, 2, 0, 2, 3]), faces=[2])
+    buffer = gpu.Buffer(np.array([0, 1, 2, 0, 2, 3], np.uint16), faces=[2])
     with pytest.raises(ValueError):
-        buffer.write(np.array([7]), 3)
+        buffer.write(np.array([7], np.uint16), 3)
 
 
 def drawn(words, topology):
@@ -309,7 +361,7 @@ def drawn(words, topology):
         if word & raster.INDEX_RESTART:
             runs.append([])
         runs[-1].append(word & 0xFF)
-    return [tuple(sorted(three)) for run in runs for _at, three in raster.primitives(run, topology)]
+    return [tuple(sorted(three)) for run in runs for _at, three in primitives(run, topology)]
 
 
 def test_index_words():

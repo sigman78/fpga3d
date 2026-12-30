@@ -5,24 +5,24 @@ config:
     wrappingWidth: 340
 ---
 flowchart TB
-    regs["rast_regs<br/>RAST_TEX_SIZE [10:9]: the texel format<br/>RAST_BLEND: constant alpha; blending on; additive<br/>RAST_ALPHA_TEST: reference value, compare function"]
+    regs["rast_regs<br/>RAST_TEX_SIZE [10:9]: the texel format<br/>RAST_BLEND: constant alpha; blending on; which of four modes<br/>RAST_ALPHA_TEST: reference value, compare function"]
+    first{{"rast_engine, stages F1 to F5<br/>does the depth pass<br/>the depth test?"}}
     cache["rast_cache<br/>the four texels around the pixel,<br/>16 bits each"]
 
     subgraph engine["rast_engine: the pixel pipeline"]
         widen["stage 30: widen by the texel format<br/>RGB565: red, green, blue; alpha 255<br/>ARGB1555: 1 bit of alpha, 0 or 255; 5, 5, 5<br/>ARGB4444: 4 bits of alpha; 4, 4, 4<br/>to four parts of 8 bits"]
         filter["stages 31 to 33: the filter<br/>bilinear, and trilinear between two<br/>mip levels: the alpha is mixed as<br/>a fourth colour part"]
-        product["stage 34<br/>pixel alpha = constant alpha<br/>times the texture's alpha<br/>(255 stands for 1; without<br/>texture: the constant alone)"]
-        test{{"stage 35: the alpha test<br/>does the alpha pass the compare<br/>function against the reference value?"}}
-        both{{"stage 38<br/>and does the depth pass<br/>the depth test?"}}
-        dropped(["not drawn: no colour,<br/>no depth, no read;<br/>one clock"])
-        fifo["stage 39<br/>the depth is written; the pixel goes<br/>into a FIFO of 64: address, colour,<br/>alpha, dither number"]
+        product["stages 35 to 39<br/>pixel alpha = constant alpha<br/>times the vertices' alpha<br/>times the texture's alpha<br/>(255 stands for 1; RAST_COMBINE<br/>can leave either out)"]
+        test{{"stage 40: the alpha test<br/>does the alpha pass the compare<br/>function against the reference value?"}}
+        dropped(["not drawn: no colour,<br/>no depth, no read"])
+        fifo["stage 42<br/>the depth is written; the pixel goes<br/>into a FIFO of 64: address, colour,<br/>alpha, dither number"]
     end
 
     subgraph blend["rast_blend: from the FIFO to the memory"]
         off["blending off<br/>the pixel as it is"]
         ask["blending on: ask the memory for the<br/>word at the pixel's address;<br/>up to 56 reads in a batch"]
         waiting["the pixel waits in a FIFO<br/>for its answer, with its alpha"]
-        mix["mix, for each colour part<br/>weight = alpha + alpha[7], 0 to 256<br/>over: there + (part - there) * weight / 256<br/>additive: there + part * weight / 256,<br/>stopping at 255"]
+        mix["mix, for each colour part<br/>weight = alpha + alpha[7], 0 to 256<br/>over: there + (part - there) * weight / 256<br/>additive: there + part * weight / 256<br/>multiplying: there * part<br/>premultiplied: part + there * (256 - weight) / 256<br/>all stopped at 255"]
         cut["dither; cut to RGB565"]
         finished["a FIFO of finished pixels;<br/>written in a batch when the<br/>reads' answers are all in"]
     end
@@ -36,12 +36,13 @@ flowchart TB
     regs -->|"constant alpha"| product
     product --> test
     regs -->|"reference value,<br/>compare function"| test
-    test -->|"result, alongside<br/>the pixel"| both
-    both -->|"either fails"| dropped
-    both -->|"both pass"| fifo
+    test -->|"fails"| dropped
+    test -->|"passes"| fifo
+    first -->|"passes: its texels<br/>are asked for"| cache
+    first -->|"fails"| dropped
     fifo --> off
     fifo --> ask
-    regs -->|"blending on; additive"| ask
+    regs -->|"blending on; the mode"| ask
     ask --> waiting
     ask ==>|"reads"| mem
     mem ==>|"what is there"| mix
@@ -53,5 +54,5 @@ flowchart TB
 
     classDef sysd fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
     classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
-    class regs,cache,widen,filter,product,test,both,fifo,off,ask,waiting,mix,cut,finished sysd
+    class regs,cache,widen,filter,product,test,first,fifo,off,ask,waiting,mix,cut,finished sysd
     class mem,dropped ext

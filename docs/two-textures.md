@@ -352,7 +352,7 @@ the target a clock a pixel (DEF-11).
     r.texture2(lights)                        # a Texture; combine="modulate2x", "add", "add_signed"; None for none
     r.triangle(a, b, c, uvs=..., uvs2=..., ws=...)
 
-or `load_vertices(..., uvs2=...)` and `draw_indexed()`. Triangles without `uvs2` are drawn as ever.
+or `draw_batch(..., uvs2=...)`. Triangles without `uvs2` are drawn as ever.
 `has_two_textures(link)` says whether the design can do it, and `raster.py check` tries it if so.
 
 - **Against the two passes** no part of a pixel differs by more than one of the picture's steps; 38 % of the

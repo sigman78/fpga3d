@@ -208,11 +208,12 @@ blend modes the lamp is an additive glow and there are no shadows.
 | 30 | The four texels from the cache are widened by the texel format to four 8-bit parts each. (Here and not a stage later: in front of the filter's arithmetic the format's choice made the design's slowest path, and four of eight placements failed.) |
 | 31, 32 | Bilinear filter, the alpha as the fourth part |
 | 33 | Trilinear: mixed with the other mip level's, likewise |
-| 34 | Times the constant alpha: the pixel's alpha. Without texture: the constant |
-| 35 | Compared with the reference value: one bit, passed or not |
-| 36, 37 | (the bit and the alpha wait alongside the pixel for the depth) |
-| 38 | "Passes" is this bit and the depth test's result. The depth write and the pixel's way on both hang on it |
-| 39 | Into the FIFO: address, colour, alpha, dither number |
+| 35, 36 | The pixel's own alpha: the constant alpha, with vertex alpha times the vertices' |
+| 37 to 39 | That times the texture's alpha: the pixel's alpha. `RAST_COMBINE` can leave out either factor. Without texture: its own |
+| 40 | Compared with the reference value: one bit, passed or not |
+| 42 | If it passed, the depth is written, and the pixel goes into the FIFO: address, colour, alpha, dither number |
+
+The depth test is not among these: it comes before the texture (stages F1 to F5), and a pixel that fails it never gets here.
 
 **In the blend unit** (`rtl/rast/rast_blend.sv`), between the engine's FIFO and the memory:
 

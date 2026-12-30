@@ -59,7 +59,7 @@ It is the sum for `u`, with the colour 16 times as large. Why 16, measured on 62
 That is with vertices up to 4,096 times as far as the nearest, which is all that `triangle()` lets through; no pixel was out by more than one step, and none left 0 to 255. 16 is also
 the most that fits: `C` stays below 2**31.
 
-**It is stopped all the same.** `draw_indexed()` takes any vertices together, and where one is very far away `Q` has few bits left: white at `Q` = 100 comes out as 256, which
+**It is stopped all the same.** A batch may have any vertices together, and where one is very far away `Q` has few bits left: white at `Q` = 100 comes out as 256, which
 would be black, or an alpha of 0. Of 430,845 pixels with vertices 10,000 to 100 million times as far, one left the range, and five were more than one step off (by 5 at the most).
 
 ## In the hardware

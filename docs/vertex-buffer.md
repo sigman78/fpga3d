@@ -206,7 +206,9 @@ of a texel and the gradients' rounding shows.
 
 As in stages 2 and 3, `sim/models/raster_model.py` gets all of it first and is the
 definition: the vertex buffer, the four registers, the sort, the scaling, the products,
-the culling. The library gets `Raster.load_vertices()` (write vertices),
+the culling. (The library's calls named here are gone since 2026-12-30: programs use `sw/host/gpu.py`, or
+`Raster.draw_batch()` and `Raster.send_batch()`; the tests of this hardware keep the old ones, in
+`sim/models/vertex_buffer.py`.) The library gets `Raster.load_vertices()` (write vertices),
 `Raster.draw_indexed()` (indices, as a triangle list, strip or fan) and one more submission
 format for `Raster.triangle()`, "indexed": three vertices written and their three indices,
 with nothing shared, so that every test and the board check that draw triangles can run in

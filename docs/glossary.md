@@ -117,16 +117,15 @@ Each later one moves a stage of the pipeline from the PC into the FPGA. The name
 
 | Now | Was |
 | --- | --- |
-| `Raster.load_vertices(first, points, colors, uvs, ws)` | `Raster.keep(...)` |
-| `Raster.draw_indexed(indices, topology="list", cull=None)` | `Raster.draw(numbers, kind, leave_out)` |
+| `Raster.draw_batch(points, indices, topology, colors, uvs, ws)` (since 2026-12-30) | `Raster.load_vertices(...)` and `draw_indexed(...)`; before that `keep(...)` and `draw(...)` |
 | `cull="cw"`, `cull="ccw"` | `leave_out="clockwise"`, `"anticlockwise"` |
-| `Raster.alloc_vertices(count)` | `Raster.free(count)` |
-| `Raster.near_plane(distance)` | `Raster.nearest(distance)` |
+| (removed 2026-12-30: a batch loads its own vertices) | `Raster.alloc_vertices(count)`, before that `Raster.free(count)` |
+| (removed 2026-12-30: 1/w is the vertex's own) | `Raster.near_plane(distance)`, before that `Raster.nearest(distance)` |
 | `Raster.indexed` | `Raster.by_numbers` |
 | (removed; use `Raster.send_as(fmt)`) | `Raster.edge_setup(on)`, `Raster.attr_setup(on)`; before that `Raster.corners(on)`, `Raster.values(on)` |
 | `Raster.send_as(fmt)`, `FORMATS`, `format_of(link)` | `send_as(way)`, `WAYS`, `way_of(link)` |
 | `triangle_words(..., fpga_setup=)` | `edge_setup=`, `attr_setup=`; before that `corners=`, `values=` |
-| `primitives(indices, topology)` | `by_numbers(numbers, kind)` |
+| `primitives(indices, topology)`, in `sim/models/vertex_buffer.py` | `by_numbers(numbers, kind)` |
 | `make_vertex`, `vertex_words`, `Vertex` | `kept_corner`, `kept_words`, `Kept` |
 | `demo --format`, `check --format` | `--way`; `--format pc_setup` was also `--gradients`, before that `--edges` |
 

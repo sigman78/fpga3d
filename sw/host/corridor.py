@@ -272,7 +272,6 @@ def draw(link, show="both", eye=EYE, trilinear=False, clip=True, fmt="indexed", 
     r.blend(False)
     r.filter(True)
     r.dither(dither)
-    r.near_plane(NEAR)
     r.clear_depth()
 
     def draw_all(name, bind, coordinates, second=None):

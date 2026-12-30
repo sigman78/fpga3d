@@ -863,6 +863,32 @@ def test_a_polygon_in_pieces():
         assert inside                                                            # each has an edge on a plane that all share
 
 
+def draws_of(view, monkeypatch, eye):
+    """What a frame draws by index with a `groups`: (firsts, counts, groups) of each call."""
+    calls, was = [], gpu.Pass.multi_draw_indexed
+
+    def noted(self, firsts, counts, base_vertices=0, groups=None):
+        if groups is not None:
+            calls.append((np.asarray(firsts), np.asarray(counts), np.asarray(groups)))
+        return was(self, firsts, counts, base_vertices, groups)
+
+    monkeypatch.setattr(gpu.Pass, "multi_draw_indexed", noted)
+    view.draw(eye, 0, 0)
+    return calls
+
+
+def test_faces_of_one_surface_are_chosen_for_together(tmp_path, level, monkeypatch):
+    """The file cuts a wall into faces, and water is cut into pieces: how it is filtered is chosen for all of it, or there were seams."""
+    _link, view = changed_view(level)
+    calls = draws_of(view, monkeypatch, (0, 0, 60))
+    face_of = {first: face for face, first in enumerate(view.first_index[:len(level.counts)].tolist())}
+    assert calls and all(groups.tolist() == [level.surfaces[face_of[first]] for first in firsts.tolist()] for firsts, _counts, groups in calls)
+    wet = other_level(tmp_path, glass=bsp.SURF_TRANS33 | bsp.SURF_WARP)
+    _link, view = changed_view(wet, time=2.0)
+    pieces = [groups for firsts, _counts, groups in draws_of(view, monkeypatch, (90, 0, 60)) if (firsts >= view.first_index[len(wet.counts)]).all()]
+    assert [groups.tolist() for groups in pieces] == [[wet.surfaces[wet.place_of[10]]] * 4]
+
+
 def test_water_sways(tmp_path):
     level = other_level(tmp_path, glass=bsp.SURF_TRANS33 | bsp.SURF_WARP)
     water, face = alive.Water(level), level.place_of[10]
@@ -893,6 +919,18 @@ def test_what_is_seen_under_water(level):
         view.draw((0, 0, 60), 0, 0)
         wet = np.array([(w >> 11, w >> 5 & 63, w & 31) for w in picture(link)]) * (255 / 31, 255 / 63, 255 / 31)
         assert np.abs(wet - (dry * (1 - part) + 255 * part * np.array([red, green, blue]))).max() < 20
+
+
+def test_the_white_square(level):
+    """--flash: over the middle of the view, whole, and nothing else changes."""
+    pictures = []
+    for flash in (False, True):
+        link, view = changed_view(level)
+        view.draw((0, 0, 60), 0, 0, flash)
+        pictures.append(np.reshape(picture(link), (H, W)))
+    square = np.zeros((H, W), bool)
+    square[round(0.35 * H):round(0.65 * H), round(0.35 * W):round(0.65 * W)] = True
+    assert (pictures[1][square] == 0xFFFF).all() and (pictures[1] == pictures[0])[~square].all() and not (pictures[0] == 0xFFFF)[square].all()
 
 
 def test_animated_textures(tmp_path):

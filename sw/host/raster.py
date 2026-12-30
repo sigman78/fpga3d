@@ -110,11 +110,13 @@ gets in the "pc_setup" format.)
 The vertex buffer and indexed drawing
 -------------------------------------
 (docs/vertex-buffer.md.) The FPGA has a vertex buffer, a memory of 256 vertices.
-Raster.load_vertices() writes vertices there, each with its position on the
-screen and its attributes: depth, colour, the texture coordinates, and 1/w.
-Raster.draw_indexed() then draws indexed triangles, two bytes an index: a
-triangle list (every three indices a triangle), or a strip, or a fan. A
-vertex that six triangles meet in is sent once. The FPGA sorts a triangle's
+A batch is up to 256 vertices, each with its position on the screen and its
+attributes (depth, colour, the texture coordinates, and 1/w), and indices of
+them, two bytes each: a triangle list (every three indices a triangle), or
+strips, or fans. A vertex that six triangles meet in is sent once.
+Raster.draw_batch() draws one from Python lists; Raster.send_batch() is the fast
+way, from the words that vertex_table() makes of numpy arrays, and gpu.py
+draws meshes of any size with it. The FPGA sorts a triangle's
 vertices, scales Q for it and makes S and T, and does the triangle setup.
 
 Textures
@@ -605,34 +607,20 @@ def vertex_table(points, ws, uvs, uvs2, colors, starts):
     vertices start.
 
     They come out as make_vertex and vertex_words make them, but for 1/w: see one_over_w. u and v have to be near
-    0 already."""
+    0 already. `ws` is None for vertices that are not drawn in perspective."""
     import numpy as np
     xy, z = np.rint(points[:, :2] * SUB).astype(np.int64), np.rint(points[:, 2]).astype(np.int64)
     if len(points) and (np.abs(xy).max() > MAX_COORD or z.min() < 0 or z.max() > 65535):
         raise ValueError("a vertex is out of range")
-    if len(points) and (ws.min() <= 0 or max(np.abs(uvs).max(), np.abs(uvs2).max()) > MAX_UV_PERSP):
+    if len(points) and (ws is not None and ws.min() <= 0 or max(np.abs(uvs).max(), np.abs(uvs2).max()) > (MAX_UV if ws is None else MAX_UV_PERSP)):
         raise ValueError("a distance is not above 0, or texture coordinates are out of range")
-    q = one_over_w(ws, starts) if len(points) else np.zeros(0, np.int64)
+    q = one_over_w(ws, starts) if len(points) and ws is not None else np.zeros(len(points), np.int64)
     texels = np.rint(np.hstack([uvs, uvs2]) * 256).astype(np.int64) << 8
     red, green, blue, alpha = np.rint(np.clip(colors, 0, 255)).astype(np.int64).T
     columns = [xy[:, 0], xy[:, 1], z, red << 8 | green, alpha << 8 | blue,
                texels[:, 0], texels[:, 0] >> 16, texels[:, 1], texels[:, 1] >> 16, q, q >> 16,
                texels[:, 2], texels[:, 2] >> 16, texels[:, 3], texels[:, 3] >> 16]
     return (np.stack(columns, axis=1) & M16).astype(np.uint16)
-
-
-def primitives(indices, topology):
-    """The triangles that a run of `indices` makes, by its `topology`: a
-    "list" (every three), a "strip" (each with the two before it) or a "fan"
-    (each with the first and the one before it): for each, the place in the
-    run of the index that completes it, and its three indices in the order
-    the FPGA takes them in. (A strip's every second triangle has the other
-    winding; the FPGA knows.)"""
-    if topology == "list":
-        return [(at + 2, tuple(indices[at:at + 3])) for at in range(0, len(indices) - 2, 3)]
-    if topology == "strip":
-        return [(at + 2, tuple(indices[at:at + 3])) for at in range(len(indices) - 2)]
-    return [(at + 2, (indices[0], indices[at + 1], indices[at + 2])) for at in range(len(indices) - 2)]
 
 
 def mip_base(a, b, c, attrs, bias=0, still=False):
@@ -1174,10 +1162,8 @@ class Raster:
         self._drawn = False  # triangles have gone to a surface in Morton order: a texture has changed
         self._pause = 0      # seconds to wait after each triangle, see slow()
         self._indexed = False   # triangle() writes its vertices into the vertex buffer and draws them by indices
-        self._loaded = {}       # what load_vertices() has written: index -> Vertex
         self._vtx_addr = None   # the index of the vertex that the FPGA writes next, if known
         self._next = 0       # the index of the next three vertices that triangle() writes
-        self._near_plane = 1.0  # see near_plane()
         self._persp_color = False    # see perspective_color()
         self._has_persp_color = None  # has_perspective_color(link), once it has been asked
         self.triangles = 0   # sent so far (those with no pixels are not sent)
@@ -1277,7 +1263,7 @@ class Raster:
         on; "pc_setup", which is obsolete, 62. (With "indexed", triangle()
         writes its three vertices into the FPGA's vertex buffer and draws
         them by their indices: nothing is shared, but it is drawn that way.
-        load_vertices() and draw_indexed() are there for sharing.)"""
+        draw_batch() is there for sharing.)"""
         if fmt not in FORMATS:
             raise ValueError(f"a submission format is one of {', '.join(FORMATS)}")
         self._set_mode((MODE_SETUP,), (fmt != "pc_setup",))
@@ -1287,45 +1273,21 @@ class Raster:
     def indexed(self):
         """Whether triangles go as vertices in the vertex buffer and their
         indices (send_as("indexed")). A program that has vertices to share
-        then does better with load_vertices() and draw_indexed() than with
+        then does better with draw_batch() than with
         triangle()."""
         return self._indexed
-
-    def alloc_vertices(self, count):
-        """The first of `count` indices in a row that triangle() will not
-        take for its own vertices (it takes three for each triangle, round
-        and round all 256), for load_vertices()."""
-        if not 0 < count <= VTX_COUNT:
-            raise ValueError(f"1 to {VTX_COUNT} vertices")
-        first = self._next
-        self._next = (self._next + count) % VTX_COUNT
-        return first
-
-    def near_plane(self, distance):
-        """The distance from the eye that no vertex given to load_vertices()
-        is nearer than (1 at first): a vertex there is stored with
-        1/w = 2**31, one twice as far with half that. Vertices up to some
-        thousand times as far keep enough of 1/w (4,096 times: 19 bits).
-        Vertices loaded before are not changed: set it before the first."""
-        if distance <= 0:
-            raise ValueError("the near plane's distance is above 0")
-        self._near_plane = float(distance)
 
     def perspective_color(self, on=True):
         """The vertices' colours, and their alpha, in perspective, as the
         texture is: for large triangles seen at an angle, on which a colour
         otherwise moves against the texture, and a seam shows between two
         triangles. Off at first. It is for indexed triangles, from triangle()
-        in the "indexed" format or from draw_indexed(), that have colours and
+        in the "indexed" format or in a batch, that have colours and
         distances (`ws`), with or without texture; the others are drawn as
         ever. No clock a pixel; a triangle's setup takes some more.
 
         Returns whether it is on now: a design without it
-        (has_perspective_color(link)) goes on with linear colour.
-
-        Set it before load_vertices(): vertices without texture coordinates
-        that were loaded while it was off have no distance, and their
-        triangles stay linear."""
+        (has_perspective_color(link)) goes on with linear colour."""
         if on and self._has_persp_color is None:
             self._has_persp_color = has_perspective_color(self.link)      # (once: a question waits for all the drawing before it)
         self._persp_color = bool(on) and self._has_persp_color
@@ -1356,104 +1318,21 @@ class Raster:
         if self._vtx_addr != first:
             self.link.write(RAST_VTX_ADDR, first)
         self._block(RAST_VTX_DATA, [word for vert in verts for word in vertex_words(vert)])
-        self._loaded.update(((first + i) % VTX_COUNT, vert) for i, vert in enumerate(verts))
         self._vtx_addr = (first + len(verts)) % VTX_COUNT
 
-    def load_vertices(self, first, points, colors=None, uvs=None, ws=None, uvs2=None):
-        """Write vertices into the FPGA's vertex buffer, at indices `first`,
-        `first` + 1 and so on (after 255 comes 0). `points` are (x, y, z)
-        as for triangle(); `colors`, `uvs` and `ws`, if given, have one
-        entry for each: (red, green, blue), 0..255, or for all of them
-        (red, green, blue, alpha), see blend(); the texture
-        coordinates, (u, v) in texels; the distance from the eye, not nearer
-        than near_plane() says. A vertex stays as it is until it is written
-        again, and draw_indexed() draws triangles of them. `uvs2`, with
-        `uvs`: the texture coordinates in the second texture (see texture2()),
-        for a design that has two textures a pixel.
-
-        With `ws` (perspective), u and v are within 2,048 texels of 0: they
-        are not moved by whole textures here, as triangle() does it, since
-        a vertex has the same texture coordinates in all its triangles."""
-        points = list(points)
-        if any(given is not None and len(given) != len(points) for given in (colors, uvs, ws, uvs2)):
-            raise ValueError("one entry for each vertex")
-        if uvs is None:
-            uvs2 = None
-            if colors is None or not self._persp_color:
-                ws = None
-        if colors is not None:
-            check_colours(colors)
-        verts = []
-        for i, (x, y, z) in enumerate(points):
-            near = None
-            if ws is not None:
-                if ws[i] < self._near_plane:
-                    raise ValueError(f"a vertex at distance {ws[i]} is nearer than the near plane, {self._near_plane}")
-                near = round(Q_NEAR * self._near_plane / ws[i])
-            verts.append(make_vertex((round(x * SUB), round(y * SUB), round(z)),
-                                       [round(part) for part in colors[i]] if colors is not None else None,
-                                       [round(part * 256) / 256 for part in uvs[i]] if uvs is not None else None, near,
-                                       [round(part * 256) / 256 for part in uvs2[i]] if uvs2 is not None else None))
-        self._load_vertices(first, verts)
-
-    def draw_indexed(self, indices, topology="list", cull=None, color=0xFFFF):
-        """Draw indexed triangles: `indices` are the indices of vertices in
-        the vertex buffer, and `topology` says how they make triangles:
-        "list", every three are one; "strip", each with the two before it;
-        "fan", each with the first and the one before it. Returns how many.
-
-        What is drawn goes by the attributes that the vertices were loaded
-        with: colours, the texture, perspective, the second texture (if there
-        is one: see texture2()), each if all of them have it, and the
-        colours' alpha too. Without colours every triangle has `color`, 16 bits.
-
-        `cull`: "cw" or "ccw", for back-face culling: triangles with that
-        winding on the screen (clockwise or counter-clockwise, in the order
-        of their indices) are not drawn (for a strip, the winding of its
-        first triangle: every second one is turned over in a strip). For a
-        closed solid whose faces are all given with the same winding, that
-        is the faces on its far side."""
-        indices = [index % VTX_COUNT for index in indices]
-        triangles = primitives(indices, topology)
-        if not triangles:
-            return 0
-        missing = [index for index in indices if index not in self._loaded]
-        if missing:
-            raise ValueError(f"vertex {missing[0]} has not been loaded")
-        used = [self._loaded[index] for index in indices]
-        shade = all(vert.colour is not None for vert in used)
-        texture = all(vert.u is not None for vert in used)
-        near = all(vert.w is not None for vert in used)
-        persp_color = self._persp_color and shade and near
-        persp = (texture or persp_color) and near
-        two = texture and self._tex2_size is not None and all(vert.u2 is not None for vert in used)
-        mip = self._mip if texture and (self._tex_levels or two and self._tex2_levels) else None
-        if texture:
-            self._check_clamped([(vert.u / 65536, vert.v / 65536) for vert in used])
-        if two:
-            self._check_clamped([(vert.u2 / 65536, vert.v2 / 65536) for vert in used], self._tex2_clamp)
-        if not shade:
-            self._set(RAST_COLOR, color & M16)
-        self._set_mode((MODE_SHADE, MODE_TEXTURE, MODE_PERSP, MODE_MIP, MODE_TWO_TEXTURES, MODE_VERTEX_ALPHA, MODE_PERSP_COLOR),
-                       (shade, texture, persp, mip is not None, two, has_alpha([vert.colour for vert in used]), persp_color))
-        self._set(RAST_PRIM, PRIMS[topology] | {None: 0, "cw": PRIM_CULL, "ccw": PRIM_CULL | PRIM_CULL_CCW}[cull])
-        words = [index | (INDEX_RESTART if at == 0 else 0) for at, index in enumerate(indices)]
-        self._block(RAST_INDEX, words)
-        self.triangles += len(triangles)
-        self._drawn = self._drawn or self.morton
-        if self._pause:
-            self.sync()
-            time.sleep(self._pause)
-        return len(triangles)
-
-    def send_batch(self, rows, indices, topology="list", shade=False, texture=False, two=False, alpha=False, color=0xFFFF):
-        """Load up to 256 vertices and draw triangles of them, in perspective: the fast way, for a program that has its
+    def send_batch(self, rows, indices, topology="list", shade=False, texture=False, two=False, alpha=False, color=0xFFFF, persp=True, cull=None):
+        """Load up to 256 vertices and draw triangles of them: the fast way, for a program that has its
         vertices in numpy arrays. `rows` are rows of a vertex_table(), and `indices` count them from 0. `topology`: "list"; "strip" or
         "fan", where an index with INDEX_RESTART begins a new one (as the first does by itself). The vertices all have the attributes
         named: `shade`, colours (with `alpha`, that too), else `color` for all; `texture`; `two`, the second texture as well.
-        Nothing is culled. Returns how many triangles.
+        `persp`: in perspective, for which the rows have 1/w.
 
-        The vertex buffer is used round and round: what load_vertices() put there is lost."""
+        `cull`: "cw" or "ccw", for back-face culling by the FPGA: triangles with that
+        winding on the screen (clockwise or counter-clockwise, in the order
+        of their indices) are not drawn (for a strip, the winding of its
+        first triangle: every second one is turned over in a strip). Returns how many triangles, with those.
+
+        The vertex buffer is used round and round."""
         import numpy as np
         indices = np.array(indices, dtype=np.uint16)
         if not len(indices):
@@ -1463,16 +1342,16 @@ class Raster:
             raise ValueError(f"a batch has {VTX_COUNT} vertices at most, and its indices are of them")
         two = two and texture and self._tex2_size is not None
         mip = texture and self._mip is not None and (self._tex_levels or two and self._tex2_levels)
-        persp_color = self._persp_color and shade
+        persp_color = self._persp_color and shade and persp
+        persp = persp and (texture or persp_color)
         if not shade:
             self._set(RAST_COLOR, color & M16)
         self._set_mode((MODE_SHADE, MODE_TEXTURE, MODE_PERSP, MODE_MIP, MODE_TWO_TEXTURES, MODE_VERTEX_ALPHA, MODE_PERSP_COLOR),
-                       (shade, texture, texture or persp_color, mip, two, shade and alpha, persp_color))
-        self._set(RAST_PRIM, PRIMS[topology])
+                       (shade, texture, persp, mip, two, shade and alpha, persp_color))
+        self._set(RAST_PRIM, PRIMS[topology] | {None: 0, "cw": PRIM_CULL, "ccw": PRIM_CULL | PRIM_CULL_CCW}[cull])
         columns = [0, 1, 2]
-        for on, more in ((shade, TABLE_COLOUR), (texture, TABLE_UV), (texture or persp_color, TABLE_W), (two, TABLE_UV2)):
+        for on, more in ((shade, TABLE_COLOUR), (texture, TABLE_UV), (persp, TABLE_W), (two, TABLE_UV2)):
             columns += more if on else ()
-        self._loaded.clear()
         if self._vtx_addr != self._next:
             self.link.write(RAST_VTX_ADDR, self._next)
         self._block_of(RAST_VTX_DATA, rows[:, columns].ravel())
@@ -1483,7 +1362,43 @@ class Raster:
         triangles = len(words) // 3 if topology == "list" else len(words) - 2 * int(np.count_nonzero(words & INDEX_RESTART))
         self.triangles += triangles
         self._drawn = self._drawn or self.morton
+        if self._pause:
+            self.sync()
+            time.sleep(self._pause)
         return triangles
+
+    def draw_batch(self, points, indices, topology="list", colors=None, uvs=None, ws=None, uvs2=None, cull=None, color=0xFFFF):
+        """Draw triangles that share vertices, from lists: up to 256 `points`, (x, y, z)
+        as for triangle(), and `indices` that count them from 0, for a `topology` as in send_batch().
+        `colors`, `uvs`, `ws` and `uvs2`, if given, have one
+        entry for each point: (red, green, blue), 0..255, or for all of them
+        (red, green, blue, alpha), see blend(); the texture
+        coordinates, (u, v) in texels; the distance from the eye, for perspective; the coordinates in the second texture (see texture2()). Without
+        `colors` every triangle has `color`, 16 bits. `cull`: see send_batch(). Returns how many triangles.
+
+        With `ws`, u and v are within 2,048 texels of 0: they
+        are not moved by whole textures here, as triangle() does it, since
+        a vertex has the same texture coordinates in all its triangles."""
+        import numpy as np
+        points, count = np.array(points, float).reshape(-1, 3), len(points)
+        if any(given is not None and len(given) != count for given in (colors, uvs, ws, uvs2)):
+            raise ValueError("one entry for each vertex")
+        if not count:
+            return 0
+        if colors is not None:
+            check_colours(colors)
+        alpha = colors is not None and len(colors[0]) == 4
+        two = uvs is not None and uvs2 is not None and self._tex2_size is not None
+        if uvs is not None:
+            self._check_clamped(uvs)
+        if two:
+            self._check_clamped(uvs2, self._tex2_clamp)
+        shades = np.zeros((count, 4))
+        if colors is not None:
+            shades[:, :len(colors[0])] = colors
+        table = vertex_table(points, None if ws is None else np.array(ws, float), np.array(uvs, float) if uvs is not None else np.zeros((count, 2)),
+                             np.array(uvs2, float) if two else np.zeros((count, 2)), shades, np.array([0]))
+        return self.send_batch(table, indices, topology, colors is not None, uvs is not None, two, alpha, color, ws is not None, cull)
 
     def texture(self, base, size=None, filter=None, levels=False, format="rgb565", clamp=False):
         """Draw textured triangles with a Texture (from Textures), or with
@@ -1915,11 +1830,11 @@ class Raster:
         coordinates in the second texture, (u, v) in texels of that: see
         texture2().
 
-        `cull`: "cw" or "ccw", for back-face culling, as in draw_indexed():
+        `cull`: "cw" or "ccw", for back-face culling, as in send_batch():
         a triangle whose vertices a, b, c go that way round on the screen
         (clockwise or counter-clockwise) is not drawn. It is decided here,
         in every submission format, and a culled triangle is not sent: the
-        FPGA culls only what draw_indexed() gives it, since any other
+        FPGA culls only what send_batch() gives it, since any other
         triangle reaches it with its vertices sorted from top to bottom.
         Returns whether the triangle was sent."""
         verts = [(round(x * SUB), round(y * SUB), round(z)) for x, y, z in (a, b, c)]
@@ -1969,11 +1884,21 @@ class Raster:
                 uvs = list(zip(us, vs)) if uvs else None
                 if uvs2 is not None:
                     uvs2 = list(zip(*persp_vertices(uvs2, ws, self._tex2_wrap())[:2]))
-            self._load_vertices(self._next, [make_vertex(verts[i], colors[i] if colors is not None else None,
+            if colors is None:
+                self._set(RAST_COLOR, color & M16)
+            first = self._next
+            self._load_vertices(first, [make_vertex(verts[i], colors[i] if colors is not None else None,
                                                 uvs[i] if uvs is not None else None, near[i],
                                                 uvs2[i] if uvs2 is not None else None) for i in range(3)])
-            self.draw_indexed(range(self._next, self._next + 3), color=color)
-            self._next = (self._next + 3) % VTX_COUNT
+            self._set_mode((MODE_MIP,), (mip is not None,))
+            self._set(RAST_PRIM, PRIMS["list"])
+            self._block(RAST_INDEX, [(first + at) % VTX_COUNT | (0 if at else INDEX_RESTART) for at in range(3)])
+            self._next = (first + 3) % VTX_COUNT
+            self.triangles += 1
+            self._drawn = self._drawn or self.morton
+            if self._pause:
+                self.sync()
+                time.sleep(self._pause)
             return True
         if colors is None:
             self._set(RAST_COLOR, color & M16)
@@ -2226,9 +2151,7 @@ def draw_quad(r, verts, uvs, perspective=True, colors=None):
     points = [project(vert, r.width, r.height) for vert in verts]
     ws = [vert[2] for vert in verts]
     if r.indexed:
-        first = r.alloc_vertices(4)
-        r.load_vertices(first, points, uvs=uvs, ws=ws if perspective else None, colors=colors)
-        return r.draw_indexed(range(first, first + 4), "fan")
+        return r.draw_batch(points, range(4), "fan", colors, uvs, ws if perspective else None)
     for i, j, k in ((0, 1, 2), (0, 2, 3)):
         more = {"ws": [ws[m] for m in (i, j, k)]} if perspective else {}
         if colors:
@@ -2324,9 +2247,7 @@ def draw_frieze(r, size, perspective=True, slide=0.0, far=9.5, bottom=2.3, top=3
     uvs = [(slide, 0), (slide + texels, 0), (slide + texels, height), (slide, height)]
     if r.indexed:        # (in the vertex buffer a vertex's u is not moved by whole textures for it: that is done here)
         uvs = [(u - slide // width * width, v) for u, v in uvs]
-        first = r.alloc_vertices(4)
-        r.load_vertices(first, [project(c, r.width, r.height) for c in verts], uvs=uvs, ws=[far] * 4 if perspective else None)
-        return r.draw_indexed(range(first, first + 4), "fan")
+        return r.draw_batch([project(c, r.width, r.height) for c in verts], range(4), "fan", uvs=uvs, ws=[far] * 4 if perspective else None)
     for i, j, k in ((0, 1, 2), (0, 2, 3)):
         more = {"ws": [far] * 3} if perspective else {}
         r.triangle(*(project(verts[m], r.width, r.height) for m in (i, j, k)), uvs=[uvs[m] for m in (i, j, k)], **more)
@@ -2384,10 +2305,8 @@ def draw_floor(r, texture, perspective=True, level=-2.6, near=5.2, far=20.0, rep
     verts = [(-half(near), level, near), (half(near), level, near), (half(far), level, far), (-half(far), level, far)]
     uvs = [(x * texture / repeat, -(z + slide % repeat) * texture / repeat) for x, _y, z in verts]
     if r.indexed:        # four vertices in the vertex buffer, and a fan of their indices
-        first = r.alloc_vertices(4)
-        r.load_vertices(first, [project(c, r.width, r.height) for c in verts], uvs=uvs,
-               ws=[z for _x, _y, z in verts] if perspective else None, colors=light)
-        return r.draw_indexed(range(first, first + 4), "fan")
+        return r.draw_batch([project(c, r.width, r.height) for c in verts], range(4), "fan", light, uvs,
+                            [z for _x, _y, z in verts] if perspective else None)
     for i, j, k in ((0, 1, 2), (0, 2, 3)):
         more = {"ws": [verts[m][2] for m in (i, j, k)]} if perspective else {}
         if light:
@@ -2490,17 +2409,15 @@ def draw_solid(r, shape, colour, size, centre, angles, smooth=True, round_=False
         whole = mesh and len(kept) < len(listed)
         if mesh and not whole:
             kept, tris = numbered([face for face in listed if not face[3]])
-        first = r.alloc_vertices(len(kept))
-        r.load_vertices(first, [point for point, _colour, _uv, _w in kept],
-               colors=[colour for _point, colour, _uv, _w in kept] if smooth else None,
-               uvs=[uv for _point, _colour, uv, _w in kept] if texture else None,
-               ws=[w for _point, _colour, _uv, w in kept] if texture and perspective else None)
-        if smooth:      # one list; of a whole mesh's faces, those of the far side have the other winding
-            r.draw_indexed([first + place for three, _colour in tris for place in three],
-                   cull=("ccw" if clockwise else "cw") if whole else None)
-        else:           # a colour for each face: each a list of its own
-            for three, colour in tris:
-                r.draw_indexed([first + place for place in three], color=colour)
+        # With colours at the vertices one batch; else a colour for each face, and each a batch of its own.
+        for faces_, colour in ([(tris, 0xFFFF)] if smooth else [([face], face[1]) for face in tris]):
+            places = [place for three, _colour in faces_ for place in three]
+            used = kept if smooth else [kept[place] for place in places]
+            r.draw_batch([point for point, _colour, _uv, _w in used], places if smooth else range(3),
+                         colors=[colour for _point, colour, _uv, _w in used] if smooth else None,
+                         uvs=[uv for _point, _colour, uv, _w in used] if texture else None,
+                         ws=[w for _point, _colour, _uv, w in used] if texture and perspective else None,
+                         cull=("ccw" if clockwise else "cw") if whole else None, color=colour)       # (of a whole mesh's faces, those of the far side have the other winding)
     return drawn
 
 
@@ -2960,23 +2877,21 @@ def check(link, rounds, seed=1, screen=False, slow=None, fmt=None):
             elif persp_color and pick < 0.58:
                 r.perspective_color(rng.random() < 0.7)
             elif fmt == "indexed" and rng.random() < 0.25:
-                # Vertices that triangles share: loaded once, with any of
+                # A batch of vertices that triangles share, with any of
                 # colours, texture coordinates and distances, and drawn
                 # as a list, a strip or a fan of their indices, any indices;
                 # some with one winding culled.
                 count = rng.randint(3, 12)
-                first = r.alloc_vertices(count)
                 has = rng.randrange(8)
                 parts = 4 if vertex_alpha and rng.random() < 0.5 else 3
-                r.load_vertices(first, [(rng.uniform(-width / 4, 1.25 * width), rng.uniform(-height / 4, 1.25 * height),
-                                rng.randrange(65536)) for _ in range(count)],
-                       colors=[[rng.randrange(256) for _ in range(parts)] for _ in range(count)] if has & 1 else None,
-                       uvs=[(rng.uniform(-100, 100), rng.uniform(-100, 100)) for _ in range(count)] if has & 2 else None,
-                       ws=[rng.uniform(1.0, 8.0) for _ in range(count)] if has & 4 else None,
-                       uvs2=[(rng.uniform(-60, 60), rng.uniform(-60, 60)) for _ in range(count)]
-                       if two_textures and has & 2 and rng.random() < 0.6 else None)
-                r.draw_indexed([first + rng.randrange(count) for _ in range(rng.randint(3, 14))], rng.choice(["list", "strip", "fan"]),
-                       rng.choice([None, None, "cw", "ccw"]), color=rng.getrandbits(16))
+                r.draw_batch([(rng.uniform(-width / 4, 1.25 * width), rng.uniform(-height / 4, 1.25 * height), rng.randrange(65536)) for _ in range(count)],
+                             [rng.randrange(count) for _ in range(rng.randint(3, 14))], rng.choice(["list", "strip", "fan"]),
+                             colors=[[rng.randrange(256) for _ in range(parts)] for _ in range(count)] if has & 1 else None,
+                             uvs=[(rng.uniform(-100, 100), rng.uniform(-100, 100)) for _ in range(count)] if has & 2 else None,
+                             ws=[rng.uniform(1.0, 8.0) for _ in range(count)] if has & 4 else None,
+                             uvs2=[(rng.uniform(-60, 60), rng.uniform(-60, 60)) for _ in range(count)]
+                             if two_textures and has & 2 and rng.random() < 0.6 else None,
+                             cull=rng.choice([None, None, "cw", "ccw"]), color=rng.getrandbits(16))
             else:
                 spread = rng.choice([1.0, 1.0, 3.0])   # some reach far outside the surface
                 tri = [(rng.uniform(-spread * width / 2, (1 + spread / 2) * width),

@@ -1,55 +1,43 @@
 ---
 title: Inside the rasteriser - a pixel's way from the parameter list to the memory (clk_sys, 83.3 MHz)
+config:
+  flowchart:
+    wrappingWidth: 340
 ---
 flowchart TB
-    bus(["register bus"]) --> regs["rast_regs<br/>mode, surface, colour; depth,<br/>blend and alpha test state;<br/>parameter list, 62 words;<br/>six counters"]
-    regs --> rows["rows (in rast_engine)<br/>2 x rast_edge: the long edge and<br/>the short edge of the moment;<br/>4 clocks per row"]
-    rows --> walk["the walk<br/>one pixel per clock along the row<br/>(trilinear: each pixel twice);<br/>waits while 64 pixels are between<br/>here and the memory"]
-    walk --> attr["9 x rast_attr<br/>depth, red, green, blue,<br/>S = u/w, T = v/w, Q = 1/w:<br/>one addition each per pixel"]
-    attr --> s0["stage 0<br/>the pixel leaves the walk, with<br/>its number on the surface: row<br/>after row, or in Morton order;<br/>the stages never wait"]
+    list(["parameter list<br/>(setup.svg) and the state<br/>registers, in rast_regs"])
+    list -->|"edges, start values,<br/>gradients"| rows["rows<br/>2 x rast_edge: the long edge and<br/>the short edge of the moment;<br/>4 clocks per row"]
+    rows --> walk["the walk<br/>one pixel per clock along the row, inside the<br/>scissor rectangle; 10 x rast_attr: depth, red, green,<br/>blue, alpha, S, T, S2, T2, Q, one addition each"]
 
-    subgraph persp["rast_persp: u = S / Q, v = T / Q, and which mip level of the texture"]
-        norm["stages 0, 1<br/>count Q's leading zeros;<br/>shift Q, S, T left by them"]
-        recip["stages 2 to 17: rast_recip<br/>2^31 / (upper 16 bits of Q),<br/>one digit per clock"]
-        lod["stages 2 to 4, then waiting<br/>mip level: the LOD base<br/>plus 2 x the zeros, less Q's<br/>next bits; 0 .. the last there is.<br/>Second visit: the level after;<br/>and the sixteenths left over"]
-        mul["stage 18<br/>S and T times the reciprocal:<br/>2 multiplier blocks"]
-        shift["stage 19<br/>u, v shifted right by the level:<br/>now in that level's texels"]
+    subgraph early["the depth test comes first: a hidden pixel costs one clock and no texels"]
+        test{{"stages F1 to F5<br/>does the pixel's depth pass<br/>against the buffer's?"}}
+        depth[("rast_depth<br/>76,800 x 16 bits,<br/>75 block RAMs")]
+        depth -->|"stored<br/>depth"| test
     end
+    walk --> test
+    test -->|"no"| hidden(["dropped"])
+    test -->|"yes"| ahead["ahead, a FIFO<br/>the walk runs in front of the visits.<br/>One visit per pixel; one more for<br/>trilinear, one or two more<br/>for a second texture"]
 
-    s0 -->|"S, T, Q"| norm --> recip --> mul --> shift
-    norm -->|"zeros, Q's bits"| lod -->|level| shift
-    shift --> s21["stages 20, 21<br/>which texel: less half a texel<br/>if filtered, wrapped at the<br/>level's size"]
-    s21 --> queue["stages 22 to 24: rast_queue<br/>64 pixels; the one place where<br/>pixels wait. Keeps each until the<br/>cache has answered it"]
-    queue --> where["stages 25, 26<br/>the 4 texels' places in the memory<br/>(Morton order, as far as the<br/>shorter side goes):<br/>block of 64 words, word in it"]
-    where -->|"4 blocks, 4 words"| cache["stages 27 to 29: rast_cache<br/>1024 blocks of 64 words;<br/>4 memories by the address's<br/>lowest 2 bits; 68 block RAMs"]
-    cache -->|"4 texels"| mix["stages 30 to 32<br/>put in order; widened by the<br/>texel format (565, 1555, 4444)<br/>to colour and alpha; bilinear filter<br/>by the fractions of u and v"]
+    ahead -->|"S, T, Q"| persp["stages 0 to 20: rast_persp, rast_recip<br/>u = S / Q, v = T / Q; the mip level, from<br/>the triangle LOD, the LOD bias and Q"]
+    ahead -->|"colour, alpha, Q"| pcol["stages 0 to 21: rast_persp_color<br/>colour and alpha, divided by Q<br/>if they are in perspective"]
+    persp --> s21["stage 21<br/>which texel; wrapped or<br/>clamped at the level's size"]
+    s21 --> queue["stages 22 to 24: rast_queue, 64 places<br/>the one place where pixels wait: each stays<br/>until the cache has answered it"]
+    pcol --> queue
+    queue --> where["stages 25, 26<br/>the places of the 4 texels<br/>in the memory (Morton order)"]
+    where --> cache["stages 27 to 29: rast_cache<br/>1024 blocks of 64 words; split in<br/>two halves with two textures"]
     cache -.->|"not here: these pixels again,<br/>when the block is fetched"| queue
-    mix --> both["stage 33<br/>trilinear: a pixel's first<br/>visit leaves its colour and ends;<br/>the second is mixed with it,<br/>by the sixteenths"]
-    both --> lit["stage 34<br/>times the pixel's colour;<br/>alpha: the constant alpha<br/>times the texture's.<br/>Stage 35: the alpha test"]
-    lit --> fogged["stages 35, 36<br/>towards the fog's colour,<br/>as far as rast_fog says<br/>for the depth (a table of 64)"]
-    fogged --> cmp{{"stage 38<br/>depth test: does the pixel pass<br/>against the depth buffer's value?<br/>And did it pass the alpha test?"}}
-    cmp -->|"yes: address, colour,<br/>alpha, dither number"| fifo["stage 39<br/>FIFO, 64 pixels"]
-    fifo --> blend["rast_blend<br/>with alpha blending: read what is there<br/>(the pixel waits in a FIFO), mix<br/>by the pixel's alpha;<br/>dither, cut to 16 bits;<br/>a FIFO of finished pixels.<br/>Reads in runs, then writes in runs"]
-    blend ==>|"writes; reads for blending"| pipe["pipe_reg"] ==> mem(["memory:<br/>port 4 of mem_arbiter"])
-    cache ==>|"fetch: 64 reads, which<br/>go before the pixels"| pipe
-    mem ==>|"what is there"| blend
-    mem ==>|"the block's words"| cache
-
-    s0 -->|"address, depth, colour,<br/>dither number"| wait["stages 1 to 21<br/>the rest of the pixel<br/>waits alongside"]
-    wait --> queue
-    queue -->|"colour, at stage 33"| lit
-    queue -->|"place, at stage 35"| depth["stages 35 to 37: rast_depth<br/>depth buffer, 76,800 x 16 bits;<br/>75 block RAMs"]
-    depth <-->|"stored depth;<br/>the new one, if nearer"| cmp
-    queue -->|"depth, address"| cmp
-
-    regs -->|"start values<br/>and gradients"| attr
-    regs -->|"the LOD base"| lod
-    regs -->|"where the texture is, its size;<br/>'flush'"| cache
-    regs -->|"blend state: on, additive;<br/>dithering"| blend
-    regs -->|"texel format"| mix
-    regs -->|"constant alpha; alpha test:<br/>reference value, compare function"| lit
+    cache -->|"4 texels"| filter["stages 30 to 33<br/>widen by the texel format; bilinear;<br/>trilinear: mixed with the visit before"]
+    filter --> two["stages 34 to 36<br/>two textures: their colours combined<br/>(modulate, 2x, add, add signed, mix)"]
+    two --> comb["stages 37 to 39<br/>with the pixel's own colour (modulate, 2x,<br/>add, add signed, decal); the alphas'<br/>product: constant, vertex, texture"]
+    queue -->|"own colour<br/>and alpha"| comb
+    comb --> fog["stages 40, 41<br/>the alpha test; towards the fog's colour,<br/>as far as rast_fog says for the depth"]
+    fog -->|"passed: stage 42"| fifo["FIFO, 64 pixels<br/>address, colour, alpha,<br/>dither number"]
+    fog -->|"passed:<br/>the new depth"| depth
+    fifo --> blend["rast_blend<br/>blending: reads what is there and mixes<br/>(alpha, additive, multiplying, premultiplied);<br/>dither; cut to RGB565. Reads and<br/>writes take turns in runs"]
+    blend <==>|"pixels"| mem(["memory:<br/>port 4 of mem_arbiter,<br/>through a pipe_reg"])
+    cache <==>|"fetch: 64 words,<br/>before the pixels"| mem
 
     classDef sysd fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
     classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
-    class regs,rows,walk,attr,s0,wait,norm,recip,lod,mul,shift,s21,queue,where,cache,mix,both,lit,fogged,cmp,fifo,blend,depth,pipe sysd
-    class bus,mem ext
+    class rows,walk,test,depth,ahead,persp,pcol,s21,queue,where,cache,filter,two,comb,fog,fifo,blend sysd
+    class list,mem,hidden ext

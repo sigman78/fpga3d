@@ -41,7 +41,7 @@ with open_link(args) as link:
     link.mem_write(AT + W * H + 4096, raster.texture_words(raster.texture_tiles(64)))
     at = lambda i, j: j * N + i
     tris = [t for j in range(N - 1) for i in range(N - 1) for t in ((at(i, j), at(i + 1, j), at(i, j + 1)), (at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)))]
-    strips = [[at(i, j + k) for i in range(N) for k in (0, 1)] for j in range(N - 1)]
+    strips = [at(i, j + k) | (0 if i or k else raster.INDEX_RESTART) for j in range(N - 1) for i in range(N) for k in (0, 1)]
     for what in (("depth",), ("shade",), ("shade", "texture"), ("shade", "texture", "persp", "levels")):
         pts, cols, uvs, ws = grid(what)
         r.texture(AT + W * H + 4096, 64, filter=True, levels="levels" in what)
@@ -62,12 +62,8 @@ with open_link(args) as link:
                         r.triangle(pts[a], pts[b], pts[c], **more)
                     count += len(tris)
                 else:
-                    r.load_vertices(0, pts, cols, uvs, ws)
-                    if how == "indexed list":
-                        count += r.draw_indexed([n for t in tris for n in t])
-                    else:
-                        for strip in strips:
-                            count += r.draw_indexed(strip, "strip")
+                    indices, topology = ([n for t in tris for n in t], "list") if how == "indexed list" else (strips, "strip")
+                    count += r.draw_batch(pts, indices, topology, cols, uvs, ws)
             r.sync()
             seconds = time.perf_counter() - t0
             stats = r.stats()

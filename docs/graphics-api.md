@@ -48,10 +48,10 @@ A capability that the design on the board lacks is `missing` there, whatever the
 
 | Feature | Answer | Item | What is done |
 | --- | --- | --- | --- |
-| `topology.triangles` | native | GEO-02 | lists, strips, fans; convex polygons and quads as fans |
+| `topology.triangles` | native | GEO-02 | lists and strips, with or without indices; quads and polygons: mesh.polygons makes triangles of them |
 | `topology.lines` | pc | GEO-06 | drawn as thin rectangles; of any width |
 | `topology.points` | pc | GEO-06 | drawn as squares, or as sprites |
-| `fill.lines` | pc | GEO-06 | the edges of the polygons, drawn as lines |
+| `fill.lines` | pc | GEO-06 | the edges of the triangles, drawn as lines |
 | `index.any` | pc | GEO-09 | indices of any size: the PC cuts the mesh into parts of 256 vertices, which share them |
 | `vertex.program` | pc | GEO-21 | a Python function over all the vertices of a draw |
 | `cull` | pc | GEO-14 | what is turned away is not sent |
@@ -108,7 +108,9 @@ lights, is the additive mode with all alphas left out.
 - **A vertex program is a Python function** over all vertices of a draw at once. It costs nothing to have one while the PC does this work, and it does what would else need features of
   its own: lighting, moving water, a monster between two of its poses.
 - **OpenGL's clip space** (z from -w to w), for a layer of OpenGL 1.1 that a real game could draw through. That layer comes on top of this and is not here.
-- **`convex_polygons` is a topology** (OpenGL's old polygons). A wall of eight corners is clipped once, not six times.
+- **Triangle lists and strips, lines and points, and no quads, fans or polygons**, as in WebGPU. `mesh.polygons` makes triangles of polygons, and says which belong to one flat face, so that a wall of eight corners is clipped once and not six times.
+- **Indices are 16 or 32 bits without sign.** The highest number starts a strip anew.
+- **`fill="lines"` draws the edges of each triangle**, also those between two triangles of one face.
 - **A texture or a buffer cannot be written within a pass**, which draws only when it ends. A new texture can be made.
 
 ## Meshes
@@ -116,7 +118,7 @@ lights, is the additive mode with all alphas left out.
 - **A vertex that several triangles use is worked out and sent once**, if the indices say so, or a strip does. Nothing is compared while drawing. `mesh.weld` makes one of equal vertices, and `mesh.optimize` puts the triangles in an order in
   which neighbours follow each other; both are for loading a mesh, not for a frame.
 - **`create_buffer(indices, faces=...)`** says which triangles in a row are one flat convex face, as `mesh.polygons` makes them. It is a hint: they are culled and clipped as one, and the picture stays the same but for rounding.
-- **One draw is one surface:** it gets one filter with `mip="auto"`, and one sharpness with `anisotropy`. Several draws in a `multi_draw` with the same number in `groups` are one surface too.
+- **With `mip="auto"` or `anisotropy`, the library chooses once for each draw call, not once for each triangle:** whether to filter between two mip levels, and how much sharper to draw what is seen obliquely. It looks at all triangles of the draw that are in view. So a floor made of many triangles has no seams between them. Draws of a `multi_draw` with the same number in `groups` are chosen for together.
 - How it works, and what it brings: `draw-calls.md`.
 
 ## Not done
