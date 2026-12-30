@@ -396,7 +396,7 @@ into a texture.
 
 Asked for by the user on 2026-12-20, as a first step towards sending triangles as vertices ("x, y,
 z, colour, u, v, w" each, triangle setup in the FPGA; then strips): **a study of the setup's
-arithmetic without exact fractions** (`sim/models/setup_study.py`,
+arithmetic without exact fractions** (`sim/models/setup_study.py`, deleted on 2026-12-30, still in commit `7cab9b1`;
 `docs/hist/2026-12-20-setup-without-fractions.md`). Done: 64-bit floating point gives the exact
 words (0 of 100,000 triangles around the screen differ; 7.7 times faster in Python); fixed point on
 per-vertex attributes of 16.16, with a 64 by 32 bit division or a 32-bit reciprocal of the area and

@@ -1,6 +1,6 @@
 # Attribute setup with a reciprocal: a study before any work
 
-*2026-12-21. A study in Python (`sim/models/recip_study.py`). Nothing in the design changed.*
+*2026-12-21. A study in Python (`sim/models/recip_study.py`, deleted on 2026-12-30, still in commit `7cab9b1`). Nothing in the design changed.*
 
 ## The question
 

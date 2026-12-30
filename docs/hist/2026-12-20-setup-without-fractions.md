@@ -1,6 +1,6 @@
 # A spike: triangle setup without exact fractions
 
-*2026-12-20 · a study, nothing in the design changed · `sim/models/setup_study.py`*
+*2026-12-20 · a study, nothing in the design changed · `sim/models/setup_study.py` (deleted on 2026-12-30, still in commit `7cab9b1`)*
 
 The PC works a triangle's parameter words out with exact fractions: right to the last bit, 150
 microseconds a triangle, and numbers up to 98 bits long. The plan on the table is to send

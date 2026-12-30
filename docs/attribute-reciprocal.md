@@ -1,6 +1,6 @@
 # Attribute setup with a reciprocal: design
 
-*Note of 2026-12-30: with version 3 of the registers every triangle comes from the vertex buffer, and `RAST_PARAM`, `RAST_MODE` bit 11 and the formats `pc_setup` and `unindexed` are gone (`draw-calls.md`, step 2). The arithmetic is as described here; `sim/models/recip_study.py` runs with the library of commit `7cab9b1`.*
+*Note of 2026-12-30: with version 3 of the registers every triangle comes from the vertex buffer, and `RAST_PARAM`, `RAST_MODE` bit 11 and the formats `pc_setup` and `unindexed` are gone (`draw-calls.md`, step 2). The arithmetic is as described here; `sim/models/recip_study.py` was deleted the same day, since it runs only with the library of commit `7cab9b1`, where it can still be found.*
 
 *2026-12-21. A design, written before any model or hardware ("go with the reciprocal, write the
 design first"). Three things in it were the user's to decide; each had a recommendation, and
