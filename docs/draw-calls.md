@@ -126,7 +126,7 @@ Each says: triangles, vertices and bytes a triangle, batches, the PC's time, and
 - Cutting: every triangle once, in its order, never over 256 vertices; for random meshes and all the workloads.
 - Each limit in the table of loose triangles has a test on either side of it.
 - Deliberate faults, as for the other modules.
-- Goals: at most 25.8 and 9.8 ms in the table above, and no more of the PC's time than today (10.0 ms to prepare the heaviest view, 2.8 in the mean). The last is not certain: the scratch copy took 13.4 and 3.6, but it still ran the vertex stage for each corner.
+- Goals: at most 25.8 and 9.8 ms in the table above, and no more of the PC's time than today (10.0 ms to prepare the heaviest view, 2.8 in the mean). The last is not certain: the scratch copy took 13.4 and 3.6, because walls as triangles have more corners to clip, cull and turn into words. Sending has to be watched as well (10.5 and 3.2 ms today, without the link): the scratch copy took 25 and 8.3, since it found equal vertices by comparing whole rows. The design knows them by their index, which is far cheaper; the workloads report preparing and sending apart.
 
 ## The order of the work
 
