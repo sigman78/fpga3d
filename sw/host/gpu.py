@@ -650,6 +650,7 @@ class Pass:
         started = time.perf_counter()
         work = self._prepare([draw for draw in self.draws])
         prepared = time.perf_counter()
+        self.device._first_word = self.device._first_word or prepared
         triangles, vertices, words = self._send(*work[1:]) if work[1] is not None else (0, 0, 0)
         return Stats(len(self.draws), *work[0], triangles, vertices, words, prepared - started, time.perf_counter() - prepared)
 
@@ -997,9 +998,26 @@ LINE_MS = 800 / 25000                        # of the screen: 525 of them are a 
 REFRESH_MS = 525 * LINE_MS                   # the picture's first line comes 35 lines later, and its middle 240 after that.
 TOP_MS, MIDDLE_MS = 35 * LINE_MS, 275 * LINE_MS
 
-Presented = collections.namedtuple("Presented", "sent drawn ended counters refresh")
-Presented.__doc__ = """When all was sent, when it was drawn, and when present() returned (time.perf_counter); the FPGA's counters since the last time; and when the refresh
-begins that has the picture (or began): TOP_MS later its first line is sent to the monitor, MIDDLE_MS later the middle one."""
+SURE_MS = 1.0                                # how far the time of a refresh, as Device knows it, may be off
+# A frame that begins early is meant to be drawn so long before its refresh: frames are not all alike. With 2 ms the Quake ride had 3.5% of its frames late, for one in ten
+# takes 3 ms longer than the one before it; and with more than 5 the lag grows; up to SURE_MS of it may not be there (docs/hist/2026-12-30-frames-side-by-side.md).
+SPARE_MS = 4.0
+EDGE_LASTS_S = 5.0                           # for so long a refresh that was seen says when the others are: the two clocks differ by up to 0.1 ms a second
+# From the first word of a frame's drawing until it is drawn takes as long as the rasteriser is busy, and so much more: for each frame, and for each kilobyte.
+# (The FT232H link; 3,900 frames of the Quake 2 level, 98% of them within 0.6 ms.)
+IDLE_MS, IDLE_MS_KB = 0.9, 0.03
+
+
+class Presented:
+    """What present() returns: when all was `sent`, when it was `drawn`, and when present() returned, `ended` (time.perf_counter); `held`, for how many seconds
+    it held the picture back before it was sent; the FPGA's `counters` since the last time; and when the `refresh` begins that has the picture (or
+    began): TOP_MS later its first line is sent to the monitor, MIDDLE_MS later the middle one.
+
+    `waited`: whether present() waited for the drawing. If not, `drawn`, `counters` and `refresh` are None until the next present(), or Device.finish()."""
+
+    def __init__(self):
+        self.sent = self.drawn = self.ended = self.counters = self.refresh = None
+        self.held, self.waited = 0.0, True
 
 
 class Device:
@@ -1012,6 +1030,11 @@ class Device:
         self._before = -1                     # FRAMES when the last picture was shown
         self._edge = None                     # a value of FRAMES, and when it began
         self._seen = None                     # the last value of FRAMES that was read, and when
+        self._on_its_way = None               # a frame that is being drawn: its Presented, and what gives FRAMES and the counters
+        self._first_word = None               # when the drawing of this frame began to be sent
+        self._bytes = 0                       # link.sent when the last picture was shown
+        self._free = 0.0                      # when the FPGA had drawn all but this frame
+        self._took = collections.deque(maxlen=2)     # how long the last frames took from there, in seconds
         self.gfx = Gfx(link, base, width, height)
         self.raster = raster.Raster(link, base, width, height, fmt)
         self.has = raster.capabilities(link).has
@@ -1125,18 +1148,40 @@ class Device:
         self.raster.make_levels(texture.native)
 
     def present(self, began=None):
-        """Show the page that was drawn, and go on to the next one. Returns, with Presented, when that is off the screen.
+        """Show the page that was drawn, and go on to the next one. Returns, with Presented, when the next frame can begin.
 
-        `began` (time.perf_counter): when the frame was begun. One that is done before the next refresh of the screen begins waits for it, and then the next one begins: the least lag. One
-        during which a refresh began does not wait, or it would be seen for two or three whole refreshes; that is what a third page is for. (How long it took does not matter: a
-        frame of 16 ms that began a millisecond after a refresh is too late for the next one.)"""
+        `began` (time.perf_counter): when this frame was begun. If it is drawn before the next refresh of the screen begins, this waits for that refresh, and then the next
+        frame begins: the least lag. One during which a refresh began does not wait, or it would be seen for two or three whole refreshes; that is what a third
+        page is for. (How long it took does not matter: a frame of 16 ms that began a millisecond after a refresh is too late for the next one.)
+
+        Frames that take longer than a refresh begin while the one before is still drawn (over a link that has ask(), with three pages, and with `began`): so early that they are drawn
+        SPARE_MS before the refresh after its, if they take as long as this one did, and at the earliest when this one is sent. Such a picture is on the
+        screen for one refresh at least: the next one is held back for that."""
         self._between_passes("a picture is shown")
+        done, entered = Presented(), time.perf_counter()
+        before = self.finish()
+        if before is not None and before.refresh is not None:
+            # The page for the frame after this one is free when the picture before this one is on the screen; and shown sooner, this one would take its place.
+            self._sleep_until(before.refresh + SURE_MS / 1000)
+        done.held = time.perf_counter() - entered
         self.gfx.show(self.base + self.page * self.width * self.height)
         self.link.flush()
-        sent = time.perf_counter()
+        done.sent = time.perf_counter()
+        first_word, self._first_word = self._first_word or done.sent, None
+        kilobytes, self._bytes = (getattr(self.link, "sent", 0) - self._bytes) / 1000, getattr(self.link, "sent", 0)
+        self.page = (self.page + 1) % self.pages
         # The answer to a read comes when everything before it is done.
-        names = raster.COUNTERS
-        frame, *counted = self.link.read_many([FRAMES] + [raster.RAST_COUNTERS + 4 * n for n in range(len(names))])
+        addrs = [FRAMES] + [raster.RAST_COUNTERS + 4 * n for n in range(len(raster.COUNTERS))]
+        begin = self._early(began, first_word) if self.pages >= 3 and hasattr(self.link, "ask") else None
+        look = begin is not None and done.sent - self._edge[1] > EDGE_LASTS_S     # this one waits, to see a refresh begin
+        if begin is not None and not look:
+            self._on_its_way = done, self.link.ask(addrs), first_word, kilobytes
+            self.raster.clear_stats()
+            self.link.flush()
+            self._sleep_until(begin)
+            done.waited, done.ended = False, time.perf_counter()
+            return done
+        frame, *counted = self.link.read_many(addrs)
         drawn = time.perf_counter()
         # At each start of a refresh the picture shown last gets on the screen. The next page of three is the one from before the last two: it is off the
         # screen once there has been a refresh since the last but one was shown.
@@ -1144,22 +1189,66 @@ class Device:
         # just missed it. After a pause (a frame begun long after the last look at FRAMES) that has to do.
         if began is None or self._edge is None:
             quick = True
-        elif began - self._seen[1] < 0.002:
+        elif self._seen is not None and began - self._seen[1] < 0.002:
             quick = frame == self._seen[0]
         else:
             quick = drawn < self._refresh_after(began)
         until = frame if quick or self.pages < 3 else self._before
         now, asked = frame, drawn
+        if look:
+            self._edge = None
         while (now <= until and self.pages > 1) or self._edge is None:
             before, last, now = asked, now, self.link.read(FRAMES)
             asked = time.perf_counter()
-            if now == last + 1:                                                 # it began between these two answers
-                self._edge = now, (before + asked) / 2
-        self._before, self._seen = frame, (now, asked)
-        refresh = self._edge[1] + (frame + 1 - self._edge[0]) * (REFRESH_MS / 1000)
-        self.page = (self.page + 1) % self.pages
+            if now == last + 1:                                                 # it began between these two looks at it, and each was on its way back for half of
+                self._edge = now, before                                        # the time from answer to answer or for nearly all of it
+        self._seen = now, asked
+        self._note_drawn(done, frame, counted, drawn, first_word, kilobytes)
         self.raster.clear_stats()
-        return Presented(sent, drawn, time.perf_counter(), dict(zip(names, counted)), refresh)
+        done.ended = time.perf_counter()
+        return done
+
+    def finish(self):
+        """Wait until a picture that is still being drawn is there, and complete its Presented, which is returned; None if there is none."""
+        if self._on_its_way is None:
+            return None
+        (done, answer, first_word, kilobytes), self._on_its_way = self._on_its_way, None
+        frame, *counted = answer()
+        # It was drawn before this answer was fetched; how long before, only the counters say.
+        self._note_drawn(done, frame, counted, None, first_word, kilobytes)
+        return done
+
+    def _note_drawn(self, done, frame, counted, drawn, first_word, kilobytes):
+        done.counters = dict(zip(raster.COUNTERS, counted))
+        done.refresh = self._edge[1] + (frame + 1 - self._edge[0]) * (REFRESH_MS / 1000)
+        begun = max(first_word, self._free)
+        takes = max(done.counters["clocks"] / raster.CLOCK_HZ + (IDLE_MS + IDLE_MS_KB * kilobytes) / 1000, done.sent - begun)
+        done.drawn = min(begun + takes, time.perf_counter()) if drawn is None else drawn
+        self._took.append(takes)
+        self._before, self._free = frame, done.drawn
+
+    def _early(self, began, first_word):
+        """When the next frame has to begin, if that is before the refresh with this one; else None. `first_word`: when this one's drawing began to be sent.
+        It is taken to be like this one, which is taken to be drawn in the time of the last, or of the one before that: a single slow frame says nothing about the next."""
+        if began is None or self._edge is None or len(self._took) < 2:
+            return None
+        period = REFRESH_MS / 1000
+        prepare = first_word - began
+        takes = min(self._took)
+        whole = prepare + takes
+        if whole + SPARE_MS / 1000 <= period:
+            return None
+        drawn = max(first_word, self._free) + takes
+        if max(takes, time.perf_counter() - began) > period:              # one of the two cannot do it in a refresh: then none is to stand still,
+            return drawn - prepare                                              # and the first word comes when the FPGA has drawn this one
+        # (If it is not clear which refresh will have this one, the sooner: too early is mended by holding back the next, too late is not.)
+        return self._refresh_after(drawn - SURE_MS / 1000) + period - SPARE_MS / 1000 - whole
+
+    @staticmethod
+    def _sleep_until(moment):
+        left = moment - time.perf_counter()
+        if left > 0:
+            time.sleep(left)
 
     def _refresh_after(self, moment):
         """When the first refresh after `moment` begins."""

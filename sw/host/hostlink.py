@@ -32,12 +32,14 @@ rtl/video/fb_regs.sv; the addresses below must stay in step with those tables.
 """
 
 import argparse
+import collections
 import random
 import shutil
 import struct
 import subprocess
 import sys
 import time
+import types
 
 import serial
 
@@ -147,6 +149,7 @@ class HostLink:
         self._answered = 0   #   and when the last reply had come back
         self.catch_ups = 0   # times the link has had to stop and ask
         self.resets = 0      # times the FT232H hung and was reset
+        self._asked = collections.deque()     # reads whose replies nobody has fetched yet: see ask()
         self._midway = False # a read or a write was cut short: see _send
         try:
             # Without this the USB serial chip holds replies back for up to
@@ -202,6 +205,7 @@ class HostLink:
             except Exception as again:  # noqa: BLE001
                 raise HostLinkError(f"the FT232H hung ({error}) and a USB reset did not bring it back: {again}") from again
             self._answered, self._midway = self.sent, False
+            self._asked.clear()
             self.resets += 1
             raise LinkWasReset(f"the FT232H hung ({error}) and has been reset; what was on its way is lost") from error
 
@@ -218,6 +222,7 @@ class HostLink:
         number of bytes discarded."""
         discarded = self._usb(self._drain)
         self._midway = False
+        self._asked.clear()
         return discarded
 
     def _drain(self):
@@ -260,6 +265,11 @@ class HostLink:
 
     def _get(self, count):
         """Up to `count` bytes of reply; fewer if they do not come in time."""
+        while self._asked:
+            self._fetch()
+        return self._receive(count)
+
+    def _receive(self, count):
         self._midway = True
         reply = self._usb(self.ser.read, count)
         self._midway = len(reply) != count
@@ -270,6 +280,33 @@ class HostLink:
         per_send = UNANSWERED_MAX // 7
         for i in range(0, len(commands), per_send):
             self._send(b"".join(commands[i : i + per_send]))
+
+    def ask(self, addrs):
+        """Read registers without waiting: the reads are sent, at most READ_BATCH of them, and answered when the FPGA has done everything before
+        them. Returns a function that waits for the values and gives them, a list. Meanwhile one can send, and read: that fetches these first."""
+        if not 0 < len(addrs) <= READ_BATCH:
+            raise ValueError(f"1 to {READ_BATCH} registers at once")
+        self._send(b"".join(_read_cmd(addr) for addr in addrs))
+        self.flush()
+        asked = types.SimpleNamespace(count=len(addrs), sent=self.sent, values=None)
+        self._asked.append(asked)
+
+        def values():
+            while asked.values is None:
+                if not any(other is asked for other in self._asked):
+                    raise HostLinkError("the reply was lost: the link had to get in step again")
+                self._fetch()
+            return asked.values
+        return values
+
+    def _fetch(self):
+        """The replies to the oldest ask()."""
+        asked = self._asked.popleft()
+        reply = self._receive(4 * asked.count)
+        if len(reply) != 4 * asked.count:
+            raise HostLinkError(f"expected {4 * asked.count} reply bytes, got {len(reply)}")
+        self._answered = asked.sent
+        asked.values = [int.from_bytes(reply[at:at + 4], "little") for at in range(0, len(reply), 4)]
 
     def read(self, addr):
         return self.read_many([addr])[0]

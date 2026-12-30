@@ -26,6 +26,9 @@ frame.end()
 device.present()
 ```
 
+**`present(began)`** paces a live program: `began` is when the frame was begun. A frame that is drawn within a refresh of the screen waits for the next one; where frames take longer, the next begins while
+this one is still drawn, just early enough (SPD-15; needs three pages). What it returns, `Presented`, then has `drawn`, `counters` and `refresh` only after the next `present()` or `finish()`.
+
 ## It can say more than the FPGA can do
 
 A program asks for what it wants, not for what there is. Each thing gets one of four answers:

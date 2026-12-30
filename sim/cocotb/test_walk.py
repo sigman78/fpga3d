@@ -403,7 +403,7 @@ def test_a_frame_is_drawn_where_nobody_looks_and_then_shown(level, monkeypatch, 
         page = view.device.page
         given, present = [], view.device.present
         monkeypatch.setattr(view.device, "present", lambda began: given.append(present(began)) or given[-1])
-        timing = walk.timed_frame(view, np.array([180.0, 0, 60]), 70 * n, 0)
+        timing = walk.timed_frame(view, np.array([180.0, 0, 60]), 70 * n, 0).timing
         monkeypatch.setattr(view.device, "present", present)
         assert abs(timing.lit - given[0].refresh - (35 + 240) * 0.032 / 1000) < 1e-6        # 35 lines before the picture, and half of it
         assert link.wanted == link.drawn_into[-1] == page * size
@@ -572,8 +572,216 @@ def test_nothing_is_drawn_where_somebody_looks(clocked):
         assert device.page * 256 not in link.taken()
 
 
-def test_a_window_with_keys(level, monkeypatch, tmp_path, capsys):
-    """Walk, fly, print the place, end: with keys from here and a window that nobody sees; the way is kept."""
+class QueueLink(ClockLink):
+    """And an FPGA that draws what it was sent while the PC goes on: work() is what a frame's commands take, and all behind them waits. Everything is noted, by the clock.
+    Its clock runs `fast` ms a second faster than the PC's."""
+
+    def __init__(self, period, fast=0.0):
+        super().__init__(period / (1 + fast / 1000))
+        self.free, self.clocks, self.sent, self.begun = 0.0, 0, 0, []         # begun: when the drawing of each page began, and which
+
+    def sleep(self, seconds):
+        assert seconds > 0
+        self.now += seconds
+
+    def work(self, page, sending, busy, rest):
+        """The PC sends for so long, in ms; the FPGA is busy for `busy` from the first word on, and done `rest` later."""
+        begins = max(self.now, self.free)
+        self.begun.append((begins, page))
+        self.free = max(begins + (busy + rest) / 1000, self.now + sending / 1000)
+        self.clocks = round(busy / 1000 * raster.CLOCK_HZ)
+        self.now += sending / 1000
+
+    def write(self, addr, value):
+        ModelLink.write(self, addr, value)
+        if addr == gfx.FB_BASE:
+            self.shown.append((max(self.now, self.free), value))
+
+    def _answers(self, addrs):
+        at = max(self.now + self.there, self.free)
+        return at + self.back, [self.refresh(at) if addr == gpu.FRAMES else self.clocks if addr == raster.RAST_COUNTERS + 4 * raster.COUNTERS.index("clocks") else 0 for addr in addrs]
+
+    def read_many(self, addrs):
+        self.now, values = self._answers(addrs)
+        return values
+
+    def read(self, addr):
+        return self.read_many([addr])[0] if addr == gpu.FRAMES else ModelLink.read(self, addr)
+
+    def ask(self, addrs):
+        there, values = self._answers(addrs)
+
+        def answer():
+            self.now = max(self.now, there)
+            return values
+        return answer
+
+    def on_screen(self, count):
+        """What is on the screen in each refresh."""
+        when = [self.refresh(moment) for moment, _page in self.shown]
+        return [self.shown[np.searchsorted(when, n) - 1] for n in range(when[0] + 1, count)]
+
+
+def queued(monkeypatch, fast=0.0, pages=3):
+    link = QueueLink(gpu.REFRESH_MS / 1000, fast)
+    monkeypatch.setattr(gpu, "time", types.SimpleNamespace(perf_counter=lambda: link.now, sleep=link.sleep))
+    link.there, link.back = 0.0001, 0.0009
+    return link, gpu.Device(link, 16, 16, pages=pages, fmt="indexed")
+
+
+def a_frame(link, device, prepare, sending, busy, rest=None):
+    """Returns when it began, and its Presented."""
+    link.now += 0.0002
+    began = link.now
+    link.now += prepare / 1000
+    device._first_word = link.now
+    link.sent += 1000 * sending
+    link.work(256 * device.page, sending, busy, gpu.IDLE_MS + gpu.IDLE_MS_KB * sending if rest is None else rest)
+    return began, device.present(began)
+
+
+def nothing_was_seen_being_drawn(link):
+    """No page is drawn into from the refresh that puts it on the screen until the one that takes it off."""
+    shown = link.shown[1:]
+    for (moment, page), (gone, _next) in zip(shown, shown[1:]):
+        first, last = (link.refresh(moment) + 1) * link.period - 7, (link.refresh(gone) + 1) * link.period - 7
+        if last > first:
+            assert not [begins for begins, into in link.begun if into == page and moment < begins < last], (moment, gone, page)
+
+
+def said_when(link, done, shown):
+    """How many of the pictures were on the screen when present() said. The others: a refresh began between the picture and the look at FRAMES, and it says one too late."""
+    off = np.array([each.refresh - ((link.refresh(moment) + 1) * link.period - 7) for each, (moment, _page) in zip(done, shown)])
+    right = np.abs(off) < 0.0015
+    assert np.all(right | (np.abs(off - link.period) < 0.0015))
+    return right.mean()
+
+
+@pytest.mark.parametrize("fast", [0.0, 0.1, -0.1])
+@pytest.mark.parametrize("prepare, sending, busy, fps", [(3, 3, 6, 59.5), (6, 8, 10, 59.5), (5, 7, 13, 59.5), (6.5, 8, 15, 59.5), (8, 12, 10, 50), (4, 6, 22, 43)])
+def test_frames_that_begin_early(monkeypatch, prepare, sending, busy, fps, fast):
+    """Frames that take longer than a refresh, but of which neither the PC's part nor the FPGA's does, are there for each refresh; every picture is seen; and light ones begin with a refresh as ever."""
+    link, device = queued(monkeypatch, fast)
+    device.present()
+    frames, start = [], link.now
+    while link.now < start + 20:
+        frames.append(a_frame(link, device, prepare, sending, busy))
+    device.finish()
+    assert abs(len(frames) / 20 - fps) < 1
+    nothing_was_seen_being_drawn(link)
+    refreshes = [link.refresh(moment) for moment, _page in link.shown[2:]]
+    assert (np.diff(refreshes) > 0).mean() > 0.995                              # no picture takes the place of one that nobody has seen
+    done = [each for _began, each in frames]
+    assert all(each.counters["clocks"] == round(busy / 1000 * raster.CLOCK_HZ) for each in done)
+    assert all(abs(each.drawn - moment) < 0.0015 for each, (moment, _page) in zip(done[5:], link.shown[2:][5:]))
+    assert said_when(link, done[5:], link.shown[2:][5:]) > 0.98
+    waited = np.mean([each.waited for each in done[5:]])
+    assert waited == 1 if prepare + busy < 12 else waited < 0.05
+    # The lag, from the beginning of a frame to the refresh with it: no more than what it takes, and SPARE_MS, and what comes of the link.
+    if fps == 59.5:
+        lag = [1000 * (each.refresh - began) for began, each in frames[5:]]
+        assert np.median(lag) < max(gpu.REFRESH_MS, prepare + busy + 1.2 + gpu.SPARE_MS) + 1
+
+
+def test_one_slow_frame_does_not_hold_up_the_next(monkeypatch):
+    """The first one after loading, or one in which somebody else had the processor, says nothing about those that come."""
+    link, device = queued(monkeypatch)
+    device.present()
+    for n in range(200):
+        slow = n in (0, 100)
+        _began, done = a_frame(link, device, 6, 160 if slow else 8, 10)
+        assert done.ended - done.sent < 0.017 and slow or done.ended - _began < 0.034, n
+
+
+def test_frames_that_are_not_all_alike(monkeypatch):
+    """Every tenth takes 1.5 ms more of the PC and 1 ms more of the FPGA, as when light maps change: they are in time all the same."""
+    link, device = queued(monkeypatch, 0.05)
+    device.present()
+    for n in range(1200):
+        more = n % 10 == 9
+        a_frame(link, device, 6 + 1.5 * more, 7, 9 + more)
+    device.finish()
+    stood = np.diff([link.refresh(moment) for moment, _page in link.shown[2:]])
+    assert (stood > 1).mean() < 0.01
+
+
+@pytest.mark.parametrize("pages", [3, 2])
+def test_frames_of_any_length(monkeypatch, pages):
+    """Whatever comes: nothing is drawn where somebody looks, a picture that nobody waited for is seen, and what was when is what present() says. With two pages each frame waits."""
+    for seed in range(6):
+        link, device = queued(monkeypatch, 0.05 * (seed - 3), pages)
+        rnd, frames = random.Random(seed), []
+        device.present()
+        work = [5, 6, 9]
+        for n in range(1500):
+            if rnd.random() < 0.06:
+                work = [rnd.uniform(1, 9), rnd.uniform(1, 12), rnd.uniform(1, 25)]
+            if rnd.random() < 0.01:
+                link.now += rnd.uniform(0, 0.3)                                 # (somebody else had the processor)
+            frames.append(a_frame(link, device, *(part * rnd.uniform(0.8, 1.2) for part in work), rnd.uniform(0.3, 2.5)))
+        device.finish()
+        nothing_was_seen_being_drawn(link)
+        assert said_when(link, [each for _began, each in frames], link.shown[2:]) > 0.98
+        stood = np.diff([link.refresh(moment) for moment, _page in link.shown[2:]])
+        assert all(each.waited for (_began, each), refreshes in zip(frames, stood) if refreshes < 1)
+        late = [each.drawn - moment for (_began, each), (moment, _page) in zip(frames, link.shown[2:])]
+        assert np.abs(np.percentile(late, (1, 99))).max() < 0.004              # (`rest` is up to 1.5 ms off, for each of the frames that follow each other)
+        waited = np.mean([each.waited for _began, each in frames])
+        assert waited == 1 if pages == 2 else 0.1 < waited < 0.9
+
+
+def test_the_parts_of_a_frame_are_all_of_it(monkeypatch):
+    """Also of one that was held back, or that nobody waited for."""
+    link, device = queued(monkeypatch)
+    device.present()
+    for _ in range(300):
+        began, done = a_frame(link, device, 4, 6, 22)
+        frame = walk.Frame(began, 0.001, types.SimpleNamespace(prepare=0.003, triangles=5, words=100), done)
+        assert frame.known == done.waited
+        if done.held and not done.waited:
+            break
+    device.finish()
+    timing = frame.timing
+    assert done.held > 0 and not done.waited
+    assert abs(timing.total - sum(timing[:5])) < 1e-6 and timing.send < 6.1 and abs(timing.fpga - 22) < 0.01
+    assert min(timing[:5]) > -1e-9 and timing.draw == 0 and timing.wait >= 1000 * done.held
+
+
+class LateLink(ScreenLink):
+    """Over which every frame begins while the one before is drawn (with a REFRESH_MS of next to nothing)."""
+
+    def ask(self, addrs):
+        return lambda: self.read_many(addrs)
+
+
+def test_a_window_and_a_ride_with_frames_on_their_way(level, gamepad, monkeypatch, tmp_path, capsys):
+    """What the FPGA counted of the last frame comes later: the window tells of those before, the ride waits for it."""
+    pygame = pytest.importorskip("pygame")
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    monkeypatch.setattr(gpu, "REFRESH_MS", 0.01)
+    view = walk.View(gpu.Device(LateLink(), 64, 48, pages=walk.PAGES, fmt="indexed"), level)
+    frames, reports, was, report = [], [], walk.timed_frame, walk.report
+
+    def timed_frame(*args):
+        frames.append(was(*args))
+        if len(frames) == 25:
+            pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE))
+        return frames[-1]
+
+    def reported(timings, name, looks=()):
+        reports.append((len(timings), len(looks)))
+        return report(timings, name, looks)
+
+    monkeypatch.setattr(walk, "timed_frame", timed_frame)
+    monkeypatch.setattr(walk, "report", reported)
+    walk.visit(view, walk.Visit(view, (0, 0, 46.5), 180), str(tmp_path / "way.txt"))
+    assert reports == [(9, 9), (19, 19)] and not frames[-1].known
+    walk.ride(view, walk.Route.load(tmp_path / "way.txt"))
+    assert "frames in" in capsys.readouterr().out and all(frame.known for frame in frames)
+
+
+def test_a_window_with_keys(level, gamepad, monkeypatch, tmp_path, capsys):
+    """Walk, fly, print the place, end: with keys from here and a window that nobody sees; the way is kept. (`gamepad`: none, whatever is plugged in here.)"""
     pygame = pytest.importorskip("pygame")
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
     monkeypatch.setattr(walk, "W", 64)

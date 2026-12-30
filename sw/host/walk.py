@@ -334,21 +334,36 @@ class View:
 
 
 Timing = collections.namedtuple("Timing", "choose prepare send draw wait total fpga pixels fetched triangles kbytes lit")
-Timing.__doc__ = """How long a frame took, in ms: to choose the faces, to transform and clip, to send, then until the FPGA had drawn it, then until the
+Timing.__doc__ = """How long a frame took, in ms: to choose the faces, to transform and clip, to send, then until the FPGA had drawn it, as far as the PC waited for that, then until the
 next could begin; and all of it. `fpga`: how long the rasteriser was busy. And how much it was. `lit`: when the middle of the screen has the picture (time.perf_counter)."""
 
 PAGES = 3                    # pictures in the memory, in turn: see gpu.Device.present
 
 
+class Frame:
+    """A frame that was drawn and shown. What the FPGA counted is there when it has drawn it, which may be only during the next one (gpu.Device.present)."""
+
+    def __init__(self, started, choose, stats, done):
+        self.started, self.choose, self.stats, self.done = started, choose, stats, done
+
+    @property
+    def known(self):
+        return self.done.counters is not None
+
+    @property
+    def timing(self):
+        done, counted, stats = self.done, self.done.counters, self.stats
+        waited = done.drawn if done.waited else done.sent
+        ms = [1000 * part for part in (self.choose, stats.prepare, done.sent - done.held - self.started - self.choose - stats.prepare, waited - done.sent,
+                                       done.ended - waited + done.held, done.ended - self.started)]
+        return Timing(*ms, 1000 * counted["clocks"] / raster.CLOCK_HZ, counted["pixels"], counted["fetched"], stats.triangles, 2 * stats.words / 1000, done.refresh + gpu.MIDDLE_MS / 1000)
+
+
 def timed_frame(view, eye, yaw, pitch, flash=False):
-    """Draw a frame, show it, and return its Timing when the next one can begin."""
+    """Draw a frame, show it, and return it, a Frame, when the next one can begin."""
     started = time.perf_counter()
     stats, choose = view.draw(eye, yaw, pitch, flash)
-    done = view.device.present(began=started)
-    ms = [1000 * part for part in (choose, stats.prepare, done.sent - started - choose - stats.prepare, done.drawn - done.sent,
-                                   done.ended - done.drawn, done.ended - started)]
-    counted = done.counters
-    return Timing(*ms, 1000 * counted["clocks"] / raster.CLOCK_HZ, counted["pixels"], counted["fetched"], stats.triangles, 2 * stats.words / 1000, done.refresh + gpu.MIDDLE_MS / 1000)
+    return Frame(started, choose, stats, view.device.present(began=started))
 
 
 class Flyer:
@@ -455,7 +470,9 @@ def visit(view, somebody, record=None, flash=False):
             recent.append(timed_frame(view, somebody.eye, flyer.yaw, flyer.pitch, flash and pressed))
             if len(recent) % 10 == 0:
                 window.fill((16, 16, 24))
-                for n, line in enumerate([*report(recent, view.filter, looks), f"gamepad: {pad.name or 'none'}"]):
+                known = [frame.known for frame in recent]
+                times = [look for look, there in zip(looks, known) if there]
+                for n, line in enumerate([*report([frame.timing for frame in recent if frame.known], view.filter, times), f"gamepad: {pad.name or 'none'}"]):
                     window.blit(font.render(line, True, (220, 220, 220)), (12, 10 + 22 * n))
                 pygame.display.flip()
     finally:
@@ -487,7 +504,8 @@ def ride(view, route):
         looks.append(now)
         timings.append(timed_frame(view, eye, yaw, pitch))
         now = time.perf_counter()
-    for line in ridden(route, np.array(looks), np.array(timings), began, now):
+    view.device.finish()
+    for line in ridden(route, np.array(looks), np.array([frame.timing for frame in timings]), began, now):
         print(line)
     for line in view.device.report():
         print(line)
@@ -563,7 +581,9 @@ def bench(view, count):
 
     for name in FILTERS:
         view.filter = name
-        table = np.array([[frame(eye, yaw + turn) for turn in range(4)][1:] for eye, yaw in spots]).reshape(-1, len(Timing._fields))
+        frames = [[frame(eye, yaw + turn) for turn in range(4)][1:] for eye, yaw in spots]
+        view.device.finish()
+        table = np.array([[each.timing for each in some] for some in frames]).reshape(-1, len(Timing._fields))
         print(f"filter {name}, {len(table)} frames: {1000 * len(table) / table[:, 5].sum():.0f} a second, "
               f"{(table[:, 5] < gpu.REFRESH_MS + 1).mean():.0%} of them within one refresh of the screen")
         print("            " + "".join(f"{field:>10}" for field in Timing._fields[:-1]))

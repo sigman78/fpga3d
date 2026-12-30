@@ -62,6 +62,9 @@ class SlowBoard:
         del self.replies[:count]
         return out
 
+    def flush(self):
+        pass
+
     def _take(self, only_one=False):
         fifo = self.fifo
         while fifo:
@@ -202,6 +205,55 @@ def test_a_reply_that_comes_short(link, monkeypatch):
     monkeypatch.setattr(board, "read", answer)
     assert link.read(0x304) == 0x55667788
     assert link.read_block(0x200, 3) == [0x200, 0x201, 0x202]
+
+
+def test_answers_that_are_fetched_later(link):
+    """ask() does not wait; what is sent and read before its values are looked at gets its own answers, and several can be on their way."""
+    board, rng = link.ser, random.Random(5)
+    regs, waiting = {}, []
+    for _ in range(600):
+        kind = rng.random()
+        if kind < 0.6:
+            pairs = [(rng.randrange(0x300, 0x400, 4), rng.getrandbits(32)) for _ in range(rng.choice([1, 1, 20, 300]))]
+            link.write_many(pairs)
+            regs.update(pairs)
+        elif kind < 0.8:
+            addrs = [rng.randrange(0x300, 0x400, 4) for _ in range(rng.choice([1, 7, hostlink.READ_BATCH]))]
+            waiting.append((link.ask(addrs), [regs.get(addr, 0) for addr in addrs]))
+        elif kind < 0.9 and waiting:
+            values, right = waiting.pop(rng.randrange(len(waiting)))
+            assert values() == right == values()
+        elif kind < 0.95:
+            addr = rng.randrange(0x300, 0x400, 4)
+            assert link.read(addr) == regs.get(addr, 0)
+        else:
+            assert link.read_block(0x200, 3) == [0x200, 0x201, 0x202]
+    assert all(values() == right for values, right in waiting)
+    assert board.most <= hostlink.UNANSWERED_MAX + 3 and not board.replies
+    values, sent = link.ask([0x300]), link.sent
+    link.write_many([(0x304, 1)] * 20)
+    values()
+    assert link._answered == sent < link.sent                                   # what came after it may still be in the FIFO
+    for count in (0, hostlink.READ_BATCH + 1):
+        with pytest.raises(ValueError):
+            link.ask([0x300] * count)
+
+
+def test_an_answer_that_is_lost(link, monkeypatch):
+    """A later answer that comes short, or that the link threw away getting in step again: an error for whoever asked, and the link goes on."""
+    board = link.ser
+    link.write(0x300, 0x11223344)
+    answer, values = board.read, link.ask([0x300])
+    monkeypatch.setattr(board, "read", lambda count: answer(2))
+    with pytest.raises(hostlink.HostLinkError):
+        values()
+    monkeypatch.setattr(board, "read", answer)
+    assert link.read(0x300) == 0x11223344
+    values = link.ask([0x300])
+    link.sync()
+    with pytest.raises(hostlink.HostLinkError):
+        values()
+    assert link.ask([0x300])() == [0x11223344]
 
 
 def test_the_board_is_asked_for(monkeypatch):
@@ -413,6 +465,19 @@ def test_ft245_hangs_in_a_memory_block(board, hang_after):
         assert link.mem_read(1000, len(words)) == words
         assert link.resets == board.resets == 1 and board.opened == 2
     assert board.regs[0x300] == 1
+
+
+def test_ft245_an_answer_that_is_fetched_later(board):
+    """ask() sends at once what had been gathered; closing the link with an answer on its way loses nothing."""
+    with hostlink.HostLink(link="ft245") as link:
+        link.write(0x300, 5)
+        values = link.ask([0x300])
+        assert board.regs[0x300] == 5
+        link.write(0x300, 6)
+        assert values() == [5] and link.read(0x300) == 6
+        link.ask([0x300])
+        link.write(0x304, 9)
+    assert board.regs[0x304] == 9
 
 
 def test_ft245_hangs_with_commands_on_their_way(board):

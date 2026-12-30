@@ -1,6 +1,6 @@
 # Why some frames of the Quake ride are late
 
-*2026-12-30. The user watched the ride on the board and saw slight slowdowns from 60 frames a second. A finding and a proposal; nothing is built.*
+*2026-12-30. The user watched the ride on the board and saw slight slowdowns from 60 frames a second. A finding and a proposal. It was built the same day: `2026-12-30-frames-side-by-side.md`.*
 
 ## Since when
 
