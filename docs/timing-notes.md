@@ -35,6 +35,7 @@ are in `hist/2026-12-21-timing-after-reciprocal.md` and
 | What comes next worked out ahead, into registers, where the answer is needed only every sixth clock | `rast_attr_setup.sv`, `rd_next`, `next_at` | nine LUTs in a row, the slowest path in 5 placements of 16, to none |
 | A reset of its own, a clock later, for a unit at the other end of the chip | `vgafpga_core.sv`, `rst_mem` | the slowest path in 7 placements of 16, to none; 11 of 16 seeds to 15, together with the row above |
 | `c + (F - c) * w` as `c * (1 - w) + F * w`: the products need no difference first, so product and sum have a clock each | `rast_engine.sv`, the fog; the same idea in `rast_fog.sv` | the slowest path in 3 of the 5 placements that failed, to none; 12 of 16 seeds to 14 with the standard tools, 15 to 16 with the fast ones |
+| Data registers that load whenever there is room, not only when a valid word comes: a late "valid" then reaches two flip-flops and not the enable of every bit | `pipe_reg.sv`, the form with `REGISTER_READY` | the PC's way to the memory: middle 94 to 128 MHz, worst placement 88 to 121; 98 LUTs less |
 | The choice among four block RAMs before the first register, with the four RAMs placed side by side | `rast_depth.sv`, `rast_texram.sv`, `scripts/ram_floorplan.py` | middle 88.5 to 91.7 MHz; routing 4 times quicker and even |
 
 Two things to know about the ECP5's block RAM (`DP16KD`):

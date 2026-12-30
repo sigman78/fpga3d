@@ -41,23 +41,21 @@ module pipe_reg #(
                 spare_valid <= 1'b0;
             end else if (spare_valid) begin
                 // Full. When the front word is taken, the spare one moves up.
-                if (out_ready) begin
-                    out_data    <= spare_data;
-                    spare_valid <= 1'b0;
-                end
+                if (out_ready) spare_valid <= 1'b0;
             end else if (in_valid) begin
                 // A word arrives: behind a front word that stays, it goes into
                 // the spare register; otherwise it becomes the front word.
-                if (out_valid && !out_ready) begin
-                    spare_data  <= in_data;
-                    spare_valid <= 1'b1;
-                end else begin
-                    out_data  <= in_data;
-                    out_valid <= 1'b1;
-                end
+                if (out_valid && !out_ready) spare_valid <= 1'b1;
+                else                         out_valid   <= 1'b1;
             end else if (out_ready) begin
                 out_valid <= 1'b0;
             end
+
+            // The data moves whether or not there is a word: what is in a register that is
+            // not valid does not matter. So in_valid, which often comes late, has only
+            // the two flip-flops above to reach and not the enable of every data bit.
+            if (!spare_valid)            spare_data <= in_data;
+            if (!out_valid || out_ready) out_data   <= spare_valid ? spare_data : in_data;
         end
     end else begin : g_plain
         assign in_ready    = !out_valid || out_ready;
