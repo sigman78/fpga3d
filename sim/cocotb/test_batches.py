@@ -377,6 +377,27 @@ def frame_of(calls, **desc):
     return picture(link), tables, stats
 
 
+@pytest.mark.parametrize("coloured, textured, desc", [(True, False, {}), (True, False, {"perspective_color": False}), (False, True, {}), (True, True, {}), (False, False, {})])
+def test_stats_count_the_words_that_are_sent(coloured, textured, desc):
+    vertices, indices = hills()
+    sent = []
+
+    def draw(device, frame):
+        block = device.raster._block_of
+        device.raster._block_of = lambda addr, array: (sent.append(len(array)), block(addr, array))[1]
+        if textured:
+            frame.set_texture(0, noise(device))
+        fields = {"position": vertices["position"], **({"uv0": vertices["uv0"]} if textured else {})}
+        if coloured:
+            fields["color"] = np.random.default_rng(2).uniform(0, 1, (len(fields["position"]), 4))
+        frame.set_vertex_buffer(device.create_buffer(fields))
+        frame.set_index_buffer(device.create_buffer(indices))
+        frame.draw_indexed(0, len(indices))
+
+    _picture, _tables, stats = frame_of(draw, **desc)
+    assert sent and stats.words == sum(sent)
+
+
 def hills(n=20, repeats=2.0):
     """A piece of land before the eye, all of it in view, and its triangles."""
     z, x = np.meshgrid(np.linspace(-9, -2, n), np.linspace(-0.9, 0.9, n), indexing="ij")

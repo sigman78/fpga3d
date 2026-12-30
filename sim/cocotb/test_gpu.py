@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "sw" / "host"))
+sys.path[:0] = [str(ROOT / "sw" / "host"), str(ROOT / "sim" / "models")]
 
 import gpu  # noqa: E402
 import gpu_pass  # noqa: E402

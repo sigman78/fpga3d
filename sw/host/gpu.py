@@ -963,7 +963,8 @@ class Pass:
             before = state
             triangles += self.device.raster.send_batch(table[batch.first_row:last_row], indices[batch.first_index:last_index], "strip" if batch.strips else "fan",
                                                        batch.shaded, textured, two, batch.faded, rgb(red, green, blue))
-            words += (last_row - batch.first_row) * (3 + 2 * batch.shaded + 6 * textured + 4 * two)
+            in_perspective = textured or batch.shaded and self.device.raster._persp_color
+            words += (last_row - batch.first_row) * (3 + 2 * batch.shaded + 4 * textured + 2 * in_perspective + 4 * two)
         return triangles, len(table), words + len(indices)
 
 
