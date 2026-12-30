@@ -1029,7 +1029,7 @@ class Raster:
         For a design that has it: has_two_textures(link) says whether. When
         several light maps are parts of one texture, give each its first
         texel again before the first, in both directions (docs/two-textures.md):
-        a coordinate can come out a sixteenth of a texel too small."""
+        a coordinate can, rarely, come out a sixteenth of a texel too small."""
         if combine not in TEXTURE_COMBINES:
             raise ValueError(f"textures are combined by one of {', '.join(TEXTURE_COMBINES)}")
         if base is None:

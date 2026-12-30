@@ -2131,7 +2131,7 @@ async def colour_in_perspective(dut, stall):
 
     def watched(c, q):
         """The model's, and it notes where the colour is stopped at 255."""
-        if (rm.perspective(c, 0, q)[0] + 128) >> 8 > 255:
+        if (rm.colour_quotient(c, q) + 128) >> 8 > 255:
             stopped.append(q)
         return divided(c, q)
 

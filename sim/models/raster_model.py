@@ -368,16 +368,23 @@ The division is done the way the hardware can do it for a pixel every clock
     m = Q << n: its upper 16 bits are 1 and fifteen more, the "mantissa"
     r = 2**31 // (those upper 16 bits): the reciprocal, 32768 .. 65536,
         exact but for its own rounding down
-    s = bits 32..15 of S << n, a signed 18-bit number
-    u = (s * r) >> 16, of which the lowest 12 bits are used: 8 for the
+    s = bits 32..15 of S << n, a signed 18-bit number, and
+    low = the 4 bits below them
+    u = (s * r >> 11) + (low * (r >> 9) >> 6) + (6 unless r is 65536), >> 5,
+        of which the lowest 12 bits are used: 8 for the
         texel (the texture is at most 256 a side and repeats) and 4 for the
         fraction
 
 For a Q that is a power of two (so always with perspective off) this is
 the exact quotient rounded down to a sixteenth of a texel: r is 65536 and
-the rest is shifts. Otherwise it can be up to one more sixteenth too small
-(S is cut to 18 bits), and off by one part in 32768 of itself either way (Q
-is cut to 16 bits and r is rounded down, which pull opposite ways). The
+the rest is shifts. Otherwise the sum, in 512ths of a texel, is a little less than
+the exact quotient, and off by one part in 32768 of itself either way (Q
+is cut to 16 bits and r is rounded down, which pull opposite ways). The 6 are
+for that: a place that is a whole number of sixteenths, as at a pixel a texel, stays
+one, and is not cut to the sixteenth below (up to 256 texels from 0 always but for a few in
+100,000, up to 512 in 99 of 100 cases). So any place is at most 6/32 of
+a sixteenth too large, that part in 32768 aside. (Until 2026-12-30 `low` and the 6
+were not there, and a place was up to two sixteenths too small.) The
 whole part of u must fit 12 bits (4096 texels either way); what does not fit
 wraps around.
 
@@ -1205,6 +1212,12 @@ def surface_turns(width, height):
     return max(min(width, height) - 1, 0).bit_length()
 
 
+def signed_bits(value, bits):
+    """The lowest `bits` bits of a number, as a signed one."""
+    value &= (1 << bits) - 1
+    return value - ((value >> (bits - 1)) << bits)
+
+
 def perspective(s, t, q):
     """u = S / Q and v = T / Q for one pixel, as the hardware divides (see
     "A pixel's texture coordinates" at the top). Returns each in sixteenths
@@ -1215,22 +1228,30 @@ def perspective(s, t, q):
     r = reciprocal(((q << n) >> 16) & 0x7FFF)
     out = []
     for value in (s, t):
-        window = ((signed32(value) << n) >> 15) & 0x3FFFF      # 18 bits, signed
-        window -= (window & 0x20000) << 1
-        wide = ((window * r) >> 16) & 0xFFFFF
-        out.append(wide - ((wide & 0x80000) << 1))
+        shifted = (signed32(value) << n) >> 11
+        window, low = signed_bits(shifted >> 4, 18), shifted & 15
+        fine = (window * r >> 11) + (low * (r >> 9) >> 6) + (6 if r < 65536 else 0)      # in 512ths of a texel
+        out.append(signed_bits(fine >> 5, 20))
     return out
 
 
 COLOR_UP = 20            # colour in perspective: a colour is c << COLOR_UP times Q / 2**28 (docs/perspective-colour.md says why)
 
 
+def colour_quotient(c, q):
+    """C / Q in 256ths of a step of a colour, a signed number of 20 bits: divided
+    as a texture coordinate is, with the 18 bits of C alone, which is finer than a colour needs."""
+    q &= M32
+    n = leading_zeros(q)
+    return signed_bits(signed_bits((signed32(c) << n) >> 15, 18) * reciprocal(((q << n) >> 16) & 0x7FFF) >> 16, 20)
+
+
 def perspective_colour(c, q):
     """One part of a pixel's colour (or its alpha) from its interpolants C
-    and Q: divided as a texture coordinate is, which gives 256ths, to the
+    and Q: their quotient to the
     nearest whole number, stopped at 0 and 255. (It leaves those only where
     Q has few bits: beside a vertex very much nearer.)"""
-    return min(max((perspective(c, 0, q)[0] + 128) >> 8, 0), 255)
+    return min(max((colour_quotient(c, q) + 128) >> 8, 0), 255)
 
 
 class TextureState:

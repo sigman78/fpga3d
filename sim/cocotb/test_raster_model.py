@@ -780,19 +780,18 @@ def quad(r, x0, y0, x1, y1, u0, v0, u1, v1, w=None, **more):
 
 
 # Distances from the eye for the tests that say exactly what must come out:
-# none (no perspective), and a few that all vertices share. Those of FACING are powers
-# of two, where 1/w and what is worked out from it are exact; at any other a
-# filtered texture's weights can be a sixteenth off, see the next test.
-FACING = [None, 1, 0.5, 1024]
-ANY_FACING = FACING + [3, 0.37, 1000]
+# none (no perspective), and a few that all vertices share. Half of them are powers
+# of two, where 1/w and what is worked out from it are exact; at the others the
+# places in the texture come out right all the same, see the next test.
+FACING = [None, 1, 0.5, 1024, 3, 0.37, 1000]
 
 
 def test_a_surface_that_faces_the_viewer_at_any_distance():
     """The place in the texture, which counts in sixteenths of a texel, is the one that the same rectangle has without
-    perspective, or one less: never more, and never another texel at a pixel's centre."""
+    perspective, with up to 8 pixels a texel and at any distance. (Until 2026-12-30 it was one less on nearly every pixel, DEF-14.)"""
     rng = random.Random(11)
     for n in range(60):
-        scale, size = rng.choice([1, 2, 4]), rng.choice([8, 32])
+        scale, size = rng.choice([1, 2, 4, 8]), rng.choice([8, 32, 256])
         ways = []
         for w in (None, 2 ** rng.uniform(-10, 20)):
             mem, model, link, r = setup(32, 32)
@@ -805,8 +804,7 @@ def test_a_surface_that_faces_the_viewer_at_any_distance():
         assert len(ways[0]) == len(ways[1]) == 32 * 32
         for want, got in zip(*ways):
             for a, b in zip(want[:2], got[:2]):
-                a, b = a % (16 * size), b % (16 * size)                   # (either may be moved by whole textures)
-                assert b in (a, a - 1) and a >> 4 == b >> 4, (n, want, got)
+                assert a % (16 * size) == b % (16 * size), (n, want, got)       # (either may be moved by whole textures)
 
 
 def test_texture_pixel_for_texel():
@@ -835,7 +833,7 @@ def test_texture_repeats():
     for size in (1, 2, 8):
         texels = random_texture(rng, size)
         width = 5 * size
-        for w in ANY_FACING:
+        for w in FACING:
             mem, model, link, r = setup(width, width)
             put_texture(mem, texels)
             r.depth(test=False, write=False)
@@ -983,9 +981,8 @@ def test_reciprocal():
 
 
 def test_division_is_close():
-    """Any Q, and any S for which u fits: the result is the exact quotient,
-    rounded down to a sixteenth, less up to one sixteenth more, give or take
-    one part in 32768 of itself."""
+    """Any Q, and any S for which u fits: the result is less than a sixteenth below the exact quotient and at most 6/32 of a
+    sixteenth above it, give or take one part in 32768 of itself."""
     rng = random.Random(2)
     lowest, highest, largest = 0, 0, 0
     for n in range(100000):
@@ -999,11 +996,25 @@ def test_division_is_close():
         error = got - math.floor(exact)          # all 20 bits of it: the sign and the texels above 256 as well
         error += math.floor(exact) - exact
         slack = abs(exact) / 32768
-        assert -2 - slack < error <= slack, f"S {s}, Q {q}: {got}, exactly {float(exact)}"
+        assert -1 - slack < error <= Fraction(6, 32) + slack, f"S {s}, Q {q}: {got}, exactly {float(exact)}"
         lowest, highest, largest = min(lowest, error + slack), max(highest, error - slack), max(largest, abs(exact))
-    assert lowest < Fraction(-3, 2) and highest > Fraction(-1, 10) and largest > 60000    # the test did reach the ends
+    assert lowest < Fraction(-3, 4) and highest > 0 and largest > 60000    # the test did reach the ends
     # A Q of 0 is taken as 1.
     assert rm.perspective(5, -5, 0) == rm.perspective(5, -5, 1)
+
+
+def test_a_place_on_a_whole_sixteenth_stays_there():
+    """At any Q of 24 bits or more: up to 256 texels from 0 all but one in 5,000, up to 512 all but one in 50. Those are a sixteenth off, no more."""
+    rng = random.Random(3)
+    for texels, most in ((256, 4), (512, 400)):
+        off = 0
+        for _ in range(20000):
+            q = int(2 ** rng.uniform(24, 31))
+            want = rng.randint(-16 * texels, 16 * texels)
+            got = rm.perspective(round(Fraction(want * q, 65536)), 0, q)[0]
+            off += got != want
+            assert abs(got - want) <= 1
+        assert off <= most, (texels, off)
 
 
 def surface_at(a, b, c, values, ws, px, py):
@@ -1689,7 +1700,7 @@ def test_mip_level_by_size():
     is squeezed more one way than the other, the way that is more counts.
     The same with perspective, for a rectangle that faces the viewer."""
     size, pixels = 64, 8
-    for w in ANY_FACING:
+    for w in FACING:
         for filtered in (False, True):
             for scale, level in ((0.25, 0), (1, 0), (1.25, 0), (1.6, 1), (2, 1), (2.5, 1), (3.2, 2), (4, 2), (6.5, 3),
                                  (8, 3), (16, 4), (32, 5), (64, 6), (500, 6), ((4, 1), 2), ((1, 8), 3), ((0.5, 2), 1)):
@@ -4861,7 +4872,7 @@ def test_colour_in_perspective_stops_at_0_and_255():
             value = rm.perspective_colour((((part << 20) * q + (1 << 27)) >> 28), q)
             assert 0 <= value <= 255 and (part != 255 or q < 128 or value >= 254) and (part or value == 0)
     assert rm.perspective_colour(((255 << 20) * 100 + (1 << 27)) >> 28, 100) == 255
-    assert (rm.perspective(((255 << 20) * 100 + (1 << 27)) >> 28, 0, 100)[0] + 128) >> 8 == 256
+    assert (rm.colour_quotient(((255 << 20) * 100 + (1 << 27)) >> 28, 100) + 128) >> 8 == 256
     for below in (0xFFFFF000, 0xFFFF0000, 0xFF000000, 0xFE800000):             # below 0, by a little and by a lot
         assert rm.perspective_colour(below, 1 << 28) == 0
     rng = random.Random(77)

@@ -21,12 +21,13 @@
 //   clock 2       Q, S and T shifted left by n. Of Q that leaves a 1 and
 //                 the 15 bits below it, the rest is dropped; of S and T
 //                 the 18 bits from bit 32 down (they are signed, and
-//                 their sign is bit 32).
+//                 their sign is bit 32) and, apart from those, the 4 below them.
 //   clocks 3..18  r = 2**31 / (the 16 bits of Q), rtl/rast/rast_recip.sv:
 //                 32768 .. 65536
-//   clock 19      S's and T's 18 bits times r, one multiplier block each.
-//                 Bits 27..16 of the products are u and v.
-//   clock 20      u and v shifted right by the level (below): from here on
+//   clock 19      S's and T's 18 bits times r, one multiplier block each; and
+//                 the 4 bits times r's upper 8, in LUTs, plus 6 unless r is 65536
+//   clock 20      the two added up, in 32nds of a sixteenth, and what is below
+//                 a sixteenth dropped: u and v. Shifted right by the level (below): from here on
 //                 they count in texels of that level
 //
 // Shifting Q and S by the same n changes nothing about S / Q, which is why
@@ -57,8 +58,12 @@
 //
 // How good: exact when Q is a power of two (r is then 65536, everything
 // else is shifts), which is so for every triangle without perspective, as
-// the rasteriser then sets Q to 2**28. Otherwise up to a sixteenth of a
-// texel too small, and one part in 32768 of the result off either way.
+// the rasteriser then sets Q to 2**28. Otherwise the sum is a little too small
+// before its lowest bits are dropped, and one part in 32768 of the result off
+// either way. That is what the 6 are for: a place that is a whole number
+// of sixteenths, as with a pixel a texel, would else become the one below it (and
+// did, with the 18 bits alone, on nearly every pixel). It stays what it is up to
+// about 256 texels from 0, and nearly always up to 512.
 // The result must be below 4096 texels either way, or it wraps around.
 //
 // A pixel's colour in perspective is divided by the same Q, in
@@ -92,12 +97,20 @@ module rast_persp (
         return n;
     endfunction
 
-    // A signed 32-bit number shifted left by n, bits 32..15 of it.
+    // A signed 32-bit number shifted left by n, bits 32..11 of it.
     /* verilator lint_off UNUSEDSIGNAL */
-    function automatic logic signed [17:0] window(input logic [31:0] x, input logic [4:0] n);
+    function automatic logic [21:0] window(input logic [31:0] x, input logic [4:0] n);
         logic [63:0] shifted;
         shifted = {{32{x[31]}}, x} << n;
-        return shifted[32:15];
+        return shifted[32:11];
+    endfunction
+
+    // What a number's lower 4 bits add to its product with r, in 32nds of a sixteenth of a texel, and the 6: 0 .. 35.
+    function automatic logic [5:0] fine(input logic [3:0] low, input logic [16:0] by);
+        logic [11:0] part;
+        part = (low[0] ? 12'(by[16:9])         : 12'd0) + (low[1] ? {3'd0, by[16:9], 1'b0} : 12'd0)
+             + (low[2] ? {2'd0, by[16:9], 2'd0} : 12'd0) + (low[3] ? {1'b0, by[16:9], 3'd0} : 12'd0);
+        return part[11:6] + (by[16] ? 6'd0 : 6'd6);
     endfunction
     /* verilator lint_on UNUSEDSIGNAL */
 
@@ -127,9 +140,9 @@ module rast_persp (
     logic [3:0]         lw [5:19];
     logic [3:0]         fw [5:19];
 
-    // S and T wait for the reciprocal: [k] is k clocks after clock 2.
-    logic signed [17:0] sw [0:DIV];
-    logic signed [17:0] tw [0:DIV];
+    // S and T wait for the reciprocal: [k] is k clocks after clock 2. The lowest 4 bits are what is below the 18.
+    logic [21:0] sw [0:DIV];
+    logic [21:0] tw [0:DIV];
 
     logic [16:0] r;
 
@@ -142,12 +155,17 @@ module rast_persp (
         .r       (r)
     );
 
-    // Clock 19.
+    // Clock 19: in 32nds of a sixteenth of a texel.
     /* verilator lint_off UNUSEDSIGNAL */
-    wire signed [35:0] su = sw[DIV] * $signed({1'b0, r});
-    wire signed [35:0] tv = tw[DIV] * $signed({1'b0, r});
+    wire signed [35:0] su = $signed(sw[DIV][21:4]) * $signed({1'b0, r});
+    wire signed [35:0] tv = $signed(tw[DIV][21:4]) * $signed({1'b0, r});
+    logic [24:0] u_19, v_19;
+    logic [5:0]  u_fine_19, v_fine_19;
+
+    // Clock 20.
+    wire [24:0] u_sum = u_19 + 25'(u_fine_19);
+    wire [24:0] v_sum = v_19 + 25'(v_fine_19);
     /* verilator lint_on UNUSEDSIGNAL */
-    logic signed [19:0] u_19, v_19;
 
     always_ff @(posedge clk) begin
         n_1 <= leading_zeros(q);
@@ -191,11 +209,13 @@ module rast_persp (
             fw[k] <= fw[k-1];
         end
 
-        u_19 <= su[35:16];
-        v_19 <= tv[35:16];
+        u_19      <= su[35:11];
+        v_19      <= tv[35:11];
+        u_fine_19 <= fine(sw[DIV][3:0], r);
+        v_fine_19 <= fine(tw[DIV][3:0], r);
 
-        u     <= u_19 >>> lw[19];
-        v     <= v_19 >>> lw[19];
+        u     <= $signed(u_sum[24:5]) >>> lw[19];
+        v     <= $signed(v_sum[24:5]) >>> lw[19];
         level <= lw[19];
         frac  <= fw[19];
     end

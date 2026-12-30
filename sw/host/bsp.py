@@ -228,7 +228,7 @@ class Level:
 
         A light map's first texel is the light at the first multiple of 16 of the texture's coordinates
         below the face. Before the first column and row they are there once more: a coordinate can come out of the FPGA's division
-        a sixteenth of a texel too small (docs/two-textures.md)."""
+        a sixteenth of a texel too small, though rarely (docs/two-textures.md)."""
         low = [np.floor(np.minimum.reduceat(at, starts) / LUXEL).astype(int) for at in (s, t)]
         sides = [np.ceil(np.maximum.reduceat(at, starts) / LUXEL).astype(int) - first + 1 for at, first in zip((s, t), low)]
         page, corner = np.full(len(faces), -1), np.zeros((len(faces), 2))

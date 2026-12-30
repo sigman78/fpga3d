@@ -372,8 +372,11 @@ and two multiplications, not two divisions: Q is first shifted left until its to
 and T by the same amount, which changes nothing about the quotients), 2^31 is divided by its
 upper 16 bits (`rtl/rast/rast_recip.sv`: long division, one binary digit per clock, sixteen
 clocks, a new one starting every clock), and S and T are multiplied by the result in two of
-the chip's multiplier blocks. The result is exact to a sixteenth of a texel when Q is a power
-of two, and otherwise up to another sixteenth too small and one part in 32768 off.
+the chip's multiplier blocks. Four more bits of S and T than the blocks take, 22 in all, are multiplied beside them in LUTs.
+The result is the exact quotient rounded down to a sixteenth of a texel when Q is a power
+of two. Otherwise a fifth of a sixteenth is added before it is rounded down, a little more than
+what the cuts on the way have taken, so that a place on a whole sixteenth stays there (a pixel a texel, at any
+distance); and it is one part in 32768 off, which matters from about 500 texels on.
 
 A triangle without perspective takes the same way with Q set to 2^28 by the hardware, which
 makes S and T plain u and v and the division one by 1: exact, and one path for both kinds.

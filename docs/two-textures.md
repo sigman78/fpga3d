@@ -295,7 +295,8 @@ block. None of it is measured.
   half too: 1,024 clocks, and then a frame's worth of fetches again.
 - **Repeat a light map's first texel once before it,** in both directions, where several are packed into
   one texture. The division in perspective can come out a sixteenth of a texel too small, and the filter
-  then takes a sixteenth of what is there: of another surface's light map it shows as a faint seam.
+  then takes a sixteenth of what is there: of another surface's light map it shows as a faint seam. (Since 2026-12-30 that is
+  rare, `hist/2026-12-30-whole-sixteenths.md`; before, it was so on most pixels. The texel costs nothing, so keep it.)
 - **A light map's texture is at most 256x256,** as every texture is: 625 parts of 10x10.
 
 ## The order of the work

@@ -12,7 +12,7 @@ def linear_is_exact():
     """A linear colour (8.16, the half for rounding in it) through the same shift and product, with the reciprocal of a
     power of two: n = 7 (Q = 2**24) gives its whole part back; n = 3 (Q = 2**28, the texture's) a sixteenth of it."""
     values = [c << 16 | low for c in range(256) for low in (0, 1, 0x7FFF, 0x8000, 0xFFFF)]
-    return [all(rm.perspective(v, 0, 1 << 31 - n)[0] >> 8 == v >> 16 for v in values) for n in (7, 3)]
+    return [all(rm.colour_quotient(v, 1 << 31 - n) >> 8 == v >> 16 for v in values) for n in (7, 3)]
 
 
 def one(seed, wild=False):
@@ -50,7 +50,7 @@ def one(seed, wild=False):
             exact = F(sum(b*z*v for b, z, v in zip(bary, q, c)), sum(b*z for b, z in zip(bary, q)))
             want = math.floor(exact + F(1, 2)); Q = qp(x, y)
             for k in KS:
-                out = rm.perspective(cp[k](x, y), 0, Q)[0]; got = (out + (8 << k)) >> 4 + k; r = res[k]
+                out = rm.colour_quotient(cp[k](x, y), Q); got = (out + (8 << k)) >> 4 + k; r = res[k]
                 r[0] += 1; r[1] = max(r[1], abs(float(F(out, 16 << k) - exact))); r[2] += got != want; r[3] += not 0 <= got <= 255
                 b = bucket.setdefault((k, ratio), [0, 0]); b[0] += 1; b[1] += abs(got - want) > 1
             d = abs((lp(x, y) >> 16 & 255) - float(exact)); lin[0] = max(lin[0], d); lin[1] += d; lin[2] += 1

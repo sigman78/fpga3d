@@ -15,7 +15,7 @@ used to move all three left until the first 1 was at the top. Any unit will do, 
 The library could send all 24 bits of the float, and did at first. It rounds to 20 again, as was decided in step 1: with 24 a few pixels change and nothing gets better, and with 20 every picture can be compared with the one before.
 
 **One thing is less exact than it was in the library's old call for a single triangle,** `triangle()`, which made 1/w fit the nearest vertex. A filtered texture on a surface that faces the viewer, a pixel a texel, came out as the texels themselves at any distance. By a draw call it does so only where the distance is a power of two: at others the division
-ends just below the exact place, and the place is cut to sixteenths of a texel, so the pixel has up to a sixteenth of the texel beside it. That is so for all draw calls since step 1, with 20 bits and with 24. A test holds it to that sixteenth. It is DEF-14 in `../gpu-spec.md`, with a way out.
+ends just below the exact place, and the place is cut to sixteenths of a texel, so the pixel has up to a sixteenth of the texel beside it. That is so for all draw calls since step 1, with 20 bits and with 24. A test holds it to that sixteenth. It is DEF-14 in `../gpu-spec.md`, with a way out. (Fixed later that day, in another way than proposed: `2026-12-30-whole-sixteenths.md`.)
 
 ## What the old format was good for
 

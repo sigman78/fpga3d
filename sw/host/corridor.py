@@ -128,9 +128,9 @@ def on_light_map(a, b, part):
     """Where a place of a surface is in the light maps' texture: from the
     centre of its first texel to the centre of its last. Its part has one
     texel before the first, the same as that: in perspective a coordinate
-    can come out a sixteenth of a texel too small (rtl/rast/rast_persp.sv),
-    and the filter then takes a sixteenth of the texel before. Without it
-    there are faint seams between the surfaces."""
+    can come out a sixteenth of a texel too small (rtl/rast/rast_persp.sv; rarely since
+    2026-12-30, on most pixels before), and the filter then takes a sixteenth of the texel before. Without it
+    there were faint seams between the surfaces."""
     return (part % PER_LINE) * SLOT + 1.5 + a / LUXEL, (part // PER_LINE) * SLOT + 1.5 + b / LUXEL
 
 
