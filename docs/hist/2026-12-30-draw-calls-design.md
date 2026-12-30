@@ -9,7 +9,7 @@ It began with a question about compact vertices: is an 8-bit index not too small
 - **No vertex was ever shared.** The FPGA has had a vertex buffer with indices since 2026-12-20, and `gpu.py` has a `draw_indexed`. But that one looks the indices up on the PC and sends three vertices for each triangle. It was
   written down under "Not done" in `graphics-api.md`, but the name suggests otherwise.
 - **Looking for equal vertices in what is sent finds few:** 14% fewer bytes in the heaviest view. The PC scales 1/w and shifts u and v for each triangle, so one vertex is sent with different bits each time. That scaling
-  dates from `pc_setup`; the FPGA has scaled for itself ever since it assembles triangles from the vertex buffer. With one scale for many triangles it is 30%.
+  dates from `pc_setup`; the FPGA has scaled for itself ever since it assembles triangles from the vertex buffer. With a value of the vertex's own it is 30%.
 - **256 is no limit in practice.** Of 108 models 26 have more vertices, at most 658, and none needs more than three meshlets. After culling none in 32 frames had more than 231.
 - **The order of the triangles matters more than the buffer's size.** A terrain in random order takes 2.9 vertices a triangle with 256 places and 2.8 with 512; in a good order 0.59. The first way to grow meshlets
   (always the triangle that adds fewest vertices) brought nothing on a terrain stored row by row, 0.68 as before. With ties going to the triangle whose vertices came first they grow round, and it is 0.58.
@@ -20,6 +20,9 @@ It began with a question about compact vertices: is an 8-bit index not too small
 ## Decided by the user
 
 The interface is explicit and modern, with lists, strips and indexed meshes; the old calls go without a transition; compact vertices are parked; and neither hardware nor interface is fitted to Quake.
+
+Two more came from the user's questions about the first draft. Why does a shared vertex not simply have one 1/w, without any "near"? It can: 16 significant bits are enough, and a scale taken from the neighbours would have made pictures depend on
+what was culled. And can the step from polygons to triangles not be somewhere else? It can be behind the clipping, with a hint in the index buffer.
 
 ## Ideas not taken
 

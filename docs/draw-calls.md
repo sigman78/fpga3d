@@ -1,7 +1,7 @@
 # Draw calls and meshlets: design
 
 *2026-12-30. A design; nothing is built. Step 1 of three: (1) this, on the PC only; (2) the formats `pc_setup` and `unindexed`
-leave the FPGA; (3) triangle setup in two stages. The direction is the user's: an explicit interface that looks modern, with
+leave the FPGA and 1/w becomes a float; (3) triangle setup in two stages. The direction is the user's: an explicit interface that looks modern, with
 triangle lists, triangle strips and indexed meshes, which the library turns into what the FPGA draws; the old calls go at once; and
 Quake 2 is one sample workload, not what the design is fitted to. The rest are my choices, each with its reason.*
 
@@ -34,7 +34,7 @@ A new file, `sw/host/mesh.py`, has what is done once, when a mesh is loaded:
 
 | Function | |
 | --- | --- |
-| `polygons(counts)` | indices for convex polygons, quads and fans |
+| `polygons(counts)` | indices for convex polygons, quads and fans, and which triangles make one **face** (below) |
 | `weld(vertices)` | equal vertices become one: vertices and indices |
 | `optimize(indices)` | another order of the triangles, so that meshlets come out round and share more |
 
@@ -43,6 +43,34 @@ A new file, `sw/host/mesh.py`, has what is done once, when a mesh is loaded:
 **Nothing is compared while drawing.** Which vertices are shared is what the program says: by its indices, or by the order of a strip. A `triangle_list` drawn with `draw` shares nothing and goes out as it is, even if some
 of its vertices are equal; a program that wants them shared calls `weld` once, when it loads the mesh.
 
+## Faces: where polygons become triangles
+
+A program that has polygons gives triangles, as everywhere. But an index buffer may say which of its triangles in a row are one flat convex face: `create_buffer(indices, faces=counts)`, which `polygons` fills in. It is a hint: the draw
+calls are the same, the picture is the same, and without it everything works.
+
+The library then culls and clips a face once, not triangle by triangle, and sends it as a fan. So the border between polygons and triangles is behind the clipping, inside the library, and not in the interface. The program answers for a face being flat, also
+after its vertex stage. A draw that begins or ends within a face has that one as separate triangles, and `optimize` keeps faces whole. Once clipping is in the FPGA the hint can be ignored.
+
+## 1/w
+
+Today the number sent is 2**31 * near / w, where near is the nearest vertex **of the triangle**. The first draft of this design took the nearest of the batch. Both make a vertex's number depend on its neighbours, and with a batch even on what was culled, so
+the last bits of a wall could change because a monster moved. Instead:
+
+- **The value is 1/w, rounded to 20 significant bits.** Nothing else goes into it: a floating point number.
+- **In this step** it is put into the 32-bit word of today with a shift that is the same for a batch, a power of two. The FPGA shifts each triangle's three left as far as they go anyway, so the shift falls out again exactly (for vertices up to 2,048 times as far
+  as the batch's nearest; beyond that the last bits go).
+- **In step 2** the word becomes a 32-bit float, and no shift is left on the PC. Primitive assembly then takes the largest exponent of the three and moves the other two by the difference, instead of looking for the first 1 a bit a clock.
+  What that costs in LUTs has not been looked at. The vertex stays as large as it is.
+
+| Significant bits of 1/w | 24 | 20 | 16 | 14 | 12 | 10 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Worst error in texels: wall, 512 texels, depth 1:8 | 0.0000 | 0.0002 | 0.003 | 0.012 | 0.05 | 0.18 |
+| Worst error in texels: floor, 4,096 texels, depth 1:1000 | 0.0001 | 0.001 | 0.024 | 0.09 | 0.36 | 1.4 |
+| Pixels unlike those with 24 bits, 8 frames on the model | | 0.03% | 0.25% | 0.9% | 3.0% | not compared |
+
+A texel is divided into sixteenths, and the division for a pixel keeps 16 bits of 1/w (`rast_persp.sv`), so 16 bits would do and 20 are plenty. With one shift for a whole frame 0.001% of the pixels changed, by one step of colour. Against today's pictures
+about 10% of the pixels change, nearly all by one step of 32 and none by more than 3: the scale is another one.
+
 ## From a draw call to batches
 
 A **meshlet** is a run of a draw's triangles with at most 256 different vertices. A **batch** is one load of the vertex buffer and the indices that draw from it.
@@ -50,13 +78,13 @@ A **meshlet** is a run of a draw's triangles with at most 256 different vertices
 1. **Cut**, once. At the first draw of a range of an index buffer, its triangles are gathered in their order until the next one would bring in a 257th
    vertex. The result is kept with the index buffer, for that range and topology, until the buffer is written. (Not when the buffer is made: the ranges are not known then.)
 2. **Vertex stage**, once for each vertex and not for each corner of a triangle.
-3. **Cull and clip** triangles. What is wholly in view and faces the eye stays indexed.
+3. **Cull and clip** triangles, or whole faces. What is wholly in view and faces the eye stays indexed.
 4. **Drop** the vertices that no triangle uses any more, and number the others from 0.
 5. **Pack**: meshlets that follow each other with the same state share a batch as long as they fit.
 6. **Send** the vertices, then the indices.
 
-For each batch there is one scale of 1/w (2**31 at its nearest vertex) and one shift of u and v, by whole textures. Today both are chosen for each
-triangle, and that alone is why equal vertices are sent with different bits. The FPGA needs neither: primitive assembly scales each triangle's 1/w itself (`vertex-buffer.md`).
+**What is sent for a vertex depends on that vertex alone**, not on the triangle it is in or on what else is in view: see "1/w" below. u and v are moved by whole textures only where a meshlet needs it to stay within
+2,048 texels, and the same for all its vertices, seen or not.
 
 **Strips.** What is left of a strip after culling is runs of neighbouring triangles, and each run is sent as a strip. It does not matter whether a run begins with an odd
 triangle, because the PC has culled already and the FPGA's culling is off.
@@ -65,10 +93,10 @@ triangle, because the PC has culled already and the FPGA's culling is off.
 
 | | Why |
 | --- | --- |
-| Triangles cut at the edge of the view | they have new vertices |
+| Triangles and faces cut at the edge of the view | they have new vertices |
 | Lines and points | made into rectangles for each frame |
 | Flat shading, depth bias by slope | the vertex has a value of its own for each triangle |
-| A batch whose u or v goes beyond 2,048 texels either way after the shift, or whose farthest vertex is over 4,096 times as far as its nearest | the limits of the vertex format's precision |
+| A meshlet whose u or v goes beyond 2,048 texels either way even after the shift | the range of the vertex format |
 
 So fans stay in the FPGA, and only the library uses them.
 
@@ -98,13 +126,12 @@ Optimizing took 0.1 to 0.3 s for 8,192 triangles, which is for loading and not f
 | | Vertices, kB | Frame, ms | Frame with setup in two stages (step 3), ms |
 | --- | --- | --- | --- |
 | Today | 266 / 64.8 | 27.5 / 9.9 | 25.4 / 9.1 |
-| Shared vertices, walls still polygons | 186 / 46.0 | 25.3 / 9.4 | 21.4 / 8.5 |
-| **Shared vertices, walls as triangles: this design** | 191 / 49.5 | 25.8 / 9.8 | 21.7 / 8.8 |
-| The same, clipped only where the guard band ends | 189 / 47.9 | 33.0 / 12.0 | 28.8 / 11.1 |
+| **Shared vertices, walls clipped as faces: this design** | 186 / 46.0 | 25.3 / 9.4 | 21.4 / 8.5 |
+| The same without faces, each triangle clipped by itself | 191 / 49.5 | 25.8 / 9.8 | 21.7 / 8.8 |
+| That, clipped only where the guard band ends | 189 / 47.9 | 33.0 / 12.0 | 28.8 / 11.1 |
 
 - **Sharing and two-stage setup need each other.** Alone they save 2.2 and 2.1 ms of the heaviest view, together 6.1.
-- **Polygons as triangles cost** 0.3 to 0.5 ms: a wall at the edge of the view is cut triangle by triangle, 7% more triangles on the route. I take that for an interface without a topology that no
-  graphics library has any more.
+- **Faces are worth having:** without them a wall at the edge of the view is cut triangle by triangle, 7% more triangles on the route and 0.3 to 0.5 ms.
 - **Clipping stays at the edge of the view.** Leaving it to the guard band would let more triangles share, but the FPGA walks the pixels outside, 7 ms of them in the heaviest view.
 
 ## Workloads
@@ -125,11 +152,13 @@ Each says: triangles, vertices and bytes a triangle, batches, the PC's time, and
 ## How it is checked
 
 - The board and the model agree in every pixel, as ever.
-- Old against new on the 32 frames: **not bit for bit the same**, since 1/w and the texture coordinates are rounded otherwise. The depth and the edges of triangles that are not cut stay exactly the same; how many pixels change and by how much is measured and written down before the old code goes.
+- Old against new on the 32 frames: **not bit for bit the same**, since 1/w has another scale. The depth and the edges of triangles that are not cut stay exactly the same; how many pixels change and by how much is measured and written down before the old code goes.
 - Cutting: every triangle once, in its order, never over 256 vertices; for random meshes and all the workloads.
+- **Steady:** a vertex gives the same words whatever is culled or drawn beside it, and a picture stays the same in every pixel when something is added behind it.
 - Each limit in the table of loose triangles has a test on either side of it.
 - Deliberate faults, as for the other modules.
-- Goals: at most 25.8 and 9.8 ms in the table above, and no more of the PC's time than today (10.0 ms to prepare the heaviest view, 2.8 in the mean). The last is not certain: the scratch copy took 13.4 and 3.6, because walls as triangles have more corners to clip, cull and turn into words. Sending has to be watched as well (10.5 and 3.2 ms today, without the link): the scratch copy took 25 and 8.3, since it found equal vertices by comparing whole rows. The design knows them by their index, which is far cheaper; the workloads report preparing and sending apart.
+- Goals: at most 25.3 and 9.4 ms in the table above, and no more of the PC's time than today: 10.6 ms to prepare and 10.5 to send for the heaviest view, 3.3 and 3.2 in the mean, without the link. The scratch copy took as long to prepare (11.1 and 3.1) and
+  twice as long to send, since it found equal vertices by comparing whole rows. The design knows them by their index, which is far cheaper. The workloads report preparing and sending apart.
 
 ## The order of the work
 
