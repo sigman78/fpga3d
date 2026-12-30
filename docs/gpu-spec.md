@@ -161,7 +161,7 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | GEO-06 | Points and lines | **No?** | Drawn by the program as thin triangles, as on the Voodoo |
 | GEO-07 | Quads, polygons | **No?** | A fan does it |
 | GEO-08 | Drawing a run of vertices without indices (`draw(first, count)`) | **Missing** | Every vertex of a run needs an index word today (`command-stream.md`, rough edge 3) |
-| GEO-09 | More than 256 vertices, 16- and 32-bit indices | **Planned**, in the library | A mesh of any size is cut into meshlets of 256 vertices, which share them (`draw-calls.md`, step 1). Until then `gpu.py` takes any index and sends every triangle with three vertices of its own |
+| GEO-09 | More than 256 vertices, 16- and 32-bit indices | **Done**, in the library (not on the board yet) | A mesh of any size is cut into meshlets of 256 vertices, which share them (`draw-calls.md`, step 1) |
 | GEO-10 | Sub-pixel positions, 4 bits | **Done** | |
 | GEO-11 | Fill rule | **Done** | A pixel is drawn if its centre is inside; on a shared edge exactly one triangle draws it (left and top edges count as inside). Exact edges: no rounding that adds up |
 | GEO-12 | Guard band | **Done** | Positions may be up to 2,047 pixels away; nothing off the target is drawn |
@@ -349,8 +349,7 @@ alpha test; a second texture with mip levels of its own, multiplied with the fir
 scissor rectangle; the depth test before the texture; clamp addressing for each of u and v; a capability and version register; a link of 14.8 MB/s beside the serial line.
 
 **Planned:** 640x480 with its depth buffer (TGT-04, DEP-07); 10,000 triangles a
-frame (SPD-08, SPD-12); more pixels a clock (SPD-10); meshes of any size that share their vertices
-(GEO-09) and triangle setup in two stages (SPD-14), both in `draw-calls.md`.
+frame (SPD-08, SPD-12); more pixels a clock (SPD-10); triangle setup in two stages (SPD-14, `draw-calls.md`).
 
 **Missing**, in the order proposed for the plan:
 

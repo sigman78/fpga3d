@@ -298,7 +298,8 @@ class View:
         counts = level.counts[faces]
         rows = np.repeat(level.starts[faces] - (np.cumsum(counts) - counts), counts) + np.arange(int(counts.sum()))
         corners = level.points[rows] @ transform[:, :3].T + transform[:, 3]
-        corners = gpu_pass.in_view(corners, counts, np.arange(len(faces)), np.array([[0, 0, 1, 1], [1, 0, 0, 1], [-1, 0, 0, 1], [0, 1, 0, 1], [0, -1, 0, 1]], float))[0]
+        corners, seen = gpu_pass.in_view(corners, np.arange(len(corners)), counts, np.array([[0, 0, 1, 1], [1, 0, 0, 1], [-1, 0, 0, 1], [0, 1, 0, 1], [0, -1, 0, 1]], float))[:2]
+        corners = corners[seen]
         if not len(corners):
             return None
         width, height = self.device.width, self.device.height

@@ -42,7 +42,7 @@ def colours(link):
 
 
 def draw(device, frame, vertices, first=0, count=None, uniforms=None, textures=(), indices=None, **desc):
-    """One draw call with a pipeline of its own."""
+    """One draw call with a pipeline of its own; with lists for `first` and `count` a multi_draw."""
     frame.set_pipeline(device.create_pipeline(**{"dither": False, **desc}))
     vertices = device.create_buffer(vertices)
     frame.set_vertex_buffer(vertices)
@@ -51,7 +51,9 @@ def draw(device, frame, vertices, first=0, count=None, uniforms=None, textures=(
     for unit in (0, 1):
         texture = textures[unit] if unit < len(textures) else None
         frame.set_texture(unit, *(texture if isinstance(texture, tuple) else (texture,)))
-    if indices is None:
+    if isinstance(first, list):
+        frame.multi_draw(first, count)
+    elif indices is None:
         frame.draw(first, vertices.count if count is None else count)
     else:
         frame.set_index_buffer(device.create_buffer(indices))
@@ -249,15 +251,15 @@ FLOOR_AT = np.array([(0, 0), (4, 0), (4, 30), (0, 30)], float)
 
 def test_trilinear_only_where_the_level_changes():
     """A wall seen straight on, all of it from one level, is drawn as with bilinear filtering, and a floor that goes far away as with trilinear;
-    "auto" gives the wall and the floor each its own filter within one draw."""
+    "auto" gives the wall and the floor each its own filter, as two draws of one multi_draw."""
     wall = np.array([(-3, 0, -10), (3, 0, -10), (3, 3, -10), (-3, 3, -10)], float)
     at_wall = np.array([(0, 0), (.2, 0), (.2, .1), (0, .1)])
     pictures = {}
     for mip in ("auto", "linear", "nearest", "none"):
         link, device = new_device()
         frame = device.begin_pass(clear_color=(0, 0, 0), clear_depth=1.0)
-        draw(device, frame, {"position": np.concatenate([floor(5, 200), wall]), "uv0": np.concatenate([FLOOR_AT, at_wall])}, uniforms={"transform": VIEW},
-             textures=[(noise(device), Sampler(mip=mip))], topology="quad_list", depth_compare="less")
+        draw(device, frame, {"position": np.concatenate([floor(5, 200), wall]), "uv0": np.concatenate([FLOOR_AT, at_wall])}, [0, 4], [4, 4], {"transform": VIEW},
+             [(noise(device), Sampler(mip=mip))], topology="quad_list", depth_compare="less")
         frame.end()
         pictures[mip] = picture(link)
     upper, lower = slice(0, H // 2), slice(H // 2 + 2, H)
@@ -362,7 +364,7 @@ def test_a_surface_in_parts_has_one_sharpness():
         texture = noise(device)
         frame = device.begin_pass(clear_color=(0, 0, 0), clear_depth=1.0)
         all_of_them = {"position": np.concatenate([places + (n - 2, 0, n / 3) for n, (places, _at) in enumerate(walls)]), "uv0": np.concatenate([at / 4 for _places, at in walls])}
-        for first, count in [(0, 20)] if together else [(4 * n, 4) for n in range(5)]:
+        for first, count in [([0, 4, 8, 12, 16], [4] * 5)] if together else [(4 * n, 4) for n in range(5)]:
             draw(device, frame, all_of_them, first, count, {"transform": VIEW}, [(texture, Sampler(mip="auto", anisotropy=8))], topology="quad_list", depth_compare="less")
         frame.end()
         pictures.append(picture(link))
@@ -375,7 +377,7 @@ def test_a_surface_in_parts_has_one_sharpness():
 
     def one_call():
         frame = device.begin_pass(clear_color=(0, 0, 0), clear_depth=1.0)
-        draw(device, frame, {"position": np.concatenate([places for places, _at in walls]), "uv0": np.concatenate([at * 8 for _places, at in walls])}, 0, 20,
+        draw(device, frame, {"position": np.concatenate([places for places, _at in walls]), "uv0": np.concatenate([at * 8 for _places, at in walls])}, [0, 4, 8, 12, 16], [4] * 5,
              {"transform": VIEW}, [(texture, Sampler(anisotropy=8))], topology="quad_list", depth_compare="less")
         frame.end()
 

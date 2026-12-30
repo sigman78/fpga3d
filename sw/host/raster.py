@@ -1485,54 +1485,6 @@ class Raster:
         self._drawn = self._drawn or self.morton
         return triangles
 
-    def draw_polygons(self, table, counts, shade=False, texture=False, two=False, alpha=False, color=0xFFFF):
-        """Draw many convex polygons in perspective, each as a fan of
-        triangles: the fast way, for a program that has its vertices in
-        numpy arrays. `table` is from vertex_table(), and `counts` says how many
-        of its rows each polygon has (3 to 256). They all have the attributes named: `shade`, colours
-        (with `alpha`, that too), else `color` for all; `texture`; `two`, the
-        second texture as well. Returns how many triangles.
-
-        The vertex buffer is used round and round: a vertex that
-        load_vertices() put there is lost, unless it is loaded again."""
-        import numpy as np
-        counts = np.asarray(counts)
-        if not len(counts):
-            return 0
-        if counts.min() < 3 or counts.max() > VTX_COUNT:
-            raise ValueError(f"a polygon has 3 to {VTX_COUNT} vertices")
-        two = two and texture and self._tex2_size is not None
-        mip = texture and self._mip is not None and (self._tex_levels or two and self._tex2_levels)
-        persp_color = self._persp_color and shade
-        if not shade:
-            self._set(RAST_COLOR, color & M16)
-        self._set_mode((MODE_SHADE, MODE_TEXTURE, MODE_PERSP, MODE_MIP, MODE_TWO_TEXTURES, MODE_VERTEX_ALPHA, MODE_PERSP_COLOR),
-                       (shade, texture, texture or persp_color, mip, two, shade and alpha, persp_color))
-        self._set(RAST_PRIM, PRIMS["fan"])
-        columns = [0, 1, 2]
-        for on, more in ((shade, TABLE_COLOUR), (texture, TABLE_UV), (texture or persp_color, TABLE_W), (two, TABLE_UV2)):
-            columns += more if on else ()
-        words = table[:, columns]
-        ends = np.cumsum(counts)
-        first = begin = 0                                      # the polygon and the vertex that the next batch begins with
-        while first < len(counts):
-            last = int(np.searchsorted(ends, begin + VTX_COUNT, side="right"))
-            end = int(ends[last - 1])
-            if self._vtx_addr != self._next:
-                self.link.write(RAST_VTX_ADDR, self._next)
-            self._block_of(RAST_VTX_DATA, words[begin:end].ravel())
-            indices = (self._next + np.arange(end - begin)) % VTX_COUNT
-            for index in indices.tolist():
-                self._loaded.pop(index, None)
-            indices[np.append(0, ends[first:last - 1] - begin)] |= INDEX_RESTART
-            self._block_of(RAST_INDEX, indices)
-            self._next = self._vtx_addr = (self._next + end - begin) % VTX_COUNT
-            first, begin = last, end
-        triangles = int(counts.sum()) - 2 * len(counts)
-        self.triangles += triangles
-        self._drawn = self._drawn or self.morton
-        return triangles
-
     def texture(self, base, size=None, filter=None, levels=False, format="rgb565", clamp=False):
         """Draw textured triangles with a Texture (from Textures), or with
         the picture of `size` x `size` words (or of `size`'s width x height)

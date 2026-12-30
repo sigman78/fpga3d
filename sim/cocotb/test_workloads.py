@@ -66,14 +66,17 @@ def test_every_view_shows_something(name):
         assert stats.polygons == workload.triangles and stats.triangles > 1000, step
 
 
-@pytest.mark.parametrize("one, other", [("terrain", "shuffled"), ("knot", "strips")])
+@pytest.mark.parametrize("one, other", [("terrain", "shuffled"), ("terrain", "optimized"), ("knot", "strips")])
 def test_one_mesh_given_in_two_ways_is_one_picture(one, other):
+    """But for how its texture's coordinates are rounded: they are moved by whole textures, for each meshlet."""
     pictures = []
     for name in (one, other):
         link = ModelLink()
         workloads.WORKLOADS[name](Device(link, W, H, fmt="indexed")).draw(2)
-        pictures.append(link.mem_read(0, W * H))
-    assert len(set(pictures[0])) > 50 and list(pictures[0]) == list(pictures[1])
+        words = np.array(link.mem_read(0, W * H))
+        pictures.append(np.stack([words >> 11, words >> 5 & 63, words & 31]))
+    apart = np.abs(pictures[0] - pictures[1]).max(axis=0)
+    assert len(np.unique(pictures[0])) > 30 and apart.max() <= 3 and (apart > 0).mean() < (0.01 if one == "knot" else 0.25)
 
 
 def test_a_captured_frame_can_be_drawn_by_itself(tmp_path):
@@ -95,4 +98,4 @@ def test_a_captured_frame_can_be_drawn_by_itself(tmp_path):
         whole.draw(n)                                          # (no page is ever shown, so all frames go to the first)
         assert len(memory) > 5000 and all(link.mem[at] == word for at, word in memory.items())
         triangles, vertices, batches = sent[n]
-        assert 5000 < triangles < vertices <= 256 * batches
+        assert 5000 < triangles and triangles / 2 < vertices < 0.75 * triangles and vertices <= 256 * batches

@@ -2,6 +2,7 @@
 
     terrain    a large mesh in one draw, near and far at once, with a texture that repeats beyond the range of a vertex's u and v
     shuffled   the same mesh with its triangles in random order: the worst case for a vertex buffer
+    optimized  the shuffled one after mesh.optimize, as a program would load it
     knot       a smooth closed mesh of 6,000 vertices, colours and no texture; half of it faces away
     strips     the same mesh as triangle strips
     boxes      400 small objects with sharp edges: a draw call, a transform and one of four textures for each
@@ -19,6 +20,7 @@ import numpy as np
 
 import raster
 from gpu import Device, Sampler, perspective
+from mesh import optimize
 
 W, H, STEPS, NEAR = 320, 240, 8, 0.5
 SUN = np.array([0.5, 0.8, 0.33])
@@ -76,7 +78,7 @@ class Workload:
 class Terrain(Workload):
     SIDE, WIDE, REPEATS = 96, 192.0, 32                       # cells a side, units a side, how often the texture fits
 
-    def __init__(self, device, shuffled=False):
+    def __init__(self, device, shuffled=False, optimized=False):
         super().__init__(device)
         n = self.SIDE + 1
         z, x = np.meshgrid(np.linspace(-0.5, 0.5, n) * self.WIDE, np.linspace(-0.5, 0.5, n) * self.WIDE, indexing="ij")
@@ -88,6 +90,8 @@ class Terrain(Workload):
         triangles = grid(n, n).reshape(-1, 3)
         if shuffled:
             triangles = np.random.default_rng(5).permutation(triangles)
+        if optimized:
+            triangles = optimize(triangles)[0].reshape(-1, 3)
         self.triangles, self.indices = len(triangles), device.create_buffer(triangles.ravel())
         self.ground = device.create_texture(pattern(128, 1, (0.7, 0.9, 0.5)))
         self.pipeline = device.create_pipeline(cull="back", depth_compare="less")
@@ -112,6 +116,11 @@ class Terrain(Workload):
 class Shuffled(Terrain):
     def __init__(self, device):
         super().__init__(device, shuffled=True)
+
+
+class Optimized(Terrain):
+    def __init__(self, device):
+        super().__init__(device, shuffled=True, optimized=True)
 
 
 class Knot(Workload):
@@ -193,7 +202,7 @@ class Boxes(Workload):
             frame.draw_indexed(0, self.indices.count)
 
 
-WORKLOADS = {"terrain": Terrain, "shuffled": Shuffled, "knot": Knot, "strips": Strips, "boxes": Boxes}
+WORKLOADS = {"terrain": Terrain, "shuffled": Shuffled, "optimized": Optimized, "knot": Knot, "strips": Strips, "boxes": Boxes}
 
 
 def main():

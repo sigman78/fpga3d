@@ -8,7 +8,7 @@
 - **Resources**, made once: textures, vertex buffers, index buffers. A texture and a buffer can be written later, in part.
 - **Pipelines**, made once and never changed: everything about how something is drawn that is known beforehand (blending, depth, culling, how textures are combined, a vertex program...).
 - **Passes.** A pass draws into the picture or into a texture. `set_...()` chooses a pipeline, textures with their samplers, buffers, and uniforms (values such as the
-  transform); `draw`, `draw_indexed` and `multi_draw` draw. `end()` works everything out at once and sends it, which is what makes Python fast enough. `Device.present()` shows the picture.
+  transform); `draw`, `draw_indexed`, `multi_draw` and `multi_draw_indexed` draw. `end()` works everything out at once and sends it, which is what makes Python fast enough. `Device.present()` shows the picture.
 
 ```python
 device = Device(link, pages=3)
@@ -52,7 +52,7 @@ A capability that the design on the board lacks is `missing` there, whatever the
 | `topology.lines` | pc | GEO-06 | drawn as thin rectangles; of any width |
 | `topology.points` | pc | GEO-06 | drawn as squares, or as sprites |
 | `fill.lines` | pc | GEO-06 | the edges of the polygons, drawn as lines |
-| `index.any` | pc | GEO-09 | indices of any size: the PC looks the vertices up |
+| `index.any` | pc | GEO-09 | indices of any size: the PC cuts the mesh into parts of 256 vertices, which share them |
 | `vertex.program` | pc | GEO-21 | a Python function over all the vertices of a draw |
 | `cull` | pc | GEO-14 | what is turned away is not sent |
 | `shade.flat` | pc | SHD-03 | each corner is sent with the first one's colour |
@@ -111,8 +111,15 @@ lights, is the additive mode with all alphas left out.
 - **`convex_polygons` is a topology** (OpenGL's old polygons). A wall of eight corners is clipped once, not six times.
 - **A texture or a buffer cannot be written within a pass**, which draws only when it ends. A new texture can be made.
 
+## Meshes
+
+- **A vertex that several triangles use is worked out and sent once**, if the indices say so, or a strip does. Nothing is compared while drawing. `mesh.weld` makes one of equal vertices, and `mesh.optimize` puts the triangles in an order in
+  which neighbours follow each other; both are for loading a mesh, not for a frame.
+- **`create_buffer(indices, faces=...)`** says which triangles in a row are one flat convex face, as `mesh.polygons` makes them. It is a hint: they are culled and clipped as one, and the picture stays the same but for rounding.
+- **One draw is one surface:** it gets one filter with `mip="auto"`, and one sharpness with `anisotropy`. Several draws in a `multi_draw` with the same number in `groups` are one surface too.
+- How it works, and what it brings: `draw-calls.md`.
+
 ## Not done
 
-- A mesh of many triangles is sent as triangles by themselves: three vertices each, though most are shared. The FPGA's vertex buffer could keep them. It matters for monsters, not for walls.
 - `mirror` could be exact for textures up to 128 texels, by keeping the mirrored picture as well.
 - Two passes for what one cannot do (a third texture, some blends).

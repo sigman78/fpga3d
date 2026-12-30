@@ -60,7 +60,7 @@ FEATURES = {
     "topology.lines": Feature(PC, "GEO-06", "drawn as thin rectangles; of any width"),
     "topology.points": Feature(PC, "GEO-06", "drawn as squares, or as sprites"),
     "fill.lines": Feature(PC, "GEO-06", "the edges of the polygons, drawn as lines"),
-    "index.any": Feature(PC, "GEO-09", "indices of any size: the PC looks the vertices up"),
+    "index.any": Feature(PC, "GEO-09", "indices of any size: the PC cuts the mesh into parts of 256 vertices, which share them"),
     "vertex.program": Feature(PC, "GEO-21", "a Python function over all the vertices of a draw"),
     "cull": Feature(PC, "GEO-14", "what is turned away is not sent"),
     "shade.flat": Feature(PC, "SHD-03", "each corner is sent with the first one's colour"),
@@ -329,12 +329,15 @@ def _resized(picture, size):
 
 
 # ---- buffers -----------------------------------------------------------------------
+FACE_MOST = 240          # triangles of a face that is drawn as one: with its corners, and those that clipping adds, it fits a batch
+
+
 class Buffer:
     """What Device.create_buffer returns: named columns, or indices. It is kept on the PC, which does the vertices' work; the interface does not say so, and the day the FPGA can use it
     there it can go to the board."""
 
-    def __init__(self, data):
-        self.restart = None
+    def __init__(self, data, faces=None):
+        self.restart, self.faces, self._meshlets = None, None, {}
         if isinstance(data, Buffer):
             data = data.fields
         if not hasattr(data, "keys") and np.asarray(data).dtype.names is None:
@@ -343,7 +346,12 @@ class Buffer:
                 raise ValueError("a buffer is a dictionary of arrays or an array with named fields, for vertices; or a flat array of whole numbers, for indices")
             self.fields, self.indices, self.count = None, data.astype(np.int64), len(data)
             self.restart = np.iinfo(data.dtype).max if data.dtype.kind == "u" else -1
+            if faces is not None:
+                self.face_sizes = np.asarray(faces, int).reshape(-1)
+                self.faces = self._faces()
             return
+        if faces is not None:
+            raise ValueError("faces are of an index buffer")
         names = list(data.keys()) if hasattr(data, "keys") else data.dtype.names
         self.fields, self.indices = {name: self._column(np.asarray(data[name])) for name in names}, None
         lengths = {len(column) for column in self.fields.values()}
@@ -357,13 +365,35 @@ class Buffer:
         values = values / np.iinfo(values.dtype).max if values.dtype.kind == "u" else values.astype(float)
         return values[:, None] if values.ndim == 1 else values
 
+    def _faces(self):
+        """For each triangle, how many its face has and which of them it is."""
+        sizes = self.face_sizes
+        if len(sizes) and sizes.min() < 1 or 3 * sizes.sum() != self.count:
+            raise ValueError("the faces have more or fewer triangles than the index buffer")
+        within = np.arange(int(sizes.sum())) - np.repeat(np.cumsum(sizes) - sizes, sizes)
+        triangles, follows = self.indices.reshape(-1, 3), np.flatnonzero(within)
+        if (triangles[follows, 0] != triangles[follows - 1, 0]).any() or (triangles[follows, 1] != triangles[follows - 1, 2]).any():
+            raise ValueError("a face is a fan of triangles around its first corner")
+        sizes = np.repeat(sizes, sizes)
+        large = sizes > FACE_MOST                               # (more than a batch may take: they stay triangles)
+        return np.where(large, 1, sizes), np.where(large, 0, within)
+
+    def meshlets(self, topology):
+        """The Meshlets of these indices: cut when a range of them is first drawn, and kept until they are written."""
+        if topology not in self._meshlets:
+            self._meshlets[topology] = gpu_pass.Meshlets(self.indices, topology, self.restart, self.faces)
+        return self._meshlets[topology]
+
     def write(self, data, first=0):
-        """Other values from element `first` on. Between passes, as Texture.write."""
+        """Other values from element `first` on. Between passes, as Texture.write. Faces stay as they were given."""
         new = Buffer(data)
         if first < 0 or first + new.count > self.count:
             raise ValueError("beyond the buffer's end")
         if self.indices is not None:
             self.indices[first:first + new.count] = new.indices
+            self._meshlets = {}
+            if self.faces is not None:
+                self.faces = self._faces()
         else:
             for name, column in new.fields.items():
                 self.fields[name][first:first + new.count] = column
@@ -511,7 +541,15 @@ class Pipeline:
 
 # ---- passes ------------------------------------------------------------------------
 State = collections.namedtuple("State", "pipeline textures samplers vertices indices uniforms viewport scissor fog")
-Draw = collections.namedtuple("Draw", "state firsts counts base indexed groups")
+Draw = collections.namedtuple("Draw", "state firsts counts bases indexed groups")
+
+Geometry = collections.namedtuple("Geometry", "table row_draw at counts draw_of groups sheets sheet_of place")
+Geometry.__doc__ = """What draws are made of. `table`: vertices after the vertex stage, in clip space (gpu_pass.COLUMNS); `row_draw`: whose each is. Then for the polygons `at`, the row of each corner; `counts`, how
+many each has; `draw_of`; `groups`: which surface it is of. `sheets`: how many rows each meshlet has, the first rows; `sheet_of`: a polygon's meshlet, or -1 if it has vertices of
+its own; `place`: see gpu_pass.Shape."""
+
+Batch = collections.namedtuple("Batch", "state shaded faded colour smooth bias strips first_row first_index")
+Batch.__doc__ = """One load of the vertex buffer and what is drawn of it. `shaded`: with the vertices' colours, `faded`: and their alpha; `colour`: else the one of all, red, green, blue, alpha."""
 
 Stats = collections.namedtuple("Stats", "calls polygons drawn clipped culled triangles vertices words prepare send")
 Stats.__doc__ = """What a pass did. `calls` and `polygons`: given to it.
@@ -530,6 +568,7 @@ class Pass:
         self.device, self.width, self.height = device, width, height
         self.state = State(None, (None, None), (DEFAULT_SAMPLER, DEFAULT_SAMPLER), None, None, {}, (0, 0, width, height, 0.0, 1.0), None, None)
         self.draws, self.skipped, self.open = [], 0, True
+        self.surfaces = 0
 
     def _set(self, **what):
         self.state = self.state._replace(**what)
@@ -576,27 +615,24 @@ class Pass:
         self.multi_draw([first], [count])
 
     def draw_indexed(self, first, count, base_vertex=0):
-        """Vertices `base_vertex` + index, for `count` indices from `first` on. The highest number that the indices' type has (without sign; else -1)
-        starts a strip or a fan anew."""
-        indices, topology = self.state.indices, self.state.pipeline.desc.topology
-        if indices is None or indices.indices is None:
-            raise ValueError("draw_indexed() without an index buffer")
-        if first < 0 or first + count > indices.count:
-            raise ValueError("beyond the index buffer's end")
-        firsts, counts = [first], [count]
-        if topology in ("triangle_strip", "triangle_fan", "line_strip", "convex_polygons"):
-            cuts = first + np.flatnonzero(indices.indices[first:first + count] == indices.restart)
-            begins = np.append(first, cuts + 1)
-            firsts, counts = begins, np.append(cuts, first + count) - begins
-        self._add(firsts, counts, base_vertex, True, None)
+        """Vertices `base_vertex` + index, for `count` indices from `first` on. A vertex that several triangles use is worked out and sent once. The highest number that the indices'
+        type has (without sign; else -1) starts a strip anew."""
+        self.multi_draw_indexed([first], [count], base_vertex)
 
     def multi_draw(self, firsts, counts, groups=None):
-        """Many draws in one, each `counts` vertices from `firsts` on; with "convex_polygons" each is a polygon.
-        `groups`: a number for each, the same for those that are parts of one flat surface with one texture. They
-        then get the same filter (Sampler mip="auto"), so that no seam shows between them. Without it every polygon is a surface."""
+        """Many draws in one, each `counts` vertices from `firsts` on.
+        One draw is one surface: all of it gets the same filter (Sampler mip="auto") and the same sharpness (anisotropy). `groups`: a number for each, the same for
+        those that are parts of one flat surface with one texture, so that no seam shows between them."""
         self._add(firsts, counts, 0, False, groups)
 
-    def _add(self, firsts, counts, base, indexed, groups):
+    def multi_draw_indexed(self, firsts, counts, base_vertices=0, groups=None):
+        """Many draws by index in one, each `counts` indices from `firsts` on; `base_vertices`: one for all, or a number for each. `groups`: as for multi_draw."""
+        indices = self.state.indices
+        if indices is None or indices.indices is None:
+            raise ValueError("draw_indexed() without an index buffer")
+        self._add(firsts, counts, base_vertices, True, groups)
+
+    def _add(self, firsts, counts, bases, indexed, groups):
         if not self.open:
             raise ValueError("the pass has ended")
         state, firsts, counts = self.state, np.asarray(firsts, int), np.asarray(counts, int)
@@ -604,9 +640,9 @@ class Pass:
             raise ValueError("a draw needs a pipeline and a vertex buffer")
         if not len(firsts):
             return
-        if not indexed and (firsts.min() < 0 or counts.min() < 0 or (firsts + counts).max() > state.vertices.count):
-            raise ValueError("beyond the vertex buffer's end")
-        self.draws.append(Draw(state, firsts, counts, base, indexed, groups))
+        if firsts.min() < 0 or counts.min() < 0 or (firsts + counts).max() > (state.indices if indexed else state.vertices).count:
+            raise ValueError(f"beyond the {'index' if indexed else 'vertex'} buffer's end")
+        self.draws.append(Draw(state, firsts, counts, np.broadcast_to(np.asarray(bases, int), firsts.shape), indexed, groups))
 
     def end(self):
         """Work out and send everything. Returns the Stats."""
@@ -618,109 +654,230 @@ class Pass:
         return Stats(len(self.draws), *work[0], triangles, vertices, words, prepared - started, time.perf_counter() - prepared)
 
     # -- from draw calls to words
-    def _vertices(self, draws, numbers):
-        """The polygons of draws that differ in their textures only: their rows, how many corners each has, their draws' numbers and their groups."""
+    def _geometry(self, draws, number):
+        """The Geometry of draws with one pipeline and the same buffers; the first of them is draw `number`."""
         state, desc = draws[0].state, draws[0].state.pipeline.desc
-        firsts, counts = np.concatenate([draw.firsts for draw in draws]), np.concatenate([draw.counts for draw in draws])
-        draw_of = np.repeat(numbers, [len(draw.firsts) for draw in draws])
+        firsts, counts, bases = (np.concatenate([getattr(draw, name) for draw in draws]) for name in ("firsts", "counts", "bases"))
+        draw_of = np.repeat(np.arange(number, number + len(draws)), [len(draw.firsts) for draw in draws])
+        # A surface has a number: that of its group, or below 0 one of its own.
         groups = np.concatenate([np.full(len(draw.firsts), -1) if draw.groups is None else np.asarray(draw.groups, int) for draw in draws])
-        rows, sizes, run = gpu_pass.assemble(desc.topology, firsts, counts)
-        if draws[0].indexed:
-            rows = state.indices.indices[rows] + np.repeat(np.concatenate([np.full(len(draw.firsts), draw.base) for draw in draws])[run], sizes)
+        groups = np.where(groups < 0, -1 - self.surfaces - np.arange(len(groups)), groups)
+        self.surfaces += len(groups)
+        lines, indexed = desc.topology.startswith("line") or desc.fill == "lines", draws[0].indexed
+        # Vertices are shared where the indices say so, or a strip does; but not if a vertex has something of its own in each triangle.
+        shared = desc.topology in ("triangle_list", "triangle_strip") and (indexed or desc.topology == "triangle_strip") and not lines and desc.shade == "smooth" and not desc.depth_bias_slope
+        if shared:
+            if indexed:
+                shape = state.indices.meshlets(desc.topology).shape(firsts, counts)
+            else:
+                shape = self.device.strips.shape(0 * firsts, counts)
+                bases = firsts
+            row_run = np.repeat(shape.sheet_runs, shape.sheets)
+            rows, at, sizes, run, sheets, sheet_of, place = shape.vertices, shape.at, shape.counts, shape.run_of, shape.sheets, shape.sheet_of, shape.place
+        else:
+            runs = np.arange(len(firsts))
+            if indexed and desc.topology in ("triangle_strip", "triangle_fan", "line_strip", "convex_polygons"):
+                firsts, counts, runs = gpu_pass.without_restarts(state.indices.indices, state.indices.restart, firsts, counts)
+            rows, sizes, run = gpu_pass.assemble(desc.topology, firsts, counts)
+            run = runs[run]
+            if indexed:
+                rows = state.indices.indices[rows]
+            row_run = np.repeat(run, sizes)
+        if indexed or shared:
+            rows = rows + bases[row_run]
             if len(rows) and (rows.min() < 0 or rows.max() >= state.vertices.count):
                 raise ValueError("an index is beyond the vertex buffer's end")
-        table = np.zeros((len(rows), COLUMNS))
-        fields = {name: column[rows] for name, column in state.vertices.fields.items()}
-        fields.update({name: fields[column] for name, column in desc.attributes})
-        out = (desc.vertex or fixed_vertex_stage)(fields, state.uniforms)
-        table[:, :4] = out["position"]
-        for name, at in (("uv0", UV0), ("uv1", UV1)):
-            if name in out:
-                table[:, at:at + 2] = out[name][:, :2]
-        table[:, COLOR:] = 1
-        if "color" in out:
-            table[:, COLOR:COLOR + out["color"].shape[1]] = out["color"]
-        if state.pipeline.native.white:
-            table[:, COLOR:COLOR + 3] = 1
+        row_draw = draw_of[row_run]
+        table = self._vertex_stage(draws, rows, row_draw - number)
+        if shared:
+            return Geometry(table, row_draw, at, sizes, draw_of[run], groups[run], sheets, sheet_of, place)
         if desc.shade == "flat":
             starts = np.cumsum(sizes) - sizes
             table[:, COLOR:] = np.repeat(table[starts, COLOR:], sizes, axis=0)
-        draw_of, groups = draw_of[run], groups[run]
-        line = desc.topology.startswith("line")
-        view = np.array([state.viewport[2:4]], float)
-        if desc.topology == "point_list":
-            table, left = gpu_pass.points_as_polygons(table, view.repeat(len(table), axis=0), desc.point_size, "uv0" not in out)
-        elif line or desc.fill == "lines":
-            of = np.arange(len(sizes))
-            if not line:
-                ends, of = gpu_pass.edges(sizes)
-                table = table[ends]
-            table, left = gpu_pass.lines_as_polygons(table, view.repeat(len(of), axis=0), desc.line_width)
-            left = of[left]
-        else:
-            return table, sizes, draw_of, groups
-        return table, np.full(len(left), 4), draw_of[left], groups[left]
+        if lines or desc.topology == "point_list":
+            views = np.array([draw.state.viewport[2:4] for draw in draws], float)[draw_of[run] - number]
+            if desc.topology == "point_list":
+                table, left = gpu_pass.points_as_polygons(table, views, desc.point_size, self.no_uv0)
+            else:
+                of = np.arange(len(sizes))
+                if not desc.topology.startswith("line"):
+                    ends, of = gpu_pass.edges(sizes)
+                    table = table[ends]
+                table, left = gpu_pass.lines_as_polygons(table, views[of], desc.line_width)
+                left = of[left]
+            run, sizes = run[left], np.full(len(left), 4)
+        nothing = np.zeros(0, int)
+        return Geometry(table, np.repeat(draw_of[run], sizes), np.arange(len(table)), sizes, draw_of[run], groups[run], nothing, np.full(len(run), -1), np.full(len(run), -1))
+
+    def _vertex_stage(self, draws, rows, row_draw):
+        """These rows of the vertex buffer after the vertex stage. `row_draw`: which of the draws each is for; those of one draw are together."""
+        state, desc = draws[0].state, draws[0].state.pipeline.desc
+        table = np.zeros((len(rows), COLUMNS))
+        table[:, COLOR:] = 1
+        columns = {name: column[rows] for name, column in state.vertices.fields.items()}
+        columns.update({name: columns[column] for name, column in desc.attributes})
+        # Once for each run of draws with the same uniforms.
+        begins = [n for n in range(len(draws)) if not n or draws[n].state.uniforms is not draws[n - 1].state.uniforms]
+        starts = np.append(np.searchsorted(row_draw, begins), len(rows)).tolist()
+        self.no_uv0 = True
+        for n, first, last in zip(begins, starts, starts[1:]):
+            if first == last:
+                continue
+            fields = columns if last - first == len(rows) else {name: column[first:last] for name, column in columns.items()}
+            out, part = (desc.vertex or fixed_vertex_stage)(fields, draws[n].state.uniforms), table[first:last]
+            part[:, :4] = out["position"]
+            for name, at in (("uv0", UV0), ("uv1", UV1)):
+                if name in out:
+                    part[:, at:at + 2] = out[name][:, :2]
+            if "color" in out:
+                part[:, COLOR:COLOR + out["color"].shape[1]] = out["color"]
+            self.no_uv0 &= "uv0" not in out
+        if state.pipeline.native.white:
+            table[:, COLOR:COLOR + 3] = 1
+        return table
 
     def _prepare(self, draws):
-        """Everything up to the table of words: (polygons, drawn, clipped, culled), and what _send() takes."""
+        """Everything up to the words: (polygons, drawn, clipped, culled), and what _send() takes."""
         parts, at = [], 0
         while at < len(draws):
             first, last = draws[at], at + 1
             same = lambda a, b: (a.state.pipeline is b.state.pipeline and a.state.vertices is b.state.vertices and a.state.indices is b.state.indices  # noqa: E731
-                                 and a.state.uniforms is b.state.uniforms and a.state.viewport == b.state.viewport and a.indexed == b.indexed)
+                                 and a.indexed == b.indexed)
             while last < len(draws) and same(first, draws[last]):
                 last += 1
             pipeline = first.state.pipeline
-            part = self._vertices(draws[at:last], np.arange(at, last))
+            part = self._geometry(draws[at:last], at)
             for name in pipeline.wants:
-                self.device._note(name, len(part[1]))
-            for draw, polygons in zip(draws[at:last], np.bincount(part[2] - at, minlength=last - at).tolist()):
+                self.device._note(name, len(part.counts))
+            for draw, polygons in zip(draws[at:last], np.bincount(part.draw_of - at, minlength=last - at).tolist()):
                 names = [(*texture.notes, *self.device._sampler_wants(sampler)) for texture, sampler in zip(draw.state.textures, draw.state.samplers) if texture is not None]
                 for name in {name for some in names for name in some} if any(names) else ():
                     self.device._note(name, polygons)
             parts.append((part, pipeline.native.skip))
             at = last
-        polygons = sum(len(part[1]) for part, _skip in parts)
-        parts = [part for part, skip in parts if not skip and len(part[1])]
+        polygons = sum(len(part.counts) for part, _skip in parts)
+        parts = [part for part, skip in parts if not skip and len(part.counts)]
         if not parts:
             return (polygons, 0, 0, 0), None
-        corners, counts, draw_of, groups = (np.concatenate([part[n] for part in parts]) for n in range(4))
-        groups = np.where(groups < 0, -1 - np.arange(len(groups)), groups)
+        table, row_draw, at, counts, draw_of, groups, sheets, sheet_of, place = self._joined(parts)
+        states = [draw.state for draw in draws]
+        shades = self._one_colour(table, row_draw, len(draws))
 
-        corners, counts, given, clipped = gpu_pass.in_view(corners, counts, np.arange(len(counts)), self._planes())
-        draw_of, groups = draw_of[given], groups[given]
-        points = self._on_screen(corners, counts, draws, draw_of)
-        kept = self._not_culled(points, counts, draws, draw_of)
+        many = len(table)
+        table, at, counts, which, cut, clipped = gpu_pass.in_view(table, at, counts, self._planes())
+        draw_of, groups, sheet_of, place = draw_of[which], groups[which], np.where(cut, -1, sheet_of[which]), np.where(cut, -1, place[which])
+        if len(table) > many:
+            row_draw = np.append(row_draw, np.repeat(draw_of[cut], counts[cut]))
+        if not len(counts):
+            return (polygons, 0, clipped, 0), None
+        w = np.where(table[:, 3] > 0, table[:, 3], 1)          # (what is not before the eye is not drawn any more, but still there)
+        points = self._on_screen(table, w, states, row_draw)
+        kept = self._not_culled(points, at, counts, states, draw_of)
         culled = len(counts) - int(kept.sum())
         if culled:
-            rows = np.repeat(kept, counts)
-            corners, points, counts, draw_of, groups = corners[rows], points[rows], counts[kept], draw_of[kept], groups[kept]
+            at, counts, draw_of, groups, sheet_of, place = at[np.repeat(kept, counts)], counts[kept], draw_of[kept], groups[kept], sheet_of[kept], place[kept]
         if not len(counts):
             return (polygons, 0, clipped, culled), None
-        self._bias(points, counts, draws, draw_of)
+        self._bias(points, at, counts, states, draw_of, row_draw)
 
-        starts = np.cumsum(counts) - counts
-        w = corners[:, 3]
-        states = [draw.state for draw in draws]
-        sizes = np.array([[side for texture in state.textures for side in (raster.sides(texture.native.size) if texture else (1, 1))] for state in states], float)
+        # Texels. (No texture: 0. Whatever the coordinates are then, they are not sent.)
+        sizes = np.array([[side for texture in state.textures for side in (raster.sides(texture.native.size) if texture else (0, 0))] for state in states], float)
         clamps = np.array([[clamped for texture, sampler in zip(state.textures, state.samplers) for clamped in (sampler.clamps if texture else (True, True))] for state in states])
-        texels = corners[:, UV0:COLOR] * np.repeat(sizes[draw_of], counts, axis=0)
-        # Coordinates of a repeating texture moved by whole textures, so that the polygon's middle is near 0.
-        middle = (np.minimum.reduceat(texels, starts) + np.maximum.reduceat(texels, starts)) / 2
-        texels -= np.repeat(np.where(clamps[draw_of], 0, sizes[draw_of] * np.floor(middle / sizes[draw_of] + 0.5)), counts, axis=0)
-        table = raster.vertex_table(points, w, texels[:, :2], texels[:, 2:], corners[:, COLOR:] * 255, starts)
-        smooth, bias = self._filters(states, draw_of, groups, points, w, texels[:, :2], counts)
+        periods = np.where(clamps, np.inf, np.maximum(sizes, 1))       # what u and v can be moved by
+        texels = table[:, UV0:COLOR] * sizes[row_draw]
+        colours = table[:, COLOR:] * 255
+        if len(sheets) and np.abs(texels[:int(sheets.sum())]).max() > raster.MAX_UV_PERSP:
+            # Some meshlets have to be moved near 0, each as a whole. Those that then still reach too far are drawn from vertices of each polygon's own.
+            shared = int(sheets.sum())
+            begins = np.cumsum(sheets) - sheets
+            low, high = np.minimum.reduceat(texels[:shared], begins), np.maximum.reduceat(texels[:shared], begins)
+            moves = np.where((np.maximum(-low, high) > raster.MAX_UV_PERSP).any(axis=1)[:, None], self._to_zero(low, high, periods[row_draw[begins]]), 0)
+            texels[:shared] -= np.repeat(moves, sheets, axis=0)
+            far = np.append((np.maximum(moves - low, high - moves) > raster.MAX_UV_PERSP).any(axis=1), False)[sheet_of]
+            if far.any():
+                corners = np.repeat(far, counts)
+                rows = np.append(np.arange(len(table)), at[corners])
+                at = at.copy()
+                at[corners] = len(table) + np.arange(len(rows) - len(table))
+                points, w, texels, colours, row_draw = points[rows], w[rows], texels[rows], colours[rows], row_draw[rows]
+                sheet_of, place = np.where(far, -1, sheet_of), np.where(far, -1, place)
+        alone = sheet_of < 0
+        if alone.any():
+            corners = at[np.repeat(alone, counts)]
+            begins = np.cumsum(counts[alone]) - counts[alone]
+            low, high = np.minimum.reduceat(texels[corners], begins), np.maximum.reduceat(texels[corners], begins)
+            texels[corners] -= np.repeat(self._to_zero(low, high, periods[draw_of[alone]]), counts[alone], axis=0)
+
+        smooth, bias = self._filters(states, draw_of, groups, points, w, texels, at, counts)
         # Within a draw, those with trilinear filtering last, and those with the same LOD bias together: each is changed as seldom as can be. Only
         # where the order does not matter.
         natives = [state.pipeline.native for state in states]
         free = np.array([n.depth_test and n.depth_write and n.depth_func == "less" and n.blend is None for n in natives])
-        key = 1024 * draw_of + np.where(free[draw_of], 512 * smooth - bias, 0)
+        alike = self._alike(states, shades)
+        key = 1024 * alike[draw_of] + np.where(free[draw_of], 512 * smooth - bias, 0)
         if (np.diff(key) < 0).any():
             order = np.argsort(key, kind="stable")
-            moved = np.cumsum(counts[order]) - counts[order]
-            table = table[np.repeat(starts[order] - moved, counts[order]) + np.arange(len(table))]
-            counts, draw_of, smooth, bias, starts = counts[order], draw_of[order], smooth[order], bias[order], moved
-        return (polygons, len(counts), clipped, culled), states, table, counts, starts, draw_of, smooth, bias
+            at, counts = gpu_pass.reordered(at, counts, order)
+            draw_of, smooth, bias, sheet_of, place = draw_of[order], smooth[order], bias[order], sheet_of[order], place[order]
+
+        runs = np.append(0, np.flatnonzero((np.diff(alike[draw_of]) != 0) | (np.diff(smooth) != 0) | (np.diff(bias) != 0)) + 1)
+        rows, vertex_starts, polygon_starts, numbers = gpu_pass.pack(at, counts, runs)
+        words = raster.vertex_table(points[rows], w[rows], texels[rows, :2], texels[rows, 2:], colours[rows], vertex_starts)
+        strips = np.array([state.pipeline.desc.topology == "triangle_strip" for state in states])[draw_of[polygon_starts]]
+        batch_of = np.repeat(np.arange(len(polygon_starts)), np.diff(np.append(polygon_starts, len(counts))))
+        indices, index_counts = gpu_pass.index_words(numbers, counts, batch_of, strips, sheet_of, place)
+        of = draw_of[polygon_starts].tolist()
+        batches = [Batch(states[draw], *shades[draw], *rest) for draw, *rest in zip(
+            of, smooth[polygon_starts].tolist(), bias[polygon_starts].tolist(), strips.tolist(), vertex_starts.tolist(), (np.cumsum(index_counts) - index_counts).tolist())]
+        return (polygons, len(counts), clipped, culled), batches, words, indices
+
+    @staticmethod
+    def _joined(parts):
+        """The Geometry of several as one. The rows that meshlets share come first."""
+        order = sorted(range(len(parts)), key=lambda n: not len(parts[n].sheets))
+        first_row, first_sheet, rows, sheets = [0] * len(parts), [0] * len(parts), 0, 0
+        for n in order:
+            first_row[n], first_sheet[n] = rows, sheets
+            rows, sheets = rows + len(parts[n].table), sheets + len(parts[n].sheets)
+        joined = lambda name, which: np.concatenate([getattr(parts[n], name) for n in which])  # noqa: E731
+        each = range(len(parts))
+        return Geometry(joined("table", order), joined("row_draw", order), np.concatenate([parts[n].at + first_row[n] for n in each]), joined("counts", each), joined("draw_of", each),
+                        joined("groups", each), joined("sheets", order), np.concatenate([np.where(parts[n].sheet_of < 0, -1, parts[n].sheet_of + first_sheet[n]) for n in each]),
+                        joined("place", each))
+
+    @staticmethod
+    def _to_zero(low, high, periods):
+        """By how much to move coordinates between `low` and `high`, in whole periods, so that their middle is near 0."""
+        periods, fixed = np.where(np.isinf(periods), 1, periods), np.isinf(periods)
+        return np.where(fixed, 0, periods * np.floor((low + high) / 2 / periods + 0.5))
+
+    @staticmethod
+    def _one_colour(table, row_draw, draws):
+        """For each draw whether its vertices differ in colour or alpha, whether one of them has an alpha below 1, and the first one's colour and alpha. It goes by all vertices of the draw, seen
+        or not, so that it does not change with the view. One colour for all goes into registers."""
+        shades = [(False, False, (255,) * 4)] * draws
+        colours = np.rint(np.clip(table[:, COLOR:] * 255, 0, 255)).astype(int)
+        if (np.diff(row_draw) < 0).any():
+            order = np.argsort(row_draw, kind="stable")
+            colours, row_draw = colours[order], row_draw[order]
+        starts = np.append(0, np.flatnonzero(np.diff(row_draw)) + 1)
+        low, high = np.minimum.reduceat(colours, starts), np.maximum.reduceat(colours, starts)
+        differ = (low != high).any(axis=1)
+        for draw, many, faded, colour in zip(row_draw[starts].tolist(), differ.tolist(), (differ & (low[:, 3] != 255)).tolist(), low.tolist()):
+            shades[draw] = many, faded, tuple(colour) if not many else (255,) * 4
+        return shades
+
+    @staticmethod
+    def _alike(states, shades):
+        """A number for each draw, the same for those in a row that are one state to the FPGA."""
+        numbers, before = [0], states[0]
+        for n in range(1, len(states)):
+            state = states[n]
+            same = (state is before or state.pipeline is before.pipeline and state.textures == before.textures and state.samplers == before.samplers
+                    and state.viewport == before.viewport and state.scissor == before.scissor and state.fog == before.fog) and shades[n] == shades[n - 1]
+            numbers.append(numbers[-1] + (not same))
+            before = state
+        return np.array(numbers)
 
     def _planes(self):
         # A little more than the view, so that what is cut off ends outside the picture.
@@ -728,34 +885,37 @@ class Pass:
         return np.array([[0, 0, 1, 1], [1, 0, 0, across], [-1, 0, 0, across], [0, 1, 0, up], [0, -1, 0, up], [0, 0, -1, 1]], float)
 
     @staticmethod
-    def _on_screen(corners, counts, draws, draw_of):
+    def _on_screen(table, w, states, row_draw):
         """Pixels from the left and from the top, and the depth in steps."""
-        views = np.array([draw.state.viewport for draw in draws], float)
-        x, y, width, height, near, far = np.repeat(views[draw_of], counts, axis=0).T
-        w = corners[:, 3]
-        depth = near + (corners[:, 2] / w + 1) / 2 * (far - near)
-        return np.stack([x + (corners[:, 0] / w + 1) * width / 2, y + (1 - corners[:, 1] / w) * height / 2, np.clip(depth, 0, 1) * 65535], axis=1)
+        views = np.array([state.viewport for state in states], float)
+        x, y, width, height, near, far = views[0] if (views == views[0]).all() else views[row_draw].T
+        depth = near + (table[:, 2] / w + 1) / 2 * (far - near)
+        return np.stack([x + (table[:, 0] / w + 1) * width / 2, y + (1 - table[:, 1] / w) * height / 2, np.clip(depth, 0, 1) * 65535], axis=1)
 
     @staticmethod
-    def _not_culled(points, counts, draws, draw_of):
+    def _not_culled(points, at, counts, states, draw_of):
         # 1: those that turn clockwise on the screen go; -1: the others.
         turns = np.array([0 if desc.cull == "none" or desc.fill == "lines" or desc.topology.startswith(("line", "point"))
-                          else 1 if (desc.cull == "back") == (desc.front_face == "ccw") else -1 for desc in (draw.state.pipeline.desc for draw in draws)])[draw_of]
+                          else 1 if (desc.cull == "back") == (desc.front_face == "ccw") else -1 for desc in (state.pipeline.desc for state in states)])[draw_of]
         if not turns.any():
             return np.ones(len(counts), bool)
         after, starts = gpu_pass.nexts(counts)
-        return gpu_pass.areas(points, after, starts) * turns <= 0
+        return gpu_pass.areas(points[at, :2], after, starts) * turns <= 0
 
     @staticmethod
-    def _bias(points, counts, draws, draw_of):
-        """The depth bias, into `points`."""
-        biases = np.array([(draw.state.pipeline.desc.depth_bias, draw.state.pipeline.desc.depth_bias_slope) for draw in draws], float)[draw_of]
+    def _bias(points, at, counts, states, draw_of, row_draw):
+        """The depth bias, into `points`. (Polygons with one that goes by their slope have vertices of their own.)"""
+        biases = np.array([(state.pipeline.desc.depth_bias, state.pipeline.desc.depth_bias_slope) for state in states], float)
         if biases.any():
-            bias = biases[:, 0] + biases[:, 1] * gpu_pass.depth_slopes(points, counts)
-            points[:, 2] = np.clip(points[:, 2] + np.repeat(bias, counts), 0, 65535)
+            points[:, 2] += biases[row_draw, 0]
+            sloped = biases[draw_of, 1] != 0
+            if sloped.any():
+                rows, many = at[np.repeat(sloped, counts)], counts[sloped]
+                points[rows, 2] += np.repeat(biases[draw_of[sloped], 1] * gpu_pass.depth_slopes(points[rows], many), many)
+            points[:, 2] = np.clip(points[:, 2], 0, 65535)
 
     @staticmethod
-    def _filters(states, draw_of, groups, points, w, texels, counts):
+    def _filters(states, draw_of, groups, points, w, texels, at, counts):
         """For each polygon, whether it is drawn with trilinear filtering, and how much is added to the LOD because it is seen obliquely, in
         parts of a level (gpu_pass.BIAS_STEPS). All polygons of a surface get the same, or there would be a seam."""
         wants = [state.samplers[0].mip if state.textures[0] is not None and state.textures[0].native.levels else "none" for state in states]
@@ -763,8 +923,14 @@ class Pass:
         asks = np.array([mip == "auto" for mip in wants])[draw_of]
         most = np.log2([state.samplers[0].anisotropy if mip != "none" else 1 for state, mip in zip(states, wants)])[draw_of]
         bias = np.zeros(len(counts), int)
-        if not asks.any() and not most.any():
+        some = asks | (most > 0)
+        if not some.any():
             return smooth, bias
+        if not some.all():
+            part = lambda column: column[some]  # noqa: E731
+            smooth[some], bias[some] = Pass._filters(states, part(draw_of), part(groups), points, w, texels, at[np.repeat(some, counts)], part(counts))
+            return smooth, bias
+        points, w, texels = points[at], w[at], texels[at, :2]
         _numbers, which = np.unique(groups, return_inverse=True)
         if most.any():
             after, starts = gpu_pass.nexts(counts)
@@ -783,27 +949,21 @@ class Pass:
         return smooth & (~asks | gpu_pass.level_changes(lowest, highest)[which]), bias
 
     # -- to the FPGA
-    def _send(self, states, table, counts, starts, draw_of, smooth, bias):
+    def _send(self, batches, table, indices):
         triangles = words = 0
-        changes = np.flatnonzero((np.diff(draw_of) != 0) | (np.diff(smooth) != 0) | (np.diff(bias) != 0)) + 1
         before = None
-        for first, last in zip([0, *changes.tolist()], [*changes.tolist(), len(counts)]):
-            state = states[draw_of[first]]
-            begin, end = int(starts[first]), int(starts[last - 1] + counts[last - 1])
-            rows = table[begin:end]
+        ends = [(batch.first_row, batch.first_index) for batch in batches[1:]] + [(len(table), len(indices))]
+        for batch, (last_row, last_index) in zip(batches, ends):
+            state, (red, green, blue, alpha) = batch.state, batch.colour
             textured, two = state.textures[0] is not None, state.textures[1] is not None
             if two and not textured:
                 raise ValueError("texture 1 without texture 0")
-            # The colour and alpha of all of them, if they have but one, go into registers.
-            one = bool((rows[:, 3:5] == rows[0, 3:5]).all())
-            red_green, alpha_blue = int(rows[0, 3]), int(rows[0, 4])
-            faded = not one and bool((rows[:, 4] >> 8 != 255).any())
-            self.device._apply(state, bool(smooth[first]), int(bias[first]) / gpu_pass.BIAS_STEPS, alpha_blue >> 8 if one else 255, self.width, self.height, state is before)
+            self.device._apply(state, batch.smooth, batch.bias / gpu_pass.BIAS_STEPS, alpha, self.width, self.height, state is before)
             before = state
-            triangles += self.device.raster.draw_polygons(
-                rows, counts[first:last], not one, textured, two, faded, rgb(red_green >> 8, red_green & 255, alpha_blue & 255))
-            words += (end - begin) * (1 + 3 + 2 * (not one) + 6 * textured + 4 * two)
-        return triangles, len(table), words
+            triangles += self.device.raster.send_batch(table[batch.first_row:last_row], indices[batch.first_index:last_index], "strip" if batch.strips else "fan",
+                                                       batch.shaded, textured, two, batch.faded, rgb(red, green, blue))
+            words += (last_row - batch.first_row) * (3 + 2 * batch.shaded + 6 * textured + 4 * two)
+        return triangles, len(table), words + len(indices)
 
 
 def fixed_vertex_stage(fields, uniforms):
@@ -858,6 +1018,7 @@ class Device:
         self.textures = raster.Textures(self.raster, base + pages * width * height)
         self.wanted = collections.Counter()
         self.open_pass, self._applied, self._wants = None, {}, {}
+        self.strips = gpu_pass.Meshlets(None, "triangle_strip")          # of vertices in a row, counted from the first
 
     # -- what there is
     def answer(self, feature):
@@ -916,10 +1077,13 @@ class Device:
         texture._upload()
         return texture
 
-    def create_buffer(self, data):
+    def create_buffer(self, data, faces=None):
         """Vertices: a dictionary of arrays with a row for each vertex, or one array with named fields. "position", "color", "uv0" and "uv1" are what the
-        fixed vertex stage knows. Or indices: a flat array of whole numbers. The data are copied."""
-        return Buffer(data)
+        fixed vertex stage knows. Or indices: a flat array of whole numbers. The data are copied.
+
+        `faces`, for the indices of a triangle list: how many triangles in a row make each flat convex face, a fan around its first corner, as mesh.polygons gives them. It is a hint: a
+        face is culled and clipped once and takes fewer indices. The program answers for its being flat, after the vertex stage too."""
+        return Buffer(data, faces)
 
     def create_pipeline(self, **desc):
         """A Pipeline: the arguments are PipelineDesc's."""

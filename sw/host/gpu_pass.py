@@ -6,6 +6,8 @@ bias, choosing the filter. numpy does it for all the polygons of a pass at once,
 A polygon is some rows of an array with these columns, one row for each corner:
 x y z w (in clip space), u v of texture 0, u v of texture 1, red green blue alpha."""
 
+import collections
+
 import numpy as np
 
 import raster
@@ -29,6 +31,17 @@ def ranges(firsts, counts):
     return np.repeat(firsts, counts) + within, within
 
 
+def without_restarts(indices, restart, firsts, counts):
+    """Runs of an index buffer cut where the index `restart` is, which belongs to none. Returns the firsts and counts of what is left, and which run each was."""
+    places, _within = ranges(firsts, counts)
+    run = np.repeat(np.arange(len(firsts)), counts)
+    stop = indices[places] == restart
+    begins = np.append(0, np.flatnonzero(stop | (np.diff(run, append=-1) != 0)) + 1)
+    sizes = np.diff(begins)
+    begins = begins[:-1]
+    return places[begins], sizes - stop[begins + sizes - 1], run[begins]
+
+
 def assemble(topology, firsts, counts):
     """Which vertices make which primitives. `firsts` and `counts`: runs of vertices (or of places in an index buffer), a draw each.
     Returns the places, primitive after primitive; how many each primitive has; and which run it is from. The first corner of a primitive stays the
@@ -50,6 +63,140 @@ def assemble(topology, firsts, counts):
     else:                                                                            # triangle_fan
         corners = [at - within, at + 1, at + 2]
     return np.stack(corners, axis=1).ravel(), np.full(len(at), len(corners)), np.repeat(runs, many)
+
+
+def pack(at, counts, runs, most=raster.VTX_COUNT):
+    """Polygons one after the other cut into batches: as many in a row as have `most` different vertices together. `at`: the vertex of each corner, `counts`: how many
+    corners each polygon has, `runs`: which polygons begin something that shares no batch, and no vertex, with what is before it. Returns
+    (vertices, vertex_starts, polygon_starts, numbers): the batches' vertices, in the order in which they are first used, where each batch begins in them and in
+    the polygons, and for each corner the number of its vertex in its batch."""
+    if not len(counts):
+        nothing = np.zeros(0, int)
+        return nothing, nothing, nothing, nothing
+    ends = np.append(0, np.cumsum(counts))
+    here = np.arange(len(at))
+    place = np.empty(int(at.max()) + 1, int)                  # of a vertex: the corner that has it first
+    place[at[::-1]] = here[::-1]                              # (of several values for one place the last is kept)
+    first = place[at]
+    new = first == here
+    many = np.append(0, np.cumsum(new))                       # how many different ones there are before each corner
+    begins = [runs]
+    for run in np.flatnonzero(np.diff(many[ends[np.append(runs, len(counts))]]) > most).tolist():
+        polygon, last = int(runs[run]), int(runs[run + 1]) if run + 1 < len(runs) else len(counts)
+        while True:
+            # The part looked at grows until it has too many vertices, or the run ends.
+            begin, size = ends[polygon], 4 * most
+            while True:
+                end = min(begin + size, ends[last])
+                part = at[begin:end]
+                place[part[::-1]] = here[begin:end][::-1]
+                first[begin:end] = place[part]
+                new[begin:end] = first[begin:end] == here[begin:end]
+                over = np.searchsorted(np.cumsum(new[begin:end]), most, side="right")
+                if over < end - begin or end == ends[last]:
+                    break
+                size *= 2
+            if over == end - begin:
+                break
+            following = int(np.searchsorted(ends, begin + over, side="right")) - 1
+            if following == polygon:
+                raise ValueError(f"a polygon has more than {most} vertices")
+            polygon = following
+            begins.append([polygon])
+    polygon_starts = np.sort(np.concatenate(begins)) if len(begins) > 1 else runs
+    before = np.cumsum(new) - new
+    vertex_starts = before[ends[polygon_starts]]
+    corners = np.diff(ends[np.append(polygon_starts, len(counts))])
+    return at[new], vertex_starts, polygon_starts, before[first] - np.repeat(vertex_starts, corners)
+
+
+Shape = collections.namedtuple("Shape", "vertices sheets at counts sheet_of run_of place sheet_runs")
+Shape.__doc__ = """What some ranges of a mesh are made of. `vertices`: the meshlets' vertices, one meshlet after the other; `sheets`: how many each meshlet has. Of the polygons:
+`at`, the row in `vertices` of each corner; `counts`; `sheet_of` and `run_of`, their meshlet and range; `place`: for a triangle of a strip a number, one more than that of the triangle before
+it, and even if it is the strip's first, third ..., whose corners are in the strip's order; else -1. `sheet_runs`: each meshlet's range."""
+
+
+class Meshlets:
+    """A mesh's triangles, or its flat convex faces, by ranges of its indices, each cut into meshlets: runs of polygons with at most 256 different vertices. A range is cut when it is
+    first asked for, and kept. `indices` is None for vertices in a row. `faces`: for each triangle of the buffer how many triangles its face has, and which of them it is; or None."""
+
+    def __init__(self, indices, topology, restart=None, faces=None):
+        self.indices, self.topology, self.restart, self.faces = indices, topology, restart, faces
+        self._forget()
+
+    def _forget(self):
+        none = np.zeros(0, int)
+        self.keys, self.numbers = none, none                 # of the ranges known, sorted; and each one's number
+        self.range_sheets, self.sheet_vertices, self.sheet_polygons, self.polygon_corners = (none,) * 4       # how many of one each of the other has
+        self.vertices, self.at, self.place = none, none, none             # `at`: within the meshlet
+
+    def shape(self, firsts, counts):
+        """The Shape of these ranges, in this order."""
+        keys = firsts << 32 | counts
+        known = np.searchsorted(self.keys, keys)
+        if not len(self.keys) or (self.keys[np.minimum(known, len(self.keys) - 1)] != keys).any():
+            if len(self.at) > 8 * max(len(self.indices) if self.indices is not None else 0, 1 << 16):
+                self._forget()                               # (a program that never asks for the same range twice)
+            self._cut(np.setdiff1d(keys, self.keys))
+            known = np.searchsorted(self.keys, keys)
+        numbers = self.numbers[known]
+        sheets, sheet_runs = self._parts(self.range_sheets, numbers)
+        polygons, polygon_sheets = self._parts(self.sheet_polygons, sheets)
+        corners, _which = self._parts(self.polygon_corners, polygons)
+        vertices, _which = self._parts(self.sheet_vertices, sheets)
+        many = self.sheet_vertices[sheets]
+        counts = self.polygon_corners[polygons]
+        begins = np.cumsum(many) - many
+        return Shape(self.vertices[vertices], many, self.at[corners] + np.repeat(begins[polygon_sheets], counts), counts, polygon_sheets, sheet_runs[polygon_sheets], self.place[polygons],
+                     sheet_runs)
+
+    @staticmethod
+    def _parts(sizes, which):
+        """The numbers of the parts that these have, if each has so many and they are numbered one after the other; and for each part the place in `which` of what it belongs to."""
+        starts = np.cumsum(sizes) - sizes
+        return ranges(starts[which], sizes[which])[0], np.repeat(np.arange(len(which)), sizes[which])
+
+    def _cut(self, keys):
+        firsts, counts = keys >> 32, keys & 0xFFFFFFFF
+        at, sizes, run_of, place = self._polygons(firsts, counts)
+        vertex = at if self.indices is None else self.indices[at]
+        # A vertex that two ranges have counts as two.
+        corner_run = np.repeat(run_of, sizes)
+        _both, one, which = np.unique(corner_run << 32 | vertex, return_index=True, return_inverse=True)
+        with_some = np.flatnonzero(np.diff(run_of, prepend=-1))
+        rows, vertex_starts, polygon_starts, numbers = pack(which.reshape(-1), sizes, with_some)
+        self.vertices = np.concatenate([self.vertices, vertex[one[rows]]])
+        self.sheet_vertices = np.concatenate([self.sheet_vertices, np.diff(np.append(vertex_starts, len(rows)))])
+        self.sheet_polygons = np.concatenate([self.sheet_polygons, np.diff(np.append(polygon_starts, len(sizes)))])
+        self.polygon_corners = np.concatenate([self.polygon_corners, sizes])
+        self.at, self.place = np.concatenate([self.at, numbers]), np.concatenate([self.place, place])
+        numbers = np.concatenate([self.numbers, len(self.range_sheets) + np.arange(len(keys))])
+        self.range_sheets = np.concatenate([self.range_sheets, np.bincount(run_of[polygon_starts], minlength=len(keys))])
+        keys = np.concatenate([self.keys, keys])
+        order = np.argsort(keys)
+        self.keys, self.numbers = keys[order], numbers[order]
+
+    def _polygons(self, firsts, counts):
+        """The places in the index buffer of the polygons of these ranges, how many corners each has, its range, and its place in its strip."""
+        runs = np.arange(len(firsts))
+        if self.topology == "triangle_strip":
+            if self.restart is not None:                     # each strip becomes a run of its own
+                firsts, counts, runs = without_restarts(self.indices, self.restart, firsts, counts)
+            at, sizes, which = assemble(self.topology, firsts, counts)
+            return at, sizes, runs[which], at[::3] + firsts[which]           # one more from triangle to triangle, and even for a strip's first
+        at, sizes, which = assemble(self.topology, firsts, counts)
+        single = np.full(len(sizes), -1)
+        if self.faces is None or not len(sizes):
+            return at, sizes, which, single
+        # A face of which the range has all triangles is one polygon: its first triangle's corners and the last one of each other. Those that a range has in part stay triangles.
+        size, within = (column[at[::3] // 3] for column in self.faces)
+        low, high = firsts[which], (firsts + counts // 3 * 3)[which]
+        begin = at[::3] - 3 * within
+        whole = (firsts[which] % 3 == 0) & (begin >= low) & (begin + 3 * size <= high)
+        follows = whole & (within > 0)
+        keep = np.repeat(~follows, 3)
+        keep[2::3] = True
+        return at[keep], np.where(whole, size + 2, 3)[~follows], which[~follows], single[~follows]
 
 
 def edges(counts):
@@ -135,26 +282,53 @@ def clip(corners, counts, planes):
     return corners, counts, which
 
 
-def in_view(corners, counts, number_of, planes):
-    """The polygons without what is out of view, which numbers of `number_of` they have, and how many had to be cut. Most are wholly in
-    view or wholly beyond one side of it, and only the others go to clip()."""
-    starts = np.cumsum(counts) - counts
-    outside = ((corners[:, :4] @ planes.T < 0) << np.arange(len(planes))).sum(axis=1)
-    seen = np.bitwise_and.reduceat(outside, starts) == 0
-    cut = seen & (np.bitwise_or.reduceat(outside, starts) != 0)
+def in_view(table, at, counts, planes):
+    """The polygons without what is out of view. Most are wholly in view or wholly beyond one side of it, and only the others go to clip(). They get rows of their
+    own, behind those there are. Returns (table, at, counts, which, cut): which polygon each was, and whether it had to be cut; and how many had to be."""
+    outside = (table[:, :4] @ planes.T < 0) @ (1 << np.arange(len(planes)))
+    starts, sides = np.cumsum(counts) - counts, outside[at]
+    seen = np.bitwise_and.reduceat(sides, starts) == 0
+    cut = seen & (np.bitwise_or.reduceat(sides, starts) != 0)
     whole = seen & ~cut
-    inside, inside_counts = corners[np.repeat(whole, counts)], counts[whole]
+    here = at[np.repeat(whole, counts)]
     if not cut.any():
-        return inside, inside_counts, number_of[whole], 0
-    pieces, piece_counts, which = clip(corners[np.repeat(cut, counts)], counts[cut], planes)
+        which = np.flatnonzero(whole)
+        return table, here, counts[whole], which, np.zeros(len(which), bool), 0
+    pieces, piece_counts, which = clip(table[at[np.repeat(cut, counts)]], counts[cut], planes)
     # Back into the order they were given in.
     number = np.concatenate([np.flatnonzero(whole), np.flatnonzero(cut)[which]])
     order = np.argsort(number, kind="stable")
-    both = np.concatenate([inside_counts, piece_counts])
-    begins = np.cumsum(both) - both
-    counts = both[order]
-    rows = np.repeat(begins[order] - (np.cumsum(counts) - counts), counts) + np.arange(int(counts.sum()))
-    return np.concatenate([inside, pieces])[rows], counts, number_of[number[order]], len(which)
+    at, both = np.concatenate([here, len(table) + np.arange(len(pieces))]), np.concatenate([counts[whole], piece_counts])
+    return np.concatenate([table, pieces]), *reordered(at, both, order), number[order], order >= len(number) - len(which), len(which)
+
+
+def reordered(at, counts, order):
+    """The corners of polygons, and how many each has, with the polygons in another order."""
+    starts, counts = (np.cumsum(counts) - counts)[order], counts[order]
+    return at[ranges(starts, counts)[0]], counts
+
+
+# ---- indices -----------------------------------------------------------------------
+def index_words(numbers, counts, batch_of, strips, sheet_of, place):
+    """The words for the FPGA's index register, from the `numbers` of the polygons' corners in their batches, and how many each batch has. A polygon is a fan that begins with a restart. In a batch of
+    `strips` it is a strip, that goes to and fro between its two sides; and a strip's triangle that follows the one before it, in one meshlet and one batch, is one index more."""
+    words = numbers.copy()
+    starts = np.cumsum(counts) - counts
+    gives = counts
+    if strips.any():
+        in_strip = strips[batch_of]
+        size, within = np.repeat(counts, counts), np.arange(len(numbers)) - np.repeat(starts, counts)
+        turned = np.repeat(place & 1 == 1, counts) & np.repeat(place >= 0, counts)             # (a triangle to and fro is 0 1 2)
+        to = np.where(turned, -within % 3, np.where(within & 1, (within + 1) // 2, (size - within // 2) % size))
+        words = np.where(np.repeat(in_strip, counts), numbers[np.repeat(starts, counts) + to], numbers)
+        goes_on = np.zeros(len(counts), bool)
+        goes_on[1:] = in_strip[1:] & (place[1:] > 0) & (place[1:] == place[:-1] + 1) & (sheet_of[1:] == sheet_of[:-1]) & (batch_of[1:] == batch_of[:-1])
+        words[starts[~goes_on]] |= raster.INDEX_RESTART
+        words = words[~np.repeat(goes_on, counts) | (within == size - 1)]
+        gives = np.where(goes_on, 1, counts)
+    else:
+        words[starts] |= raster.INDEX_RESTART
+    return words, np.bincount(batch_of, gives, len(strips)).astype(int)
 
 
 # ---- how things change across the screen --------------------------------------------

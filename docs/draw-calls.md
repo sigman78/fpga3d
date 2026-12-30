@@ -161,6 +161,36 @@ Optimizing took 0.1 to 0.3 s for 8,192 triangles, which is for loading and not f
 - **Faces are worth having:** without them a wall at the edge of the view is cut triangle by triangle, 7% more triangles on the route and 0.3 to 0.5 ms.
 - **Clipping stays at the edge of the view.** Leaving it to the guard band would let more triangles share, but the FPGA walks the pixels outside, 7 ms of them in the heaviest view.
 
+## As built: what sharing brings (order of work, 2 to 4)
+
+The new path is in, for all draw calls; `walk.py` still gives its walls as `convex_polygons`, which goes with item 5. The same frames as in the table under "Workloads", on the RTL with the real bridge; the last three columns
+with scratch versions of what could come next:
+
+| | Vertices a triangle | Batches | Bytes a triangle | Prepare, ms | Send, ms | Frame, ms | before | Two-stage setup | Faster bridge | Both |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| terrain | 1.14 | 11 | 31.0 | 4.6 | 1.2 | 11.1 | 14.0 | 8.6 | 10.0 | 7.6 |
+| shuffled | 2.91 | 27 | 70.0 | 12.0 | 2.7 | 13.9 | 13.9 | | | |
+| optimized: that after `mesh.optimize` | 0.93 | 9 | 26.4 | 2.9 | 1.0 | 10.8 | | 8.3 | 9.9 | 7.5 |
+| knot | 0.66 | 14 | 15.3 | 2.8 | 1.3 | 19.1 | 24.3 | 14.6 | 17.8 | 13.7 |
+| strips | 0.66 | 14 | 11.6 | 3.1 | 1.1 | 18.5 | 24.3 | 14.6 | 17.6 | 13.7 |
+| boxes | 2.03 | 20 | 50.7 | 6.2 | 1.7 | 11.5 | 12.0 | 9.2 | 9.8 | 8.8 |
+| quake, 24 frames on the route | 1.44 | 80 | 41.7 | 2.6 | 1.7 | 8.8 | 9.4 | 8.0 | 8.0 | 7.3 |
+| quake, the heaviest frame | 1.43 | 251 | 40.3 | 7.0 | 6.0 | 24.6 | 27.5 | 20.8 | 21.4 | 17.9 |
+
+- **The goals are met:** 24.6 and 8.8 ms where 25.3 and 9.4 were asked for, and the PC takes less time than before, but for `shuffled`, which takes a third more to prepare.
+- **Vertices a triangle are counted after culling and clipping.** Before, terrain has 0.82 as given and 0.58 optimized, the knot 0.55 and 0.56. In view, half of a meshlet may be gone, and each triangle cut at the edge has vertices of its own, three or more: on the terrain 209 of 2,276.
+- **Setup in two stages is worth more than the design said**, and to the general workloads most: 2.3 to 4.5 ms of a frame, 23% of terrain and knot.
+- **Old against new, 16 frames on the model:** the same triangles with the same positions, depths and colours in all words, also those that were cut (looked at in one frame each of terrain, knot, boxes and Quake; for boxes but for the colours, see below). 9 to 14% of the pixels differ with a texture, none by more than 3 steps, and 0.02% without one.
+
+What the design left open, or what came out another way:
+
+- **Packing cuts a second time.** Meshlets are cut once and kept; what is left of them in a frame is packed into batches by the same function (`gpu_pass.pack`), polygon by polygon. So a batch may begin within a meshlet, and two halves of meshlets share one.
+- **Everything but strips is a fan that begins with a restart**, single triangles too: three indices as in a list, and faces, cut triangles and whole ones need no change of topology between them.
+- **In a strip a cut triangle goes to and fro** between its two sides, as a strip of its own, so that nothing changes there either. It is divided along another diagonal than in a list: a few pixels differ by one step.
+- **One colour for a whole draw goes into a register, and that is now decided by all its vertices**, seen or not. Before, it was by those in view, and the pixels of a box changed by a step when its last other-coloured side turned away.
+- **Draw calls that are one state to the FPGA share a batch**, whatever their transforms: 20 batches for 400 boxes instead of 361.
+- **Vertices that a clipped triangle keeps are sent again.** They could be shared with its neighbours. Not tried, and not counted.
+
 ## Workloads, and where they stand before step 1
 
 `sw/host/workloads.py`, beside the Quake frames, so that no choice rests on one game. `make replay` captures them, draws them on the RTL behind the real host bridge, and prints this table (20 s; `PAK=` for the last two rows):
@@ -168,7 +198,7 @@ Optimizing took 0.1 to 0.3 s for 8,192 triangles, which is for loading and not f
 | Workload | What it is for |
 | --- | --- |
 | `terrain` | 18,432 triangles in one draw, near and far at once, and a texture that repeats beyond the range of u and v |
-| `shuffled` | the same in random order: the worst case, with and without `optimize` |
+| `shuffled`, `optimized` | the same in random order: the worst case; and that after `optimize` |
 | `knot` | a smooth closed mesh of 6,000 vertices with colours and no texture: culling within meshlets |
 | `strips` | the same as triangle strips |
 | `boxes` | 400 objects, each with a draw call and a transform: packing, state changes |
@@ -201,14 +231,14 @@ Optimizing took 0.1 to 0.3 s for 8,192 triangles, which is for loading and not f
 1. Workloads and the real bridge in the replay; today's numbers for all of them. **Done 2026-12-30.**
 2. `mesh.py` with its tests. **Done 2026-12-30.**
 3. `send_batch` in `raster.py`, and 1/w as the vertex's own. **Done 2026-12-30.**
-4. The new path in `gpu.py` and `gpu_pass.py`; compare old and new.
+4. The new path in `gpu.py` and `gpu_pass.py`; compare old and new. **Done 2026-12-30**, see "As built".
 5. Port `walk.py`, the demos and the tests; remove the old calls and topologies.
 6. On the board; `graphics-api.md`, `command-stream.md`, `vertex-buffer.md`, `glossary.md` and the checklist brought up to date.
 
 ## Found while building: link, bridge and setup are close to each other
 
 Before, the link was taken for what a frame waits for. As the FPGA is, it is not: with everything there from the start a frame takes 0 to 0.4 ms less. Two units behind it cost more. The **host bridge** takes a word in about seven clocks, and none while the
-rasteriser makes a write wait. And **triangle setup** does one triangle at a time. But the link is right behind them. Frames in ms, today's library, with scratch versions of the two (the faster bridge takes a word in two clocks and lets two writes wait on their own):
+rasteriser makes a write wait. And **triangle setup** does one triangle at a time. But the link is right behind them. Frames in ms, today's library, with scratch versions of the two (the faster bridge takes a word in two clocks and lets two writes wait on their own). "As built" above has the numbers with shared vertices for all of them:
 
 | | As it is | Faster bridge | Two-stage setup | Both | Both, and no link to wait for |
 | --- | --- | --- | --- | --- | --- |
