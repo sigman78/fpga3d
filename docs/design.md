@@ -17,8 +17,15 @@ DVI output stage (TMDS encoders and serialisers). Everything else is `rtl/vgafpg
 knows nothing about the board and is simulated whole in `sim/cocotb/test_core.py`, with the test
 playing both the PC and the monitor.
 
-The picture is either the built-in test pattern or the framebuffer: 320x240 pixels of 16 bits
-(RGB565) in the SDRAM, each shown as 2x2 pixels on the 640x480 display. The display side
+The picture is either the framebuffer or the built-in test pattern: 320x240 pixels of 16 bits
+(RGB565) in the SDRAM, each shown as 2x2 pixels on the 640x480 display. After a reset
+`rtl/video/start_screen.sv` writes a picture with the project's name into the framebuffer at address 0,
+which takes about a millisecond, and turns it on:
+
+![The start screen](start-screen.png)
+
+From then on it is memory like any other, and what a program draws goes over it. The test pattern needs no memory. It is
+there with the framebuffer turned off, and stays on the screen if the SDRAM does not start. The display side
 (`rtl/video/fb_display.sv`) says which framebuffer line it will need next, two display lines
 ahead; the system side (`rtl/video/fb_fetch.sv`) reads that line from the SDRAM into one half of
 a two-line buffer while the display shows the other half. 320 reads take about 350 system

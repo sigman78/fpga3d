@@ -35,6 +35,7 @@ import blit_model
 import gfx
 import raster
 import raster_model
+import start_screen
 from vertex_buffer import BufferRaster
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -709,6 +710,81 @@ async def replies_nobody_fetches(dut):
     no_model_errors(dut)
 
 
+# ---- the start screen: a build of its own, as the board has it --------------------
+# start() returns when the memory is ready, and then the picture is still being written for 0.7 ms.
+async def start_screen_there(pc):
+    for _ in range(100):
+        if await pc.read(FB_CTRL) & 1:
+            return
+        await Timer(20, unit="us")
+    raise AssertionError("no start screen")
+
+
+@cocotb.test()
+async def start_screen_on_the_monitor(dut):
+    """Nothing is sent but questions, and the monitor has the picture."""
+    pc = await start(dut)
+    assert await pc.read(FB_CTRL) == 0, "it cannot be there yet"
+    await start_screen_there(pc)
+    assert await pc.read(FB_BASE) == 0
+    want = start_screen.words()
+    lines = [0, 1, 2, 3, 100, *range(198, 260, 3), *range(270, 290), 400, 476, 477, 478, 479]
+    got = await capture_lines(dut, lines)
+    for line in lines:
+        row = line // 2 * FB_W
+        assert got[line] == [rgb565_to_888(want[row + x // 2]) for x in range(H_ACTIVE)], f"display line {line}"
+    assert await pc.read(FB_STATUS) == 0
+    # It is there only once, and is memory like any other.
+    await mem_write(pc, 2 * FB_W, [0x1234])
+    assert await mem_read(pc, 2 * FB_W, 2) == [0x1234, want[2 * FB_W + 1]]
+    no_model_errors(dut)
+
+
+@cocotb.test()
+async def start_screen_lets_the_first_commands_wait(dut):
+    """A program that begins at once: what it writes and draws is on the picture, not under it."""
+    pc = await start(dut)
+    want = dict(enumerate(start_screen.words()))
+    mem = Memory()
+    link = DrawLink((gfx.BLT, blit_model.BlitModel(mem)))
+    g = gfx.Gfx(link)
+    await pc.write(FB_CTRL, 0)
+    g.fill(60, 200, 5, 3, 0x07FF)               # drawn by the blitter, in rows that are written last
+    await link.send(pc)
+    for y in range(200, 203):
+        want.update({y * FB_W + x: 0x07FF for x in range(60, 65)})
+    assert await pc.read(FB_CTRL) == 0
+    await mem_write(pc, 239 * FB_W + 4, [0xAAAA, 0xBBBB])
+    want |= {239 * FB_W + 4: 0xAAAA, 239 * FB_W + 5: 0xBBBB}
+    await pc.write(MEM_ADDR, 239 * FB_W + 4)
+    sent_at = cocotb.utils.get_sim_time("us")
+    assert await pc.read(MEM_DATA, timeout_us=2000) == 0xAAAA
+    assert cocotb.utils.get_sim_time("us") - sent_at > 200, "the picture was there already: this test shows nothing"
+    for y, x, count in ((0, 0, 6), (96, 50, 40), (140, 40, 60), (200, 58, 9), (202, 58, 9), (239, 0, 12), (239, 312, 8)):
+        await pc.write(MEM_ADDR, y * FB_W + x)
+        assert await pc.read_block(MEM_DATA, count) == [want[y * FB_W + x + k] for k in range(count)], (y, x)
+    assert await pc.read(FB_CTRL) == 0, "the PC had chosen"
+    no_model_errors(dut)
+
+
+@cocotb.test()
+async def start_screen_and_the_self_test(dut):
+    """The self-test, started while the picture is being written: it stops the picture, finds nothing wrong, and the picture goes on."""
+    pc = await start(dut)
+    end, seed = 6000, 0xBEEF
+    await pc.write(BIST_END, end)
+    await pc.write(BIST_SEED, seed)
+    await pc.write(BIST_CTRL, 1)
+    assert await pc.read(FB_CTRL) == 0, "the self-test was to come before the end of the picture"
+    await start_screen_there(pc)
+    assert await pc.read(BIST_CTRL) == FINISHED and await pc.read(BIST_ERRORS) == 0
+    want = start_screen.words()
+    for at in (100 * FB_W + 50, 139 * FB_W + 60, 239 * FB_W):
+        await pc.write(MEM_ADDR, at)
+        assert await pc.read_block(MEM_DATA, 30) == want[at:at + 30]
+    no_model_errors(dut)
+
+
 # Which tests run together, by name. Each part has its own simulation.
 PARTS = {
     "registers": "registers_answer",
@@ -717,6 +793,7 @@ PARTS = {
     "accelerator": "accelerator_draws",
     "triangles": "triangles_and_rectangles",
     "ports": "link_counts_|two_ports_at_|one_port_waits_|replies_nobody_",
+    "start": "start_screen_",
 }
 
 
@@ -766,6 +843,7 @@ def test_core(link, part):
             rtl / "mem" / "mem_same_row.sv",
             rtl / "video" / "video_timing.sv",
             rtl / "video" / "test_pattern.sv",
+            rtl / "video" / "start_screen.sv",
             rtl / "video" / "fb_regs.sv",
             rtl / "video" / "fb_scanout.sv",
             rtl / "video" / "fb_display.sv",
@@ -797,6 +875,7 @@ def test_core(link, part):
             rtl / "rast" / "rast_depth.sv",
         ],
         hdl_toplevel="tb_core",
+        parameters={"START_SCREEN": int(part == "start")},
         build_args=["-Wall", "--timing", "--assert"],
         build_dir=build_dir,
         always=True,

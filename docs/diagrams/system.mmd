@@ -19,6 +19,7 @@ flowchart TB
             sysregs["sys_regs<br/>ID, LEDs, buttons,<br/>frame counter"]
             memregs["mem_regs<br/>word access<br/>for the PC"]
             bist["mem_bist<br/>self-test"]
+            start["start_screen<br/>after a reset: the<br/>first picture"]
             fbregs["fb_regs<br/>on/off, address<br/>of the picture"]
             fetch["fb_fetch<br/>reads one line<br/>of 320 pixels"]
             blit["blitter<br/>2D accelerator: fill,<br/>outline, copy"]
@@ -59,6 +60,7 @@ flowchart TB
     fbregs --> fetch
     memregs -->|requests| arb
     bist -->|requests| arb
+    start -->|requests| arb
     fetch -->|requests| arb
     arb --> ctrl
     fetch -->|pixels| linebuf
@@ -84,7 +86,7 @@ flowchart TB
     classDef board fill:#f1f5f9,stroke:#475569,color:#0f172a
     classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
     classDef both fill:#e0f2f1,stroke:#0f766e,color:#0f172a
-    class host,sysregs,memregs,bist,fbregs,fetch,blit,rast,arb,ctrl,sync sysd
+    class host,sysregs,memregs,bist,start,fbregs,fetch,blit,rast,arb,ctrl,sync sysd
     class timing,pattern,display,enc pixd
     class ser,gpdi shiftd
     class pll,pads board

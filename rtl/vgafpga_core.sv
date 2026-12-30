@@ -29,6 +29,7 @@ module vgafpga_core #(
     parameter int unsigned FT_READ_CLOCKS    = 4,      // see rtl/host/ft245_bus.sv
     parameter int unsigned SDRAM_CAS_LATENCY = 2,
     parameter int unsigned SDRAM_READ_DELAY  = SDRAM_CAS_LATENCY,
+    parameter bit          START_SCREEN      = 1'b1,   // a picture in the framebuffer after a reset; for 320x240 only
     // Video mode, as in rtl/video/video_timing.sv: 640x480 @ 60 Hz. The
     // framebuffer is half as wide and half as high.
     parameter int unsigned H_ACTIVE = 640,
@@ -321,14 +322,49 @@ module vgafpga_core #(
     assign mem_rsp_valid  = arb_rsp_valid[2];
     assign blit_rsp_valid = arb_rsp_valid[3];
 
-    wire pc_hold = bist_busy || blit_busy || rast_busy;
+    // After a reset the start screen is written into the memory, on the PC's way there.
+    // The PC's own accesses wait for that as well. The blitter's and the rasteriser's
+    // come after it by themselves: the PC's port goes before theirs in the
+    // arbiter, and there is a word of the picture at that port in every clock until all are
+    // written, from long before a first command can have arrived. So nothing that a program does is painted over.
+    logic        start_busy, start_done, start_valid;
+    logic [23:0] start_addr;
+    logic [15:0] start_data;
+
+    if (START_SCREEN) begin : g_start
+        if (H_ACTIVE != 640 || V_ACTIVE != 480) begin : g_check
+            $error("vgafpga_core: the start screen is a picture of 320x240");
+        end
+
+        start_screen #(.AW(24)) u_start (
+            .clk      (clk),
+            .rst      (rst),
+            .busy     (start_busy),
+            .done     (start_done),
+            .out_valid(start_valid),
+            .out_ready(mem_pipe_ready),
+            .out_addr (start_addr),
+            .out_data (start_data)
+        );
+
+        logic begun;
+        always_ff @(posedge clk) begin
+            begun <= !rst && (begun || pc_req_valid);
+            if (!rst && begun && start_busy) assert (pc_req_valid)
+                else $error("a gap in the start screen's words: a command's could come between them");
+        end
+    end else begin : g_no_start
+        assign {start_busy, start_done, start_valid, start_addr, start_data} = '0;
+    end
+
+    wire pc_hold = bist_busy || blit_busy || rast_busy || start_busy;
     assign mem_req_ready = mem_pipe_ready && !pc_hold;
 
     pipe_reg #(.WIDTH(1 + 24 + 16), .REGISTER_READY(1'b1)) u_pc_pipe (
         .clk      (clk),
         .rst      (rst),
-        .in_data  ({mem_req_write, mem_req_addr, mem_req_wdata}),
-        .in_valid (mem_req_valid && !pc_hold),
+        .in_data  (start_busy ? {1'b1, start_addr, start_data} : {mem_req_write, mem_req_addr, mem_req_wdata}),
+        .in_valid (start_valid || (mem_req_valid && !pc_hold)),
         .in_ready (mem_pipe_ready),
         .out_data ({pc_req_write, pc_req_addr, pc_req_wdata}),
         .out_valid(pc_req_valid),
@@ -500,6 +536,8 @@ module vgafpga_core #(
     );
 
     // ---- video: timing, test pattern, framebuffer -----------------------------
+    // (The test pattern is what is shown with the framebuffer off, and until the start screen is
+    // in the memory. It needs no memory, so it stays on the screen if that does not work.)
     logic        fb_show, fb_overrun;
     logic [23:0] fb_base;
 
@@ -512,6 +550,7 @@ module vgafpga_core #(
         .bus_wdata(bus_wdata),
         .bus_ready(fb_ready),
         .bus_rdata(fb_rdata),
+        .start_there(start_done),
         .show     (fb_show),
         .base     (fb_base),
         .overrun  (fb_overrun)

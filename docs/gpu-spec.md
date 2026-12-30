@@ -65,7 +65,7 @@ does triangle setup itself and has a small vertex buffer with indexed lists, str
 | --- | --- |
 | Device | ULX3S, Lattice ECP5 LFE5U-85F; 32 MB SDRAM (16 M words of 16 bits) |
 | System clock | 83.33 MHz |
-| Size | about 29,500 LUTs placed, carries and small memories among them (18,400 as synthesised), 17,400 flip-flops, 175 of 208 block RAMs, 42 of 156 multipliers. As of 2026-12-29, with the FT232H link and its 32 KB of input buffer (2026-12-30: 19,350 LUTs as synthesised, 19,330 flip-flops, 45 multipliers); before it, colour in perspective |
+| Size | about 29,500 LUTs placed, carries and small memories among them (18,400 as synthesised), 17,400 flip-flops, 175 of 208 block RAMs, 42 of 156 multipliers. As of 2026-12-29, with the FT232H link and its 32 KB of input buffer (2026-12-30, with the start screen: 19,350 LUTs as synthesised, 19,460 flip-flops, 45 multipliers); before it, colour in perspective |
 | Host interface | registers over USB serial at 3 Mbaud, or over the FT232H link at 14.8 MB/s (`command-stream.md`, `ft232h-link.md`) |
 | Display | 640x480 at 60 Hz, DVI |
 
@@ -96,6 +96,7 @@ does triangle setup itself and has a small vertex buffer with indexed lists, str
 | TGT-01 | Colour format RGB565 | **Done** | The only one. A memory word is a pixel |
 | TGT-02 | Target of any size up to 1024x1024, at any address | **Done** | `RAST_DST_BASE`, `RAST_DST_SIZE` |
 | TGT-03 | Display of a 320x240 surface, pixel-doubled to 640x480 | **Done** | |
+| TGT-21 | A picture in the framebuffer after a reset, before any program has drawn | **Done** | Since 2026-12-30. The project's name, written from address 0 on in the first millisecond; `FB_CTRL` is 1 then, unless the PC has written it before. `hist/2026-12-30-start-screen.md` |
 | TGT-04 | Display of a 640x480 surface | **Planned** | `plan.md` phase 7. Needs the depth buffer to grow with it (DEP-07) |
 | TGT-05 | Double buffering, page flip at vertical blank | **Done** | `FB_BASE` takes effect at the next frame; which surfaces there are is the program's choice |
 | TGT-06 | Frame counter for pacing | **Done** | system registers |

@@ -1,6 +1,9 @@
 // Framebuffer registers, a target on the register bus.
 //
-//   +0x00 FB_CTRL    read/write  [0] 1: show the framebuffer, 0: show the test pattern
+//   +0x00 FB_CTRL    read/write  [0] 1: show the framebuffer, 0: show the test pattern.
+//                                0 after a reset, and 1 as soon as the start screen is in the memory
+//                                (rtl/video/start_screen.sv, about a millisecond later), unless
+//                                this register has been written before that
 //   +0x04 FB_BASE    read/write  [23:0] memory word address of the top left pixel;
 //                                takes effect at the start of the next frame
 //   +0x08 FB_STATUS  read        [0] a line arrived too late since this was last cleared
@@ -26,6 +29,7 @@ module fb_regs #(
     output logic          bus_ready,
     output logic [31:0]   bus_rdata,
 
+    input  logic          start_there, // one clock: the start screen is in the memory
     output logic          show,
     output logic [AW-1:0] base,
     input  logic          overrun     // one clock: a line arrived too late
@@ -36,16 +40,19 @@ module fb_regs #(
     localparam logic [7:0] A_SIZE   = 8'h0C;
 
     logic late;
+    logic chosen;     // the PC has said what to show
 
     always_ff @(posedge clk) begin
         if (rst) begin
-            show <= 1'b0;
-            base <= '0;
-            late <= 1'b0;
+            show   <= 1'b0;
+            base   <= '0;
+            late   <= 1'b0;
+            chosen <= 1'b0;
         end else begin
+            if (start_there && !chosen) show <= 1'b1;
             if (bus_valid && bus_write) begin
                 unique case (bus_addr)
-                    A_CTRL:   show <= bus_wdata[0];
+                    A_CTRL:   {show, chosen} <= {bus_wdata[0], 1'b1};
                     A_BASE:   base <= bus_wdata[AW-1:0];
                     A_STATUS: if (bus_wdata[0]) late <= 1'b0;
                     default:  ;

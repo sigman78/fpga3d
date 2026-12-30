@@ -24,6 +24,7 @@ async def start(dut):
     dut.bus_addr.value = 0
     dut.bus_wdata.value = 0
     dut.overrun.value = 0
+    dut.start_there.value = 0
     await ClockCycles(dut.clk, 3)
     await FallingEdge(dut.clk)
     dut.rst.value = 0
@@ -96,6 +97,41 @@ async def control_and_base(dut):
     await ClockCycles(dut.clk, 2)
     await FallingEdge(dut.clk)
     assert await read(dut, FB_BASE) == 0xABCDEF
+
+
+@cocotb.test()
+async def the_start_screen_comes_on(dut):
+    """The framebuffer is shown when the start screen is in it, unless the PC has said before what to show."""
+    async def there():
+        dut.start_there.value = 1
+        await FallingEdge(dut.clk)
+        dut.start_there.value = 0
+
+    await start(dut)
+    await write(dut, FB_BASE, 0x1234)       # another register does not count
+    assert await read(dut, FB_CTRL) == 0
+    await there()
+    assert await read(dut, FB_CTRL) == 1 and int(dut.show.value) == 1
+    await write(dut, FB_CTRL, 0)
+    assert await read(dut, FB_CTRL) == 0
+
+    for value in (0, 1):
+        dut.rst.value = 1
+        await FallingEdge(dut.clk)
+        dut.rst.value = 0
+        assert await read(dut, FB_CTRL) == 0
+        await write(dut, FB_CTRL, value)
+        await there()
+        assert await read(dut, FB_CTRL) == value
+
+    # In the very clock in which the PC writes: the PC's.
+    dut.rst.value = 1
+    await FallingEdge(dut.clk)
+    dut.rst.value = 0
+    dut.start_there.value = 1
+    await write(dut, FB_CTRL, 0)
+    dut.start_there.value = 0
+    assert await read(dut, FB_CTRL) == 0
 
 
 @cocotb.test()

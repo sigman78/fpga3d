@@ -31,7 +31,7 @@ the PlayStation's or the N64's (a stream of self-describing command packets).
 | 0x0000 | system: ID, LEDs, buttons, frame counter |
 | 0x0100 | SDRAM access: `MEM_ADDR`, and `MEM_DATA` which steps the address on every access. Textures and pictures are uploaded with a block write to it |
 | 0x0200 | memory self-test |
-| 0x0300 | display: which surface is shown (`FB_BASE`), page flip at vertical blank |
+| 0x0300 | display: which surface is shown (`FB_BASE`), page flip at vertical blank. After a reset the start screen, at address 0 |
 | 0x0400 | 2D blitter: FILL, BOX, COPY on rectangles |
 | 0x0500 | rasteriser |
 

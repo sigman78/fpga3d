@@ -19,7 +19,8 @@ fpga-lease       # who is using the board, and until when: other projects share 
 
 `make help` lists all targets. To call the tools directly, `source scripts/env.sh`.
 
-With the bitstream loaded, the PC can read and write the design's registers over the board's USB
+With the bitstream loaded, the monitor shows the project's name on black, from the framebuffer in the SDRAM
+(the button FIRE1 is a reset and brings it back). And the PC can read and write the design's registers over the board's USB
 serial port:
 
 ```bash
