@@ -34,13 +34,18 @@ A program can begin while the picture is being written. Nothing it does may be p
 - **The PC's own accesses to the memory wait,** as they do for a drawing.
 - **What it has drawn comes later by itself.** The picture goes through the PC's port of the arbiter, which comes before the blitter's and the rasteriser's, and has a word there in every clock from the first to the last. So none of theirs can get in between. An assertion watches that there is no gap.
 - **What it has said about the display counts.** `FB_CTRL` becomes 1 when the picture is there, but not if it has been written before.
-- **The self-test** goes before the picture, which waits and goes on afterwards.
+- **A self-test of the memory** stops the picture, which goes on afterwards: while one runs, the arbiter does not see the PC's port. The rows that were there before it have the self-test's numbers in them then, and the framebuffer is turned on all the same. That takes a self-test in the first millisecond.
+
+Two things are different for who uses the board:
+
+- **The framebuffer is on after every load.** So a self-test (`hostlink.py bist`, `memtest`) can be seen on the monitor, as coloured noise. Before, the test pattern was over it.
+- **A reset writes to the memory.** The first 76,800 words used to survive the button FIRE1 and do not any more.
 
 ## How it is tested
 
 - The unit alone: all 76,800 words are the model's, with a memory that takes every word and with one that takes some; a reset in the middle; no gap.
-- The whole system, on both links: the monitor's picture is the model's, with nothing sent but questions; a rectangle, two words and `FB_CTRL` sent while it is written; the self-test started then. The other tests of the whole system run without it, since they begin with the memory free.
-- Eight deliberate faults: all found (the PC not made to wait, the picture read and not written, the display setting overruled, a gap, the last word early, the bar a pixel off, the dots not mirrored, the shades upside down).
+- The whole system, on both links: the monitor's picture is the model's, with nothing sent but questions; a rectangle, two words and `FB_CTRL` sent while it is written; the self-test of the same words started then. The other tests of the whole system run without it, since they begin with the memory free.
+- Nine deliberate faults: all found (the PC's port open during a self-test, the PC not made to wait, the picture read and not written, the display setting overruled, a gap, the last word early, the bar a pixel off, the dots not mirrored, the shades upside down).
 
 ## Size, timing, board
 

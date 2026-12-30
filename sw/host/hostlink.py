@@ -21,7 +21,7 @@ From the shell (after `source scripts/env.sh`):
     python sw/host/hostlink.py fb pattern        # a test picture in the framebuffer
     python sw/host/hostlink.py fb image cat.png  # any picture Pillow can open
     python sw/host/hostlink.py fb scroll         # move the picture with FB_BASE
-    python sw/host/hostlink.py fb off            # back to the built-in test pattern
+    python sw/host/hostlink.py fb off            # the built-in test pattern, which needs no memory
     python sw/host/hostlink.py --link ft245 test # any of them over the FT232H
 
 Drawing with the 2D accelerator is in sw/host/gfx.py, on top of this.

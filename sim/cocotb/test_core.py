@@ -14,6 +14,8 @@ Every test ends by checking that the SDRAM model saw no rule broken.
 All of it runs twice, side by side in parts (PARTS): with the PC on the serial line, and with
 the PC on the FT232H link (rtl/host/host_ft245.sv, against the model of the
 FT232H). In the second run come the tests of the two ports together.
+
+The start screen is left out of most of them, which begin with the memory free. The part "start" has it.
 """
 
 import os
@@ -769,19 +771,23 @@ async def start_screen_lets_the_first_commands_wait(dut):
 
 @cocotb.test()
 async def start_screen_and_the_self_test(dut):
-    """The self-test, started while the picture is being written: it stops the picture, finds nothing wrong, and the picture goes on."""
+    """The self-test of the very words that the picture is being written to."""
     pc = await start(dut)
-    end, seed = 6000, 0xBEEF
+    end, seed = FB_W * FB_H + 1000, 0xBEEF
     await pc.write(BIST_END, end)
     await pc.write(BIST_SEED, seed)
     await pc.write(BIST_CTRL, 1)
     assert await pc.read(FB_CTRL) == 0, "the self-test was to come before the end of the picture"
-    await start_screen_there(pc)
+    for _ in range(400):
+        if await pc.read(BIST_CTRL) & FINISHED:
+            break
+        await Timer(20, unit="us")
     assert await pc.read(BIST_CTRL) == FINISHED and await pc.read(BIST_ERRORS) == 0
-    want = start_screen.words()
-    for at in (100 * FB_W + 50, 139 * FB_W + 60, 239 * FB_W):
+    await start_screen_there(pc)
+    # What had been written before the run is the self-test's now, and what came after it is the picture's.
+    for at, want in ((0, sequence(seed, 30)), (239 * FB_W, start_screen.words()[239 * FB_W:239 * FB_W + 30])):
         await pc.write(MEM_ADDR, at)
-        assert await pc.read_block(MEM_DATA, 30) == want[at:at + 30]
+        assert await pc.read_block(MEM_DATA, 30) == want
     no_model_errors(dut)
 
 

@@ -20,7 +20,7 @@ fpga-lease       # who is using the board, and until when: other projects share 
 `make help` lists all targets. To call the tools directly, `source scripts/env.sh`.
 
 With the bitstream loaded, the monitor shows the project's name on black, from the framebuffer in the SDRAM
-(the button FIRE1 is a reset and brings it back). And the PC can read and write the design's registers over the board's USB
+(the button FIRE1 is a reset and brings it back, over whatever is in the first 76,800 words of the memory). And the PC can read and write the design's registers over the board's USB
 serial port:
 
 ```bash
@@ -31,7 +31,7 @@ python sw/host/hostlink.py bist      # in-FPGA self-test of all 32 MB, 0.4 s a p
 python sw/host/hostlink.py fb pattern          # test picture in the 320x240 framebuffer
 python sw/host/hostlink.py fb image cat.png    # any picture, scaled to fit
 python sw/host/hostlink.py fb scroll           # roll the picture by moving its address
-python sw/host/hostlink.py fb off              # back to the built-in test pattern
+python sw/host/hostlink.py fb off              # the built-in test pattern, which needs no memory
 python sw/host/hostlink.py --link ft245 test   # any of these over the FT232H breakout, if there is one (docs/ft232h-link.md)
 python scripts/sdram_scan.py         # try a range of SDRAM pin timings on the board
 ```
