@@ -574,30 +574,45 @@ def vertex_words(vert):
     return words
 
 
+W_BITS = 20          # of 1/w that are sent: beyond what a texel's place needs (docs/draw-calls.md, "1/w")
+
+
+def one_over_w(ws, starts):
+    """The 32-bit words for 1/w of many vertices, whose distances are `ws`: 1/w to W_BITS significant bits, and moved
+    left or right by as many bits for all the vertices of a batch, so that the largest is from 2**30 to just below 2**31.
+    `starts` is where each batch's vertices start.
+
+    The FPGA moves a triangle's three to the left as far as they go, whatever was done to them before. So a vertex is
+    drawn in the same way in every batch, as long as nothing was cut off here: up to 2,048 times as far away as the batch's nearest."""
+    import numpy as np
+    part, power = np.frexp(1 / ws)
+    rounded = np.rint(np.ldexp(part, W_BITS))
+    power += rounded == 1 << W_BITS                          # (rounded up to the next power of two)
+    most = np.repeat(np.maximum.reduceat(power, starts), np.diff(np.append(starts, len(ws))))
+    return np.maximum(np.rint(np.ldexp(np.where(rounded == 1 << W_BITS, rounded / 2, rounded), power - most + 31 - W_BITS)), 1).astype(np.int64)
+
+
 # Where each attribute is in a row of vertex_table.
 TABLE_COLOUR, TABLE_UV, TABLE_W, TABLE_UV2 = (3, 4), (5, 6, 7, 8), (9, 10), (11, 12, 13, 14)
 
 
 def vertex_table(points, ws, uvs, uvs2, colors, starts):
-    """The words of many vertices at once, for Raster.draw_polygons: an
+    """The words of many vertices at once, for Raster.send_batch: an
     array of 16-bit words, a row for each vertex, with all attributes there
     are, in the order of vertex_words. The arguments are numpy arrays with a
     row for each vertex: (x, y, z), its distance, (u, v), (u, v) in the second
-    texture, (red, green, blue, alpha). `starts` is where each polygon's
+    texture, (red, green, blue, alpha). `starts` is where each batch's
     vertices start.
 
-    They come out as make_vertex and vertex_words make them, but for 1/w: it is
-    2**31 at the nearest vertex of each polygon, not at the near plane. u and v have to be near
+    They come out as make_vertex and vertex_words make them, but for 1/w: see one_over_w. u and v have to be near
     0 already."""
     import numpy as np
-    count = np.diff(np.append(starts, len(points)))
     xy, z = np.rint(points[:, :2] * SUB).astype(np.int64), np.rint(points[:, 2]).astype(np.int64)
     if len(points) and (np.abs(xy).max() > MAX_COORD or z.min() < 0 or z.max() > 65535):
         raise ValueError("a vertex is out of range")
     if len(points) and (ws.min() <= 0 or max(np.abs(uvs).max(), np.abs(uvs2).max()) > MAX_UV_PERSP):
         raise ValueError("a distance is not above 0, or texture coordinates are out of range")
-    near = np.repeat(np.minimum.reduceat(ws, starts), count) if len(points) else ws
-    q = np.maximum(np.rint(Q_NEAR * (near / ws)), 1).astype(np.int64)
+    q = one_over_w(ws, starts) if len(points) else np.zeros(0, np.int64)
     texels = np.rint(np.hstack([uvs, uvs2]) * 256).astype(np.int64) << 8
     red, green, blue, alpha = np.rint(np.clip(colors, 0, 255)).astype(np.int64).T
     columns = [xy[:, 0], xy[:, 1], z, red << 8 | green, alpha << 8 | blue,
@@ -1430,6 +1445,45 @@ class Raster:
             self.sync()
             time.sleep(self._pause)
         return len(triangles)
+
+    def send_batch(self, rows, indices, topology="list", shade=False, texture=False, two=False, alpha=False, color=0xFFFF):
+        """Load up to 256 vertices and draw triangles of them, in perspective: the fast way, for a program that has its
+        vertices in numpy arrays. `rows` are rows of a vertex_table(), and `indices` count them from 0. `topology`: "list"; "strip" or
+        "fan", where an index with INDEX_RESTART begins a new one (as the first does by itself). The vertices all have the attributes
+        named: `shade`, colours (with `alpha`, that too), else `color` for all; `texture`; `two`, the second texture as well.
+        Nothing is culled. Returns how many triangles.
+
+        The vertex buffer is used round and round: what load_vertices() put there is lost."""
+        import numpy as np
+        indices = np.array(indices, dtype=np.uint16)
+        if not len(indices):
+            return 0
+        places = indices & ~np.uint16(INDEX_RESTART)
+        if len(rows) > VTX_COUNT or places.max() >= len(rows):
+            raise ValueError(f"a batch has {VTX_COUNT} vertices at most, and its indices are of them")
+        two = two and texture and self._tex2_size is not None
+        mip = texture and self._mip is not None and (self._tex_levels or two and self._tex2_levels)
+        persp_color = self._persp_color and shade
+        if not shade:
+            self._set(RAST_COLOR, color & M16)
+        self._set_mode((MODE_SHADE, MODE_TEXTURE, MODE_PERSP, MODE_MIP, MODE_TWO_TEXTURES, MODE_VERTEX_ALPHA, MODE_PERSP_COLOR),
+                       (shade, texture, texture or persp_color, mip, two, shade and alpha, persp_color))
+        self._set(RAST_PRIM, PRIMS[topology])
+        columns = [0, 1, 2]
+        for on, more in ((shade, TABLE_COLOUR), (texture, TABLE_UV), (texture or persp_color, TABLE_W), (two, TABLE_UV2)):
+            columns += more if on else ()
+        self._loaded.clear()
+        if self._vtx_addr != self._next:
+            self.link.write(RAST_VTX_ADDR, self._next)
+        self._block_of(RAST_VTX_DATA, rows[:, columns].ravel())
+        words = (places + self._next) % VTX_COUNT | indices & INDEX_RESTART
+        words[0] |= INDEX_RESTART
+        self._block_of(RAST_INDEX, words)
+        self._next = self._vtx_addr = (self._next + len(rows)) % VTX_COUNT
+        triangles = len(words) // 3 if topology == "list" else len(words) - 2 * int(np.count_nonzero(words & INDEX_RESTART))
+        self.triangles += triangles
+        self._drawn = self._drawn or self.morton
+        return triangles
 
     def draw_polygons(self, table, counts, shade=False, texture=False, two=False, alpha=False, color=0xFFFF):
         """Draw many convex polygons in perspective, each as a fan of

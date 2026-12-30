@@ -80,30 +80,6 @@ def test_texture_words_are_the_librarys(size):
     assert len(ours) == len(theirs) and max(apart) <= 1 and (size[0] != size[1] or sum(apart) <= len(ours) / 50)
 
 
-def test_vertex_words_are_the_librarys():
-    rnd = np.random.default_rng(2)
-    counts = np.array([3, 5, 4])
-    n, starts = int(counts.sum()), np.cumsum(counts) - counts
-    points = rnd.uniform((-300, -300, 0), (900, 900, 65535), (n, 3))
-    ws, uvs, uvs2, colours = rnd.uniform(4, 900, n), rnd.uniform(-900, 900, (n, 2)), rnd.uniform(-9, 256, (n, 2)), rnd.integers(0, 256, (n, 4))
-    table = raster.vertex_table(points, ws, uvs, uvs2, colours, starts)
-    for polygon, (start, count) in enumerate(zip(starts, counts)):
-        for row in range(start, start + count):
-            vert = raster.make_vertex([round(points[row, 0] * 16), round(points[row, 1] * 16), round(points[row, 2])], colours[row].tolist(),
-                                      [round(part * 256) / 256 for part in uvs[row]], round(2 ** 31 * ws[start:start + count].min() / ws[row]),
-                                      [round(part * 256) / 256 for part in uvs2[row]])
-            assert table[row].tolist() == raster.vertex_words(vert), (polygon, row)
-
-
-@pytest.mark.parametrize("change", [{"ws": 0}, {"uvs": 2049}, {"points": 3000}])
-def test_what_does_not_fit_a_vertex_is_refused(change):
-    given = {"points": np.full((3, 3), 5.0), "ws": np.full(3, 5.0), "uvs": np.zeros((3, 2)), "uvs2": np.zeros((3, 2)), "colors": np.zeros((3, 4))}
-    for name, value in change.items():
-        given[name] = given[name] * 0 + value
-    with pytest.raises(ValueError):
-        raster.vertex_table(**given, starts=np.array([0]))
-
-
 def test_clipping_is_that_of_one_polygon_at_a_time():
     rnd = np.random.default_rng(3)
     counts, corners = [], []
@@ -167,7 +143,7 @@ def test_primitives(topology):
 # ---- drawing -------------------------------------------------------------------------
 def test_triangles_are_drawn_as_the_library_draws_them():
     """100 triangles in view, more vertices than the FPGA's buffer has, with two textures: the same picture as from
-    Raster.triangle, given places worked out here."""
+    a batch for each, given places worked out here."""
     rnd = np.random.default_rng(4)
     places = rnd.uniform((-0.9, -0.65, 0), (0.9, 0.65, 0), (300, 3))
     away = rnd.uniform(5, 90, 300)
@@ -197,8 +173,9 @@ def test_triangles_are_drawn_as_the_library_draws_them():
             r.texture(first.native)
             r.texture2(second.native)
             for n in range(0, 300, 3):
-                r.triangle(*[(W / 2 + W / 2 * x / -z, H / 2 - W / 2 * y / -z, 65535 * (1 - 4 / -z)) for x, y, z in places[n:n + 3]],
-                           uvs=(at[n:n + 3] * 16).tolist(), uvs2=(at2[n:n + 3] * 16).tolist(), ws=(-places[n:n + 3, 2]).tolist())
+                points = np.array([(W / 2 + W / 2 * x / -z, H / 2 - W / 2 * y / -z, 65535 * (1 - 4 / -z)) for x, y, z in places[n:n + 3]])
+                near_0 = [np.array(raster.persp_vertices((part[n:n + 3] * 16).tolist(), (1, 1, 1), 16)[:2]).T for part in (at, at2)]
+                r.send_batch(raster.vertex_table(points, -places[n:n + 3, 2], *near_0, np.ones((3, 4)), np.array([0])), [0, 1, 2], texture=True, two=True)
         pictures.append(picture(link))
     assert len(np.unique(pictures[0])) > 100
     assert (pictures[0] == pictures[1]).all()

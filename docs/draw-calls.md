@@ -200,7 +200,7 @@ Optimizing took 0.1 to 0.3 s for 8,192 triangles, which is for loading and not f
 
 1. Workloads and the real bridge in the replay; today's numbers for all of them. **Done 2026-12-30.**
 2. `mesh.py` with its tests. **Done 2026-12-30.**
-3. `send_batch` in `raster.py`.
+3. `send_batch` in `raster.py`, and 1/w as the vertex's own. **Done 2026-12-30.**
 4. The new path in `gpu.py` and `gpu_pass.py`; compare old and new.
 5. Port `walk.py`, the demos and the tests; remove the old calls and topologies.
 6. On the board; `graphics-api.md`, `command-stream.md`, `vertex-buffer.md`, `glossary.md` and the checklist brought up to date.
