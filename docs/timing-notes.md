@@ -34,6 +34,7 @@ are in `hist/2026-12-21-timing-after-reciprocal.md` and
 | A small memory written beside the register file, for a reader that otherwise chose among all the registers | `rast_regs.sv`, now `attr_verts` | that path gone from the slow ones |
 | What comes next worked out ahead, into registers, where the answer is needed only every sixth clock | `rast_attr_setup.sv`, `rd_next`, `next_at` | nine LUTs in a row, the slowest path in 5 placements of 16, to none |
 | A reset of its own, a clock later, for a unit at the other end of the chip | `vgafpga_core.sv`, `rst_mem` | the slowest path in 7 placements of 16, to none; 11 of 16 seeds to 15, together with the row above |
+| `c + (F - c) * w` as `c * (1 - w) + F * w`: the products need no difference first, so product and sum have a clock each | `rast_engine.sv`, the fog; the same idea in `rast_fog.sv` | the slowest path in 3 of the 5 placements that failed; with the fast tools 11 of 16 seeds to 16, the row of `hist/2026-12-30-whole-sixteenths.md` between them 15 |
 | The choice among four block RAMs before the first register, with the four RAMs placed side by side | `rast_depth.sv`, `rast_texram.sv`, `scripts/ram_floorplan.py` | middle 88.5 to 91.7 MHz; routing 4 times quicker and even |
 
 Two things to know about the ECP5's block RAM (`DP16KD`):

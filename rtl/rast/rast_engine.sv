@@ -102,10 +102,10 @@
 //           the sum with what is added to it. Beside it the pixel's alpha:
 //           its own times the texture's. (Its own is the constant alpha,
 //           with vertex alpha times the vertices', in stages 35 and 36)
-//   40      how far it is from the fog's colour, and how much fog there is
+//   40      the colour's share and the fog's: each times its part of 256, by how much fog there is
 //           at the pixel's depth (rtl/rast/rast_fog.sv, which was given the
-//           depth in stage 36). Does the alpha pass the alpha test?
-//   41      the colour moved that much towards the fog's
+//           depth in stage 34). Does the alpha pass the alpha test?
+//   41      the two added up: the colour in the fog
 //   42      if it passed the alpha test, its depth is written
 //           to the depth buffer, and the pixel goes into a FIFO: memory
 //           address, colour (still 8 bits a part), alpha, and the dithering
@@ -785,19 +785,6 @@ module rast_engine #(
     endfunction
     /* verilator lint_on UNUSEDSIGNAL */
 
-    // A part moved towards the fog's: `step` is the fog's part less this
-    // one, `weight` (0..256) how many 256ths of that way it goes.
-    /* verilator lint_off UNUSEDSIGNAL */
-    function automatic logic [7:0] towards(input logic [7:0] part, input logic signed [8:0] step,
-                                           input logic [8:0] weight);
-        logic signed [18:0] share;
-        logic signed [10:0] sum;
-        share = step * $signed({1'b0, weight});
-        sum   = $signed({3'b000, part}) + 11'(share >>> 8);
-        return sum[7:0];
-    endfunction
-    /* verilator lint_on UNUSEDSIGNAL */
-
     // A pixel's number on a surface in Morton order (mode bit 8): the
     // bits of x and y in turn for `turns` bits of each, and above them what
     // is left of the two (which only the surface's longer side has, so
@@ -942,7 +929,7 @@ module rast_engine #(
     logic signed [8:0]  base_37 [3];   //   and what is added after that: -128 .. 255
     logic signed [18:0] times_38 [3];
     logic signed [8:0]  base_38 [3];
-    logic [23:0]       c_39, c_40;     // the pixel's colour, combined with the texture's
+    logic [23:0]       c_39;           // the pixel's colour, combined with the texture's
     logic [7:0]        alpha_near;     // the constant alpha, as it was a clock ago
     logic              vtx_alpha_out;  // copies near here of `no_vtx_alpha`,
     logic              tex_alpha_out;  //   and of `no_tex_alpha`, or there is no texture
@@ -954,9 +941,17 @@ module rast_engine #(
     logic [7:0]        a_39;           // the pixel's alpha,
     logic [7:0]        al [FOG:END];   //   on its way to the FIFO,
     logic              ak [FOG:END];   //   and whether it passed the alpha test
-    logic signed [8:0] step_40 [3];    // from it to the fog's colour, for each part
-    logic [8:0]        fog_40;         // how much of that way it goes: 0..256
-    logic [23:0]       c_41;           // in the fog
+    // The fog: colour * rest / 256 + fog's colour * weight / 256, rounded down once. (That is the colour plus weight / 256 of
+    // the way to the fog's, the same to the last bit, but the products do not wait for a difference and each
+    // has a clock to itself.)
+    logic [8:0]        fog_39;         // the weight: 0..256,
+    logic [8:0]        rest_39;        //   and 256 less that
+    logic [15:0]       own_40 [3];     // the two products of each part, at most 255 * 256 also when added up
+    logic [15:0]       fog_40 [3];
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [2:0][15:0]  mix_41;         // their sum: the upper 8 bits are the colour
+    /* verilator lint_on UNUSEDSIGNAL */
+    wire [23:0]        c_41 = {mix_41[2][15:8], mix_41[1][15:8], mix_41[0][15:8]};
 
     wire [23:0]        fog_wide = wide(fog_color);
 
@@ -966,8 +961,9 @@ module rast_engine #(
         .at    (fog_at),
         .value (fog_value),
         .on    (fog),
-        .depth (sz[FOG-4]),
-        .weight(fog_40)
+        .depth (sz[FOG-6]),
+        .weight(fog_39),
+        .rest  (rest_39)
     );
 
     rast_queue #(.WIDTH(QW), .DEPTH(FIFO_DEPTH)) u_queue (
@@ -1327,10 +1323,10 @@ module rast_engine #(
         end
 
         // 40, 41: the fog
-        c_40 <= c_39;
         for (int part = 0; part < 3; part++) begin
-            step_40[part]      <= $signed({1'b0, fog_wide[8*part +: 8]}) - $signed({1'b0, c_39[8*part +: 8]});
-            c_41[8*part +: 8]  <= towards(c_40[8*part +: 8], step_40[part], fog_40);
+            own_40[part] <= 16'(c_39[8*part +: 8]) * 16'(rest_39);
+            fog_40[part] <= 16'(fog_wide[8*part +: 8]) * 16'(fog_39);
+            mix_41[part] <= own_40[part] + fog_40[part];
         end
 
         // 42

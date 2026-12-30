@@ -11,6 +11,7 @@
 | `hist/2026-12-30-one-triangle-format.md` | Step 2 of that: the old triangle formats are gone, 1/w is a float, an exact reference in the place of the PC's setup; and a test that took all of the memory and two sessions with it |
 | `hist/2026-12-30-setup-in-two-stages.md` | Step 3 of that: the next triangle's vertices are assembled while one is in edge and attribute setup (SPD-14). Why two stages and not three, what each triangle keeps where, what it brought |
 | `hist/2026-12-30-whole-sixteenths.md` | The place in a texture in perspective, right to a sixteenth of a texel (DEF-14): a surface that faces the viewer is the same picture at any distance. Why the first remedy, a constant, was not enough |
+| `hist/2026-12-30-fog-in-two-products.md` | The fog's two sums in two clocks each, at no clock more: the last slow paths that kept placements from the clock |
 | `hist/2026-12-30-late-frames.md` | Why 7% of the frames of the Quake ride miss a refresh, and what would help: the PC and the FPGA take turns (SPD-15) |
 | `hist/2026-12-30-frames-side-by-side.md` | That built: the next frame begins while this one is drawn; 98% of the frames on time, and how the 4 ms to spare were found |
 | `hist/2026-12-30-old-calls-removed.md` | The level and the demos draw with indexed faces, the old calls are gone, and the block diagrams show the design as it is |
