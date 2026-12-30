@@ -386,8 +386,11 @@ class DrawLink:
             self._model(addr, value)
 
     def read(self, addr):
-        """The library reads to wait for the drawing: wait there in send() too."""
+        """The library reads to wait for the drawing: wait there in send() too.
+        And it asks what the design has, which the model knows."""
         self.unsent.append((addr, None))
+        if addr in (raster.RAST_CAPS, raster.RAST_LIMITS):
+            return next(model.read(addr - first) for first, model in self.units if first == raster.RAST)
         return 0
 
     async def send(self, pc):
@@ -461,14 +464,14 @@ async def triangles_and_rectangles(dut):
     comes out in the wrong order.
 
     This test bench's input buffer holds 64 bytes, a sixteenth of the
-    board's, and a triangle is 55 bytes as edge parameters and gradients, as
-    the first two are sent. So the test waits for the drawing (sync) after
+    board's, and a triangle with its three vertices and their indices nearly fills it.
+    So the test waits for the drawing (sync) after
     most commands, where on the board the library would send a few hundred
     triangles first."""
     pc = await start(dut)
     mem = Memory()
     link = DrawLink((gfx.BLT, blit_model.BlitModel(mem)), (raster.RAST, raster_model.RasterModel(mem)))
-    g, r = gfx.Gfx(link), BufferRaster(link, fmt="pc_setup")
+    g, r = gfx.Gfx(link), BufferRaster(link)
     await pc.write(FB_CTRL, 1)
     r.clear_depth()
     r.sync()
@@ -476,26 +479,22 @@ async def triangles_and_rectangles(dut):
     g.clear(0x0010)
     g.sync()
 
-    # A triangle whose parameter list is cut in two by a command for the 2D
+    # A triangle whose three indices are cut in two by a command for the 2D
     # accelerator: a copy of the upper half of the screen onto the lower half
-    # (0.8 ms), which works its way up from the bottom row. The second part
-    # of the list arrives half way through the copy and must wait, word by
-    # word: taken then, the triangle would be drawn at once, in between the
+    # (0.8 ms), which works its way up from the bottom row. The third
+    # index arrives half way through the copy and must wait:
+    # taken then, the triangle would be drawn at once, in between the
     # copy's own accesses, and the copy would go over it when it gets there.
-    words = raster.triangle_words((40 * 16, 125 * 16, 100), (280 * 16, 125 * 16, 100), (160 * 16, 165 * 16, 100))
+    r.load_vertices(0, [(40, 125, 100), (280, 125, 100), (160, 165, 100)])
     link.write(raster.RAST_COLOR, 0xF81F)
-    link.write_block(raster.RAST_PARAM, words[:5])
+    link.write(raster.RAST_PRIM, raster.PRIMS["list"])
+    link.write_block(raster.RAST_INDEX, [raster.INDEX_RESTART, 1])
     g.copy(0, 0, FB_W, FB_H // 2, 0, FB_H // 2)
-    link.write_block(raster.RAST_PARAM, words[5:])
+    link.write(raster.RAST_INDEX, 2)
     r.sync()
 
     r.triangle((-20, 0, 3000), (200, 0, 3000), (30, 150, 3000), color=0xF800)
     r.sync()
-
-    # From here on a triangle is sent as its three vertices, and the
-    # rasteriser does the triangle setup (rtl/rast/rast_edge_setup.sv,
-    # rtl/rast/rast_attr_setup.sv).
-    r.send_as("unindexed")
 
     # A second triangle through the first: nearer at its right end, further
     # away at its left.
@@ -527,9 +526,7 @@ async def triangles_and_rectangles(dut):
     # (in the order the rasteriser wants them), and drawn enlarged and
     # filtered, lit by a colour per vertex. The rasteriser fetches the
     # texture's four blocks of 64 words when the first pixels need them.
-    # (As edge parameters and gradients each triangle was 89 bytes, more
-    # than this test bench's input buffer of 64 holds; as vertices with
-    # their attributes it is 59. Each still finds the rasteriser idle, so
+    # (Each triangle finds the rasteriser idle, so
     # that its words are taken as they come.)
     await link.send(pc)
     rng = random.Random(11)
@@ -582,12 +579,10 @@ async def triangles_and_rectangles(dut):
         assert got[line] == [rgb565_to_888(mem[row + x // 2]) for x in range(H_ACTIVE)], f"display line {line}"
 
     # The rasteriser's own registers answer, not a neighbour's.
-    await pc.write_block(raster.RAST_PARAM, [0, 0, 0])
-    assert await pc.read(raster.RAST_PARAM) == 3
-    await pc.write(raster.RAST_CTRL, 0)
-    assert await pc.read(raster.RAST_PARAM) == 0
     # (The library writes mode bit 12 too, which is not kept.)
-    assert await pc.read(raster.RAST_MODE) == raster.MODE_FILTER | raster_model.MODE_SETUP
+    await pc.write(raster.RAST_PRIM, raster.PRIMS["fan"])
+    await pc.write(raster.RAST_VTX_ADDR, 2)
+    assert await pc.read(raster.RAST_MODE) == raster.MODE_FILTER
     assert await pc.read(raster.RAST_COLOR) == 0x2104
     assert await pc.read(raster.RAST_PRIM) == raster.PRIMS["fan"] and await pc.read(raster.RAST_VTX_ADDR) == 2
     assert await pc.read(raster.RAST_TEX_BASE) == texture_at and await pc.read(raster.RAST_TEX_SIZE) == 0x44

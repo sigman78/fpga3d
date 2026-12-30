@@ -1,5 +1,7 @@
 # Vertex alpha, and how the vertex colour and the textures are combined: design
 
+*Note of 2026-12-30: with version 3 of the registers every triangle comes from the vertex buffer, and `RAST_PARAM`, `RAST_MODE` bit 11 and the formats `pc_setup` and `unindexed` are gone (`draw-calls.md`, step 2). What the text says of them no longer matters.*
+
 *2026-12-22. ATT-06, BLD-09 (part 1), TEX-26 (part 2), TEX-37 (part 3). Agreed with the user the same day. All three are
 built and on the board since that day.*
 

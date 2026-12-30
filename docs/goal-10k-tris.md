@@ -1,5 +1,7 @@
 # Goal: 10,000 triangles a frame
 
+*Note of 2026-12-30: with version 3 of the registers every triangle comes from the vertex buffer, and `RAST_PARAM`, `RAST_MODE` bit 11 and the formats `pc_setup` and `unindexed` are gone (`draw-calls.md`, step 2). What the text says of them no longer matters.*
+
 *Proposal, 2026-12-20. Nothing here is designed or built. The clock counts under "needed" are
 estimates made from the code as it is; the counts under "today" are from the modules' headers
 and the board's measurements. Two decisions at the end are the user's and are open.*

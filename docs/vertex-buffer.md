@@ -14,7 +14,9 @@ write-ups: `hist/2026-12-20-corners-kept-in-the-model.md`, `hist/2026-12-20-gath
 `hist/2026-12-20-corners-kept-wired-in.md`, `hist/2026-12-20-corners-kept-on-the-board.md`.
 (2026-12-22: the format called `vertices` until then is `unindexed`, and bit 11 of the mode alone
 turns triangle setup on. Triangle setup makes the triangle LOD too (GEO-18), and nothing but indices is written to `RAST_INDEX`: the
-byte counts below, measured before, have a word a triangle more.)*
+byte counts below, measured before, have a word a triangle more.)
+(2026-12-30, version 3 of the registers: 1/w is a floating point number, and this is the only way to send a triangle. Where the text speaks of a parameter
+list that the PC sends, of `unindexed` or of `pc_setup`, that was so until then.)*
 
 After stage 3 (`attribute-setup.md`) a triangle on the line is three vertices, each with its
 attributes, and one word for the triangle LOD. But every triangle still brings all three of its
@@ -69,18 +71,15 @@ A place in the vertex buffer, a memory of 256 places, 16 words each, of which 11
     4     blue in the lower half, alpha in the upper
     5, 6  u in texels, 32 bits, 16.16, signed, low half first  (with texture)
     7, 8  v, the same
-    9, 10 1/w, 32 bits, not signed                             (with texture and perspective; or without
+    9, 10 1/w, a 32-bit floating point number, low half first  (with texture and perspective; or without
                                                                 texture, with colour in perspective)
 
 256 vertices are 4,096 words, four block RAMs of the 208 the chip has (150 are in use).
 
-(Since 2026-12-30 the library picks no distance: 1/w is the vertex's own, moved by one power of two for a whole batch, `draw-calls.md`. What the FPGA does with it is as below.)
-
-**Words 9 and 10 are 1/w, not the distance w**: 2**31 times a distance the PC picks, divided
-by the vertex's distance (what Direct3D of the time called rhw and Glide oow). The picked
-distance is one for everything drawn, the nearest that anything may be; a vertex there has
-2**31, one twice as far 2**30. It is what the FPGA interpolates as Q, only not yet scaled
-for a triangle. And u and v are plain texels, not yet divided by anything.
+**Words 9 and 10 are 1/w, not the distance w** (what Direct3D of the time called rhw and Glide oow), as a
+floating point number of 32 bits (IEEE 754), in any unit: it is the vertex's own and depends on no other vertex. It is what the FPGA interpolates as Q, only not yet scaled
+for a triangle. The sign is not looked at, and with exponent 0 it is 0. (Until 2026-12-30 it was a whole number: 2**31 times a
+distance that the PC picked, the nearest that anything might be, divided by the vertex's distance.) And u and v are plain texels, not yet divided by anything.
 
 ## What the FPGA does with three of them
 
@@ -95,11 +94,10 @@ For a triangle of the vertices with indices i, j, k, in the order the indices ca
    format has them in (0 to 5, 19 to 21, 25 to 30).
 3. **Texture without perspective**: copy u and v (places 43 to 54).
 4. **Texture in perspective**: make S, T and Q.
-   - Q is 1/w moved left by n bits, the same n for the three vertices: as far as it goes
-     with the largest of them still below 2**31 (n is 0 to 30; nothing is moved if one is
-     2**30 or more). That is the scaling a triangle's Q got on the PC until now, to within
-     a factor of two: the nearest vertex's Q is between 2**30 and 2**31, wherever in the
-     scene the triangle is.
+   - Q is the mantissa of 1/w: with its first 1 at bit 30 where the exponent is the largest of the three, and
+     moved to the right by as much as the exponent is less for the others (31 bits at most, and then it is 0). The bits
+     moved out are dropped. So the nearest vertex's Q is between 2**30 and 2**31, wherever in the
+     scene the triangle is. (Until 2026-12-30 the three were moved left together, a bit a clock, until the largest was there.)
    - S = u * Q / 2**28 and T = v * Q / 2**28, rounded to the nearest (halves up), the low
      32 bits. That is today's S (u/w in the PC's scale) as a whole number of 1/65536.
    - They go to places 43 to 60.
@@ -130,10 +128,10 @@ winding is culled (nothing is drawn or counted). Until 2026-12-21 that was after
 150 clocks; since then edge setup itself ends such a triangle as soon as it has the sign of
 the area, ten clocks in, with no word written (`hist/2026-12-21-early-cull.md`).
 
-A triangle sent by itself on `RAST_PARAM` is culled by the library, `triangle(cull=)`, by
-the same rule, and then not sent (since 2026-12-21). The FPGA cannot do that one: the PC
-sorts such a triangle's vertices from top to bottom before it sends them, so the order they
-were given in never arrives.
+Until 2026-12-30 there were triangles sent by themselves on `RAST_PARAM`. One of those was culled by the library, `triangle(cull=)`, by
+the same rule, and then not sent: the PC
+sorted such a triangle's vertices from top to bottom before it sent them, so the order they
+were given in never arrived.
 
 ## What changes for the PC: four registers
 
@@ -159,9 +157,7 @@ were given in never arrives.
                           index that completes a triangle starts it.
 
 A block of words written to RAST_VTX_DATA is many vertices; a block written to RAST_INDEX is
-a strip. The mode's bit 11 does not matter for RAST_INDEX: an indexed triangle always gets
-edge setup and attribute setup. A parameter list sent to RAST_PARAM works as before, in both
-formats (`unindexed`, and `pc_setup`, which is obsolete).
+a strip.
 
 Since 2026-12-29 they do not wait for the drawing before them, as every other write to the
 rasteriser does (`hist/2026-12-29-setup-overlaps-drawing.md`): a vertex waits until primitive

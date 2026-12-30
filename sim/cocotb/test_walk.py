@@ -29,7 +29,7 @@ W, H = 64, 48
 
 def new_device(**more):
     link = ModelLink()
-    return link, gpu.Device(link, W, H, fmt="indexed", **more)
+    return link, gpu.Device(link, W, H, **more)
 
 
 def picture(link):
@@ -396,7 +396,7 @@ def test_a_frame_is_drawn_where_nobody_looks_and_then_shown(level, monkeypatch, 
     monkeypatch.setattr(walk, "H", 48)
     link = ScreenLink()
     size = walk.W * walk.H
-    view = walk.View(gpu.Device(link, walk.W, walk.H, pages=walk.PAGES, fmt="indexed"), level)
+    view = walk.View(gpu.Device(link, walk.W, walk.H, pages=walk.PAGES), level)
     link.drawn_into.clear()
     link.slow, link.looks = slow, 0
     for n in range(8):
@@ -505,7 +505,7 @@ class ClockLink(ScreenLink):
 def clocked(monkeypatch):
     link = ClockLink(gpu.REFRESH_MS / 1000)
     monkeypatch.setattr(gpu, "time", types.SimpleNamespace(perf_counter=lambda: link.now))
-    return link, gpu.Device(link, 16, 16, pages=3, fmt="indexed")
+    return link, gpu.Device(link, 16, 16, pages=3)
 
 
 @pytest.mark.parametrize("busy, frames", [(5, 60), (14, 60), (16.3, 59), (25, 38), (40, 24)])
@@ -626,7 +626,7 @@ def queued(monkeypatch, fast=0.0, pages=3):
     link = QueueLink(gpu.REFRESH_MS / 1000, fast)
     monkeypatch.setattr(gpu, "time", types.SimpleNamespace(perf_counter=lambda: link.now, sleep=link.sleep))
     link.there, link.back = 0.0001, 0.0009
-    return link, gpu.Device(link, 16, 16, pages=pages, fmt="indexed")
+    return link, gpu.Device(link, 16, 16, pages=pages)
 
 
 def a_frame(link, device, prepare, sending, busy, rest=None):
@@ -759,7 +759,7 @@ def test_a_window_and_a_ride_with_frames_on_their_way(level, gamepad, monkeypatc
     pygame = pytest.importorskip("pygame")
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
     monkeypatch.setattr(gpu, "REFRESH_MS", 0.01)
-    view = walk.View(gpu.Device(LateLink(), 64, 48, pages=walk.PAGES, fmt="indexed"), level)
+    view = walk.View(gpu.Device(LateLink(), 64, 48, pages=walk.PAGES), level)
     frames, reports, was, report = [], [], walk.timed_frame, walk.report
 
     def timed_frame(*args):
@@ -786,7 +786,7 @@ def test_a_window_with_keys(level, gamepad, monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
     monkeypatch.setattr(walk, "W", 64)
     monkeypatch.setattr(walk, "H", 48)
-    view = walk.View(gpu.Device(ScreenLink(), 64, 48, pages=walk.PAGES, fmt="indexed"), level)
+    view = walk.View(gpu.Device(ScreenLink(), 64, 48, pages=walk.PAGES), level)
     somebody = walk.Visit(view, (0, 0, 46.5), 180)
     presses = {2: [pygame.K_n], 4: [pygame.K_n, pygame.K_f], 6: [pygame.K_p], 12: [pygame.K_ESCAPE]}
     flying, flashes, frames, was = [], [], [], walk.timed_frame
@@ -881,7 +881,7 @@ def test_a_window_with_a_gamepad(level, gamepad, monkeypatch, capsys):
     import pygame
 
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
-    view = walk.View(gpu.Device(ScreenLink(), 64, 48, pages=walk.PAGES, fmt="indexed"), level)
+    view = walk.View(gpu.Device(ScreenLink(), 64, 48, pages=walk.PAGES), level)
     somebody = walk.Visit(view, (0, 0, 46.5), 180)
     gamepad.there = True
     full, seen, was = pad.FULL_SCALE, [], walk.timed_frame
@@ -925,7 +925,7 @@ def test_walking_and_flying_go_on_from_each_other(level):
 
 def test_a_ride(level, capsys):
     """Each frame shows where one is on the route when it begins."""
-    view = walk.View(gpu.Device(ScreenLink(), 64, 48, pages=walk.PAGES, fmt="indexed"), level)
+    view = walk.View(gpu.Device(ScreenLink(), 64, 48, pages=walk.PAGES), level)
     way = walk.Route([0, 0.5], [(50, 0, 40), (-30, 0, 40)], [(180, 0), (180, 0)])
     walk.ride(view, way)
     said = capsys.readouterr().out.splitlines()

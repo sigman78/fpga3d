@@ -93,7 +93,7 @@ class Nowhere(Recorder):
 
 def frames(name, link, pak=None):
     """How many frames the scene has, and a function that draws number n of them and returns the pass's Stats."""
-    device = Device(link, W, H, PAGES, fmt="indexed")
+    device = Device(link, W, H, PAGES)
     if name not in QUAKE:
         return STEPS, WORKLOADS[name](device).draw
     route, view = Route.load(str(ROOT / "sw" / "host" / "routes" / "demo1.txt")), View(device, Level(Pak(pak), "demo1"), GAMMA)

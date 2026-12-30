@@ -626,15 +626,15 @@ def main():
         return find_route(level, eye, yaw, args.find_route)
     route = Route.load(args.route) if args.route else None
 
-    def ready(link, fmt, pages=1):
+    def ready(link, pages=1):
         started = time.perf_counter()
-        view = View(Device(link, W, H, pages, fmt=fmt), level, args.gamma, args.filter)
+        view = View(Device(link, W, H, pages), level, args.gamma, args.filter)
         print(f"{args.map}: {len(level.counts)} faces ({(level.kind == LIT).sum()} with a light map), {len(view.textures)} textures, "
               f"{len(view.pages)} pages of light maps; {view.device.textures.next / 1e6:.2f} million words, made ready in {time.perf_counter() - started:.1f} s")
         return view
 
-    def one_picture(link, fmt="indexed"):
-        view = ready(link, fmt)
+    def one_picture(link):
+        view = ready(link)
         solids = Solids(level)
         life = Alive(level, Doors(solids))
         for _ in range(round(args.time * 60)):
@@ -655,14 +655,16 @@ def main():
         words = one_picture(ModelLink())
     else:
         with open_link(args) as link:
-            fmt = raster.format_of(link)
-            if fmt != "indexed" or not raster.has_two_textures(link):
-                sys.exit("the design on the board has no indexed triangles or no second texture: load a newer one (make prog), or add --model")
+            wrong = raster.wrong_version(raster.capabilities(link))
+            if wrong:
+                sys.exit(f"{wrong} (make prog), or add --model")
+            if not raster.has_two_textures(link):
+                sys.exit("the design on the board has no second texture: load a newer one (make prog), or add --model")
             if args.compare:
-                words = one_picture(link, fmt)
+                words = one_picture(link)
                 link.fb_show(0)
             else:
-                view = ready(link, fmt, PAGES)
+                view = ready(link, PAGES)
                 if args.bench:
                     bench(view, args.bench)
                 elif route:

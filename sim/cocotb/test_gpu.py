@@ -20,6 +20,7 @@ import raster  # noqa: E402
 from corridor import ModelLink, clipped  # noqa: E402
 from gpu import Blend, Device, Sampler, Stencil, perspective  # noqa: E402
 from mesh import polygons  # noqa: E402
+from vertex_buffer import around_zero  # noqa: E402
 from walk import view_matrix  # noqa: E402
 
 W, H = 64, 48
@@ -29,7 +30,7 @@ RED, GREEN, BLUE = (1, 0, 0), (0, 1, 0), (0, 0, 1)
 
 def new_device(**more):
     link = ModelLink()
-    return link, Device(link, W, H, fmt="indexed", **more)
+    return link, Device(link, W, H, **more)
 
 
 def picture(link):
@@ -183,8 +184,8 @@ def test_triangles_are_drawn_as_the_library_draws_them():
             r.texture2(second.native)
             for n in range(0, 300, 3):
                 points = np.array([(W / 2 + W / 2 * x / -z, H / 2 - W / 2 * y / -z, 65535 * (1 - 4 / -z)) for x, y, z in places[n:n + 3]])
-                near_0 = [np.array(raster.persp_vertices((part[n:n + 3] * 16).tolist(), (1, 1, 1), 16)[:2]).T for part in (at, at2)]
-                r.send_batch(raster.vertex_table(points, -places[n:n + 3, 2], *near_0, np.ones((3, 4)), np.array([0])), [0, 1, 2], texture=True, two=True)
+                near_0 = [np.array(around_zero((part[n:n + 3] * 16).tolist(), (16, 16))) for part in (at, at2)]
+                r.send_batch(raster.vertex_table(points, -places[n:n + 3, 2], *near_0, np.ones((3, 4))), [0, 1, 2], texture=True, two=True)
         pictures.append(picture(link))
     assert len(np.unique(pictures[0])) > 100
     assert (pictures[0] == pictures[1]).all()

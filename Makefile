@@ -54,8 +54,8 @@ SDRAM_READ_DELAY ?= 6
 # Place and route starts from a random arrangement, and the clock frequency it
 # reaches varies by several percent with the seed of that randomness. If a
 # build misses the clock frequency by a little, another seed may well meet it:
-#   make bit SEED=1
-SEED ?= 1
+#   make bit SEED=2
+SEED ?= 4
 
 # Delay on the FT232H link's inputs, in steps of about 25 ps, 0 to 127 (boards/ulx3s/ft245_pads.sv).
 # On the board 0 to 96 work and 127 does not.

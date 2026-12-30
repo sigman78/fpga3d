@@ -171,10 +171,8 @@ The work is split between the PC and the FPGA where the arithmetic changes chara
 - **The FPGA's drawing** does what happens per row and per pixel: additions, and for a texture one
   division per pixel.
 
-(Two older formats go straight to the parameter list: `unindexed`, three vertices with their
-attributes for each triangle, and `pc_setup`, the finished list, as the PC sent it at first. Only
-tests use them, and they are to go: step 2 of `draw-calls.md`. `command-stream.md` has the formats,
-`vertex-buffer.md`, `edge-setup.md` and `attribute-setup.md` the setup.)
+(`command-stream.md` has the registers and formats, `vertex-buffer.md`, `edge-setup.md` and
+`attribute-setup.md` the setup. At first the PC sent the finished parameter list; that and a format with three vertices for each triangle went on 2026-12-30.)
 
 The way of a triangle, in three pictures. On the PC, from a draw call to a batch:
 
@@ -213,8 +211,7 @@ grown by exactly step + n/d). The tests check the result against the plain state
 equations in exact arithmetic for every pixel, and draw sheets of triangles in which every pixel of
 the surface must be written exactly once (`sim/cocotb/test_raster_model.py`).
 
-**How precise.** One rule for whatever makes a triangle's parameter words (the Python library,
-the C++ player, the FPGA): the edge parameters are exact, always; each of the three quotients
+**How precise.** One rule for whatever makes a triangle's parameter words: the edge parameters are exact, always; each of the three quotients
 by the triangle's area that the words of an interpolated attribute (depth, colour, texture) are
 made of is within 1 in the last bit of its 16.16 form of the exact quotient; for a triangle
 thinner than a pixel nothing is promised about the interpolated attributes. (Until 2026-12-21
@@ -222,8 +219,8 @@ the rule was "the words within 1 of the exact ones". The start word and the grad
 still are. The gradient per row is a quotient plus the long edge's whole step times the gradient
 per pixel, so it is as far off as those two make it: `attribute-reciprocal.md`.) Such a triangle's gradients are a difference divided by next to nothing, it has a few
 pixels or none, and a gradient is applied over part of a pixel only. "Exact" is the same arithmetic
-in whole numbers of any size (`sim/models/setup_study.py`); the library works in 64-bit floating
-point and a test holds it to the rule (today it gives the exact words in every case tried); the
+in fractions and whole numbers of any size (`sim/models/exact_setup.py`, which takes nothing from the model); the tests
+hold the model to the rule with it, and the hardware to the model. The
 FPGA divides by multiplying with a 34-bit reciprocal of the area, and a quotient of its is the
 exact one or the whole number next to it towards 0. This is
 the split that graphics hardware in general makes: which pixels is laid down to the last bit, the

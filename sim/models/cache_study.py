@@ -35,6 +35,7 @@ sys.path.insert(0, str(ROOT / "sw" / "host"))
 sys.path.insert(0, str(ROOT / "sim" / "models"))
 
 import raster  # noqa: E402
+from vertex_buffer import BufferRaster  # noqa: E402
 from corridor import ATLAS, PER_LINE, SLOT, corridor, draw_corridor  # noqa: E402
 import raster_model as rm  # noqa: E402
 
@@ -63,7 +64,8 @@ class Link:
             self.model.write(addr - raster.RAST, value)
 
     def read(self, addr):
-        return 0
+        """What the design has, as the library asks at the start; the counters are not needed here."""
+        return self.model.read(addr - raster.RAST) if addr in (raster.RAST_CAPS, raster.RAST_LIMITS) else 0
 
 
 def fetches(frames, sets, ways):
@@ -77,7 +79,7 @@ def study(name, draw, frames=2):
     `mem` if frame is 0). Returns the lines to print."""
     mem = {}
     model = Noting(mem)
-    r = raster.Raster(Link(model), 0, W, H, fmt="pc_setup")
+    r = BufferRaster(Link(model), 0, W, H)
     r.dither(True)
     r.filter(True)
     asked = []
@@ -292,8 +294,9 @@ SPLIT_TRICKS = [
 def trick_study(name, draw, frames=3):
     """A scene with one texture on a pixel, on the caches that are not split."""
     model = Noting({})
-    r = raster.Raster(Link(model), 0, W, H, fmt="pc_setup")
+    r = BufferRaster(Link(model), 0, W, H)
     r.filter(True)
+    r.depth(test=False)          # (what fails the depth test does not ask for texels, and the depth is never cleared here)
     drawn = []
     for frame in range(frames):
         model.asked = []
@@ -315,8 +318,9 @@ def light_study(name, size, textures, in_order=False, trilinear=False, frames=3,
     pixel by pixel: the order in which one texture unit that each pixel
     visits twice would ask. Returns the lines to print."""
     model = NotingPixels({})
-    r = raster.Raster(Link(model), 0, W, H, fmt="pc_setup")
+    r = BufferRaster(Link(model), 0, W, H)
     r.filter(True)
+    r.depth(test=False)          # (what fails the depth test does not ask for texels, and the depth is never cleared here)
     start = 2 * W * H
     room = raster.texture_room(size, True)
     atlas = start + textures * room

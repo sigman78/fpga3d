@@ -9,9 +9,8 @@ flowchart TB
     bus -->|"RAST_VTX_ADDR, RAST_VTX_DATA"| vtx["vertex buffer<br/>256 vertices of 16 words: x, y, depth, colour,<br/>alpha, u, v, 1/w, u2, v2;<br/>a write waits while a triangle is read from it"]
     bus -->|"RAST_PRIM: list, strip or fan;<br/>culling by winding"| topo
     bus -->|"RAST_INDEX: index of a vertex,<br/>bit 15 starts a strip or fan anew"| topo["primitive topology<br/>which three indices are<br/>the next triangle"]
-    topo -->|"3 indices"| asm["1. rast_prim_assembly<br/>sorts the three from top to bottom; scales<br/>their 1/w by a common power of two;<br/>S = u * Q, T = v * Q, the same for u2, v2<br/>and for colour in perspective"]
+    topo -->|"3 indices"| asm["1. rast_prim_assembly<br/>sorts the three from top to bottom; brings<br/>their 1/w (floats) to one exponent;<br/>S = u * Q, T = v * Q, the same for u2, v2<br/>and for colour in perspective"]
     vtx --> asm
-    bus -.->|"RAST_PARAM, old formats of the tests:<br/>three vertices, or a finished list"| list
 
     asm ==>|"values at the<br/>three vertices"| list[("parameter list<br/>80 words, for one triangle;<br/>each step reads what it needs<br/>and writes its results here")]
 

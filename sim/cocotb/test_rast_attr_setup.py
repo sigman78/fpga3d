@@ -74,7 +74,7 @@ def drive(dut, flags):
 
 
 def mode_of(shade, texture, persp, two, alpha, color):
-    return (rm.MODE_SETUP | (rm.MODE_SHADE if shade else 0)
+    return ((rm.MODE_SHADE if shade else 0)
             | (rm.MODE_TEXTURE if texture else 0) | (rm.MODE_PERSP if persp else 0)
             | (rm.MODE_TWO_TEXTURES if two else 0) | (rm.MODE_VERTEX_ALPHA if alpha else 0) | (rm.MODE_PERSP_COLOR if color else 0))
 
@@ -121,7 +121,7 @@ def wanted(words, height, mode):
         return None, 0, 0
     params, written, far = list(words), (1 << rm.P_Z) - 1, 0
     params[:rm.P_Z] = head
-    for place, values, half in rm.vertex_attrs(words, mode, rm.persp_color_on(mode)):
+    for place, values, half in rm.vertex_attrs(words, mode):
         params[place:place + 6] = rm.attr_setup_words(words[:6], head, values, half)
         written |= 0b111111 << place
         far += quotient_outside_32_bits(words[:6], values)

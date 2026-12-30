@@ -1,5 +1,7 @@
 # Edge setup in the FPGA: design
 
+*Note of 2026-12-30: with version 3 of the registers every triangle comes from the vertex buffer, and `RAST_PARAM`, `RAST_MODE` bit 11 and the formats `pc_setup` and `unindexed` are gone (`draw-calls.md`, step 2). The arithmetic is as described here.*
+
 *Note of 2026-12-22: the submission formats have other names now. `positions` was dropped (it was a halfway
 stage), `gradients` is `pc_setup` and obsolete, `vertices` is `unindexed`. Bit 11 of `RAST_MODE` alone turns on
 all of the triangle setup, edge setup and attribute setup, and bit 12 something else (vertex alpha). The text below is as it was written.

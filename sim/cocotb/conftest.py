@@ -30,6 +30,7 @@ show that the whole file passes.
 import ast
 import hashlib
 import json
+import resource
 import shutil
 import time
 from collections import defaultdict
@@ -230,6 +231,18 @@ class Record:
                 f"{len(self.left_out)} test files: " + " ".join(Path(name).stem for name in self.left_out))
 
 
+# A test that fills a list without end took all of the computer's memory, twice, and the kernel then ended the
+# terminal with it. With this limit, which the simulators inherit, it fails with a MemoryError that says where.
+MOST_MEMORY = 8 << 30       # bytes of address space for each process
+
+
+def limit_memory():
+    _soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    most = MOST_MEMORY if hard == resource.RLIM_INFINITY else min(MOST_MEMORY, hard)
+    resource.setrlimit(resource.RLIMIT_AS, (most, hard))
+
+
 def pytest_configure(config):
+    limit_memory()
     if not hasattr(config, "workerinput"):     # not in the helpers that run tests side by side
         config.pluginmanager.register(Record(config), "passed-over")

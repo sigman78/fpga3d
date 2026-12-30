@@ -10,8 +10,7 @@ an earlier outline and replaces it. Progress is logged in `worklog.md`.
   texturing, bilinear filtering, Z-buffer, alpha blend, fog, RGB565 output) behind our own register
   interface. Register compatibility with real Glide software is a possible later project, not a goal.
 - **Triangle setup in the FPGA** since 2026-12-20: the PC transforms, clips and lights, and sends
-  vertices. (The plan began with setup on the host, as on the Voodoo 1. The PC can still do it, the
-  submission format `pc_setup`, which is obsolete.)
+  vertices. (The plan began with setup on the host, as on the Voodoo 1. Until 2026-12-30 the PC could still do it.)
 - **Output:** 640×480 @ 60 Hz DVI over the GPDI connector. Rendering starts at 320×240, pixel-doubled.
 - **Portable core, thin board wrapper.** Everything in `rtl/` is board-independent;
   `boards/ulx3s/` holds pads, PLLs and constraints, so a later custom board only replaces that directory.

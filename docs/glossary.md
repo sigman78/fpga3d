@@ -35,7 +35,7 @@ sentences around the terms.
 | degenerate triangle | Zero area: the three vertices on one line. Rejected by edge setup | nothing to draw |
 | rejected | Not drawn and not counted: degenerate, or no pixel row of the surface between its top and bottom vertex | nothing to draw |
 | mip level, mip chain | A texture's half-size copies, down to 1x1 | smaller copies |
-| LOD, triangle LOD | Level of detail: which mip level a pixel is drawn from, the log2 of how many texels a step of one pixel covers. The triangle LOD is one number a triangle (signed, sixteenths of a level): how dense the texture is on it, as the LOD at a reference distance. The FPGA adjusts it for each pixel's distance | "LOD base" (the library's `mip_base`, for `pc_setup`, still has that name); level, the level's base, the level's word |
+| LOD, triangle LOD | Level of detail: which mip level a pixel is drawn from, the log2 of how many texels a step of one pixel covers. The triangle LOD is one number a triangle (signed, sixteenths of a level): how dense the texture is on it, as the LOD at a reference distance. The FPGA adjusts it for each pixel's distance | "LOD base"; level, the level's base, the level's word |
 | second texture | The other of a pixel's two textures, with texture coordinates of its own, u2 and v2 (`RAST_TEX2_*`): `two-textures.md` | "light map", which is one use of it |
 | combine mode | How a pixel's two textures become one colour: modulate (their product), modulate 2x, add, add signed; or mixed by the vertices' or the second texture's alpha (TEX-37). Not the blend mode, which is about the framebuffer | "once", "twice" |
 | colour combine mode | How the texture's colour, or that of the two together, is combined with the vertex colour: modulate, modulate 2x, add, add signed, decal (`RAST_COMBINE`, TEX-26) | (new) |
@@ -75,12 +75,12 @@ sentences around the terms.
 
 ## Submission formats
 
-Each later one moves a stage of the pipeline from the PC into the FPGA. The names are of 2026-12-22.
+Each later one moved a stage of the pipeline from the PC into the FPGA. The names are of 2026-12-22. Since 2026-12-30 `indexed` is the only one, and needs no name any more; the others are here for older texts.
 
 | Format | What the PC sends for a triangle | The FPGA does | Was called |
 | --- | --- | --- | --- |
-| `pc_setup` (**obsolete**) | Edge parameters and attribute gradients: the full output of triangle setup. For designs without triangle setup and for comparing with; not for new programs | rasterisation | `gradients`; before that edges |
-| `unindexed` | Three vertices with their attributes | triangle setup | `vertices`; before that values |
+| `pc_setup` (removed 2026-12-30) | Edge parameters and attribute gradients: the full output of triangle setup | rasterisation | `gradients`; before that edges |
+| `unindexed` (removed 2026-12-30) | Three vertices with their attributes | triangle setup | `vertices`; before that values |
 | `indexed` | Vertices into the vertex buffer, then indices | primitive assembly, culling, triangle setup | kept |
 | (removed 2026-12-22) | Three vertex positions, then attribute gradients | edge setup | `positions`; before that corners |
 
@@ -95,7 +95,7 @@ Each later one moves a stage of the pipeline from the PC into the FPGA. The name
 | `PRIM_LIST`, `PRIM_STRIP`, `PRIM_FAN` | `KIND_LIST`, `KIND_STRIP`, `KIND_FAN` |
 | `PRIM_CULL`, `PRIM_CULL_CCW` | `KIND_CULL`, `KIND_OTHERS` |
 | `INDEX_RESTART` | `DRAW_ANEW` |
-| `MODE_SETUP` (mode bit 11: triangle setup; bit 12 is `MODE_VERTEX_ALPHA` now) | `MODE_EDGE_SETUP` (bit 11) and `MODE_ATTR_SETUP` (bit 12); before that `MODE_CORNERS`, `MODE_VALUES` |
+| (removed 2026-12-30: triangle setup is always on) | `MODE_SETUP` (mode bit 11); before that `MODE_EDGE_SETUP` (bit 11) and `MODE_ATTR_SETUP` (bit 12); before that `MODE_CORNERS`, `MODE_VALUES` |
 | `VTX_COUNT` (256) | `KEPT` |
 | `V_X`, `V_Y`, `V_Z`, `V_RG`, `V_B`, `V_U`, `V_V`, `V_W` | `K_X` ... `K_W` |
 
@@ -121,13 +121,11 @@ Each later one moves a stage of the pipeline from the PC into the FPGA. The name
 | `cull="cw"`, `cull="ccw"` | `leave_out="clockwise"`, `"anticlockwise"` |
 | (removed 2026-12-30: a batch loads its own vertices) | `Raster.alloc_vertices(count)`, before that `Raster.free(count)` |
 | (removed 2026-12-30: 1/w is the vertex's own) | `Raster.near_plane(distance)`, before that `Raster.nearest(distance)` |
-| `Raster.indexed` | `Raster.by_numbers` |
-| (removed; use `Raster.send_as(fmt)`) | `Raster.edge_setup(on)`, `Raster.attr_setup(on)`; before that `Raster.corners(on)`, `Raster.values(on)` |
-| `Raster.send_as(fmt)`, `FORMATS`, `format_of(link)` | `send_as(way)`, `WAYS`, `way_of(link)` |
-| `triangle_words(..., fpga_setup=)` | `edge_setup=`, `attr_setup=`; before that `corners=`, `values=` |
+| (removed) | `Raster.edge_setup(on)`, `Raster.attr_setup(on)`; before that `Raster.corners(on)`, `Raster.values(on)` |
+| (removed 2026-12-30: there is one format) | `Raster.send_as(fmt)`, `FORMATS`, `format_of(link)`, `triangle_words(...)`, `demo --format`, `check --format`; before that `send_as(way)`, `WAYS`, `way_of(link)`, `--way` |
+| `BufferRaster.triangle(...)`, in `sim/models/vertex_buffer.py`, for tests | `Raster.triangle(...)` |
 | `primitives(indices, topology)`, in `sim/models/vertex_buffer.py` | `by_numbers(numbers, kind)` |
-| `make_vertex`, `vertex_words`, `Vertex` | `kept_corner`, `kept_words`, `Kept` |
-| `demo --format`, `check --format` | `--way`; `--format pc_setup` was also `--gradients`, before that `--edges` |
+| `make_vertex`, `vertex_words`, `Vertex`, in the same file | `kept_corner`, `kept_words`, `Kept` |
 
 ## Model (`sim/models/raster_model.py`)
 
@@ -145,7 +143,7 @@ Each later one moves a stage of the pipeline from the PC into the FPGA. The name
 
 | Now | Was |
 | --- | --- |
-| `setup_on` (triangle setup, mode bit 11) | `edge_on`, `attr_on`, `attr_list`; before that `corners`, `values`, `at_corners` |
+| (removed 2026-12-30) | `setup_on` (triangle setup, mode bit 11); before that `edge_on`, `attr_on`, `attr_list`; before that `corners`, `values`, `at_corners` |
 | `edge_*`, `attr_*`, `asm_*` (each module's signals) | `setup_*`, `values_*`, `gather_*` |
 | `vtx_index`, `vtx_word`, `vtx_we`, `vtx_waddr`, `vtx_wdata` | `corner_no`, `corner_word`, `keep_we`, `keep_at`, `keep_word` |
 | `topology`, `cull`, `culled` | `kind`, `cull`, `left_out` |

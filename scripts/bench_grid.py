@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Triangles a second on the board: a grid of 16 x 16 vertices (450 small
-triangles) drawn twelve times over, off screen, sent as vertices with their
-attributes, and indexed from the vertex buffer as a list and as strips; with
+triangles) drawn twelve times over, off screen, as a batch with a list of
+indices and with strips; with
 depth only, with colours, with a texture, and with perspective and mip
 levels as well.
 
@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sw" / "host"))
+import numpy  # noqa: E402, F401  (the library loads it when it first draws: that would be in the first measurement)
 import raster  # noqa: E402
 from hostlink import add_link_options, open_link  # noqa: E402
 
@@ -35,8 +36,6 @@ add_link_options(parser)
 args = parser.parse_args()
 
 with open_link(args) as link:
-    if raster.format_of(link) != "indexed":
-        sys.exit("the design on the board has no vertex buffer")
     r = raster.Raster(link, AT, W, H)
     link.mem_write(AT + W * H + 4096, raster.texture_words(raster.texture_tiles(64)))
     at = lambda i, j: j * N + i
@@ -47,23 +46,13 @@ with open_link(args) as link:
         r.texture(AT + W * H + 4096, 64, filter=True, levels="levels" in what)
         r.trilinear("levels" in what)
         out = []
-        for how in ("unindexed", "indexed list", "indexed strips"):
-            r.send_as("unindexed" if how == "unindexed" else "indexed")
+        for how in ("list", "strips"):
             r.clear_depth(); r.sync(); r.clear_stats()
             sent, t0, count = link.sent, time.perf_counter(), 0
             for _ in range(REPEAT):
                 r.clear_depth()
-                if how == "unindexed":
-                    for a, b, c in tris:
-                        more = {}
-                        if cols: more["colors"] = [cols[a], cols[b], cols[c]]
-                        if uvs: more["uvs"] = [uvs[a], uvs[b], uvs[c]]
-                        if ws: more["ws"] = [ws[a], ws[b], ws[c]]
-                        r.triangle(pts[a], pts[b], pts[c], **more)
-                    count += len(tris)
-                else:
-                    indices, topology = ([n for t in tris for n in t], "list") if how == "indexed list" else (strips, "strip")
-                    count += r.draw_batch(pts, indices, topology, cols, uvs, ws)
+                indices, topology = ([n for t in tris for n in t], "list") if how == "list" else (strips, "strip")
+                count += r.draw_batch(pts, indices, topology, cols, uvs, ws)
             r.sync()
             seconds = time.perf_counter() - t0
             stats = r.stats()

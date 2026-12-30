@@ -17,14 +17,14 @@ import raster  # noqa: E402
 import raster_model  # noqa: E402
 import workloads  # noqa: E402
 from corridor import ModelLink  # noqa: E402
-from vertex_buffer import BufferRaster, primitives  # noqa: E402
+from vertex_buffer import BufferRaster, make_vertex, primitives, vertex_words  # noqa: E402
 
 W, H = 64, 48
 
 
 def new_raster():
     link = ModelLink()
-    r = BufferRaster(link, 0, W, H, "indexed")
+    r = BufferRaster(link, 0, W, H)
     r.depth(False)
     textures = raster.Textures(r, W * H)
     rnd = np.random.default_rng(9)
@@ -38,7 +38,7 @@ def picture(link):
 
 
 def corners(count, seed=1, ws=None):
-    """What vertex_table takes, but for the starts."""
+    """What vertex_table takes."""
     rnd = np.random.default_rng(seed)
     return [rnd.uniform((-5, -5, 0), (W + 5, H + 5, 65535), (count, 3)), rnd.uniform(4, 900, count) if ws is None else ws(rnd, count),
             rnd.uniform(-200, 200, (count, 2)), rnd.uniform(-90, 90, (count, 2)), rnd.uniform(0, 255, (count, 4))]
@@ -46,52 +46,37 @@ def corners(count, seed=1, ws=None):
 
 # ---- 1/w ---------------------------------------------------------------------------------
 def test_one_over_w_is_that_of_the_vertex():
-    """To 20 bits, whatever is in the batch beside it; and the largest is as large as it can be without being beyond what the FPGA moves."""
+    """A 32-bit floating point number, rounded to 20 bits; and nothing but the vertex's own distance is in it, whatever is beside it."""
     rnd = np.random.default_rng(1)
-    ws = np.append(2.0 ** rnd.uniform(-3, 7, 3000), [1, 0.5, 2, 1 + 2 ** -22, 1 - 2 ** -22])
-    words = raster.one_over_w(ws, np.array([0]))
-    assert 1 << 30 <= words.max() < 1 << 31
-    scale = words * ws
-    assert scale.max() / scale.min() - 1 < 1.01 * 2 ** -19
-    assert all(word % (1 << max(int(word).bit_length() - raster.W_BITS, 0)) == 0 for word in words.tolist())
-    for batch in np.array_split(rnd.permutation(len(ws)), 300):
-        ratio = raster.one_over_w(ws[batch], np.array([0])) / words[batch]
-        assert (ratio == ratio[0]).all() and np.log2(ratio[0]) % 1 == 0
-    starts = np.array([0, 10, 11, 700])
-    assert (raster.one_over_w(ws, starts) == np.concatenate([raster.one_over_w(part, np.array([0])) for part in np.split(ws, starts[1:])])).all()
-
-
-def test_the_fpgas_q_does_not_depend_on_the_batch():
-    """Primitive assembly moves the three as far as they go: the same Q comes out beside a vertex up to 1,000 times nearer, and one farther away."""
-    rnd = np.random.default_rng(2)
-    for _ in range(300):
-        three = 2.0 ** rnd.uniform(0, 3, 3)
-        three[0] = rnd.choice([three[0], 1, 2, 4 * (1 + 2.0 ** -22)])
-        three *= rnd.choice([1, 100])
-        alone = raster_model.scaled_q(raster.one_over_w(three, np.array([0])).tolist())
-        for other in (three.min() / rnd.uniform(1, 200), three.max() * 1000):
-            beside = raster.one_over_w(np.append(three, other), np.array([0]))[:3]
-            assert raster_model.scaled_q(beside.tolist()) == alone
+    ws = np.append(2.0 ** rnd.uniform(-60, 60, 3000), [1, 0.5, 2, 1 + 2 ** -22, 1 - 2 ** -22])
+    words = raster.one_over_w(ws)
+    assert (words & 15 == 0).all()
+    values = words.astype(np.uint32).view(np.float32).astype(float)
+    assert np.abs(values * ws - 1).max() < 1.01 * 2 ** -20
+    assert values[-5:].tolist() == [1, 2, 0.5, 1, 1]
+    points, _ws, uvs, uvs2, colours = corners(60, 5)
+    whole = raster.vertex_table(points, ws[:60], uvs, uvs2, colours)
+    for row in range(60):
+        only = slice(row, row + 1)
+        assert (raster.vertex_table(points[only], ws[only], uvs[only], uvs2[only], colours[only]) == whole[only]).all()
 
 
 def test_vertex_words_are_the_librarys():
-    counts = np.array([3, 5, 4])
-    starts = np.cumsum(counts) - counts
     points, ws, uvs, uvs2, colours = corners(12, 2)
-    table, near = raster.vertex_table(points, ws, uvs, uvs2, colours, starts), raster.one_over_w(ws, starts)
+    table = raster.vertex_table(points, ws, uvs, uvs2, colours)
     for row in range(12):
-        vert = raster.make_vertex([round(points[row, 0] * 16), round(points[row, 1] * 16), round(points[row, 2])], np.rint(colours[row]).astype(int).tolist(),
-                                  [round(part * 256) / 256 for part in uvs[row]], int(near[row]), [round(part * 256) / 256 for part in uvs2[row]])
-        assert table[row].tolist() == raster.vertex_words(vert), row
+        vert = make_vertex([round(points[row, 0] * 16), round(points[row, 1] * 16), round(points[row, 2])], np.rint(colours[row]).astype(int).tolist(),
+                                  [round(part * 256) / 256 for part in uvs[row]], ws[row], [round(part * 256) / 256 for part in uvs2[row]])
+        assert table[row].tolist() == vertex_words(vert), row
 
 
-@pytest.mark.parametrize("change", [{"ws": 0}, {"uvs": 2049}, {"points": 3000}])
+@pytest.mark.parametrize("change", [{"ws": 0}, {"ws": float("nan")}, {"uvs2": float("nan")}, {"uvs": 2049}, {"points": 3000}])
 def test_what_does_not_fit_a_vertex_is_refused(change):
     given = {"points": np.full((3, 3), 5.0), "ws": np.full(3, 5.0), "uvs": np.zeros((3, 2)), "uvs2": np.zeros((3, 2)), "colors": np.zeros((3, 4))}
     for name, value in change.items():
         given[name] = given[name] * 0 + value
     with pytest.raises(ValueError):
-        raster.vertex_table(**given, starts=np.array([0]))
+        raster.vertex_table(**given)
 
 
 # ---- batches -------------------------------------------------------------------------------
@@ -100,8 +85,7 @@ KINDS = [dict(zip(("shade", "texture", "two", "alpha"), on)) for on in ((0, 0, 0
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_batch_is_what_the_slower_calls_draw(kind):
-    """With distances that are powers of two, for which both ways send the same 1/w."""
-    points, ws, uvs, uvs2, colours = corners(40, 3, lambda rnd, n: 2.0 ** rnd.integers(1, 9, n))
+    points, ws, uvs, uvs2, colours = corners(40, 3)
     colours = np.rint(colours)
     rnd = np.random.default_rng(4)
     pictures = []
@@ -113,9 +97,8 @@ def test_a_batch_is_what_the_slower_calls_draw(kind):
             r.color_combine("modulate", False, True)
         for topology, indices in zip(("list", "strip", "fan"), three):
             if batch:
-                assert r.send_batch(raster.vertex_table(points, ws, uvs, uvs2, colours, np.array([0])), indices, topology, **kind, color=0x5A7F) == len(primitives(indices, topology))
+                assert r.send_batch(raster.vertex_table(points, ws, uvs, uvs2, colours), indices, topology, **kind, color=0x5A7F) == len(primitives(indices, topology))
             else:
-                r.near_plane(1)
                 r.load_vertices(0, points.tolist(), colours[:, :4 if kind["alpha"] else 3].tolist() if kind["shade"] else None, uvs.tolist() if kind["texture"] else None,
                                 ws.tolist(), uvs2.tolist() if kind["two"] else None)
                 r.draw_indexed(indices.tolist(), topology, color=0x5A7F)
@@ -187,18 +170,18 @@ def test_shared_vertices_and_vertices_of_ones_own():
         link, r = new_raster()
         if turned is None:
             for three in indices.reshape(-1, 3):
-                r.send_batch(raster.vertex_table(*[column[three] for column in given], np.array([0])), [0, 1, 2], shade=True, texture=True)
+                r.send_batch(raster.vertex_table(*[column[three] for column in given]), [0, 1, 2], shade=True, texture=True)
         else:
             if turned:
                 r.send_batch(np.zeros((turned, 15), np.uint16), [0, 0, 0])
-            r.send_batch(raster.vertex_table(*given, np.array([0])), indices, shade=True, texture=True)
+            r.send_batch(raster.vertex_table(*given), indices, shade=True, texture=True)
         pictures.append(picture(link))
     assert all((one == pictures[0]).all() for one in pictures) and len(np.unique(pictures[0])) > 100
 
 
 def test_restart():
     """Strips and fans one after the other in one batch, and what a list takes."""
-    table = raster.vertex_table(*corners(30, 7), np.array([0]))
+    table = raster.vertex_table(*corners(30, 7))
     runs = [[0, 1, 2, 3], [9, 8, 7], [20, 21, 3, 5, 6, 7]]
     for topology in ("strip", "fan"):
         pictures = []
@@ -383,7 +366,7 @@ VIEW = gpu.perspective(90, W / H, 1)
 def frame_of(calls, **desc):
     """The picture that calls(device, frame) draw, the words on the link for each vertex by its place, and the Stats."""
     link = ModelLink()
-    device = gpu.Device(link, W, H, fmt="indexed")
+    device = gpu.Device(link, W, H)
     tables, write = [], device.raster.send_batch
     device.raster.send_batch = lambda rows, indices, *rest: (tables.append((np.array(rows), np.array(indices))), write(rows, indices, *rest))[1]
     frame = device.begin_pass(clear_color=(0, 0, 0), clear_depth=1.0)
@@ -577,7 +560,7 @@ def test_draws_with_one_state_share_a_batch():
 def test_writing_indices_cuts_them_again():
     vertices = {"position": np.array([(-1, -1, -2), (0, -1, -2), (0, 1, -2), (0, -1, -2), (1, -1, -2), (1, 1, -2)], float)}
     link = ModelLink()
-    device = gpu.Device(link, W, H, fmt="indexed")
+    device = gpu.Device(link, W, H)
     indices = device.create_buffer(np.array([0, 1, 2], np.uint16))
     seen = []
     for change in (None, [3, 4, 5]):
@@ -622,7 +605,7 @@ def test_draws_of_all_kinds_in_one_pass():
     pictures = []
     for together in (True, False):
         link = ModelLink()
-        device = gpu.Device(link, W, H, fmt="indexed")
+        device = gpu.Device(link, W, H)
         texture, buffers, order = noise(device), device.create_buffer(vertices), device.create_buffer(indices)
         pipelines = {topology: device.create_pipeline(topology=topology, depth_compare="lequal") for topology, _indexed, _count in kinds}
         frame = None

@@ -823,7 +823,7 @@ class Pass:
 
         runs = np.append(0, np.flatnonzero((np.diff(alike[draw_of]) != 0) | (np.diff(smooth) != 0) | (np.diff(bias) != 0)) + 1)
         rows, vertex_starts, polygon_starts, numbers = gpu_pass.pack(at, counts, runs)
-        words = raster.vertex_table(points[rows], w[rows], texels[rows, :2], texels[rows, 2:], colours[rows], vertex_starts)
+        words = raster.vertex_table(points[rows], w[rows], texels[rows, :2], texels[rows, 2:], colours[rows])
         strips = np.array([state.pipeline.desc.topology == "triangle_strip" for state in states])[draw_of[polygon_starts]]
         batch_of = np.repeat(np.arange(len(polygon_starts)), np.diff(np.append(polygon_starts, len(counts))))
         indices, index_counts = gpu_pass.index_words(numbers, counts, batch_of, strips, sheet_of, place)
@@ -1024,7 +1024,7 @@ class Device:
     """The rasteriser at the other end of `link`. Pictures of `width` x `height` pixels, `pages` of them in the memory from word `base` on, in turn; the textures
     are behind them. `strict`: see Missing. `raster` and `gfx` are the libraries below, for what is not here."""
 
-    def __init__(self, link, width=320, height=240, pages=1, base=0, strict=False, fmt=None):
+    def __init__(self, link, width=320, height=240, pages=1, base=0, strict=False):
         self.link, self.width, self.height, self.base, self.pages, self.strict = link, width, height, base, pages, strict
         self.page = 1 % pages                 # (what is on the screen may be the first)
         self._before = -1                     # FRAMES when the last picture was shown
@@ -1036,7 +1036,7 @@ class Device:
         self._free = 0.0                      # when the FPGA had drawn all but this frame
         self._took = collections.deque(maxlen=2)     # how long the last frames took from there, in seconds
         self.gfx = Gfx(link, base, width, height)
-        self.raster = raster.Raster(link, base, width, height, fmt)
+        self.raster = raster.Raster(link, base, width, height)
         self.has = raster.capabilities(link).has
         self.textures = raster.Textures(self.raster, base + pages * width * height)
         self.wanted = collections.Counter()

@@ -10,8 +10,8 @@ Quake 2 is one sample workload, not what the design is fitted to. The rest are m
 
 | Step | What | Where | Done when |
 | --- | --- | --- | --- |
-| **1. Draw calls** | the interface below, meshlets, shared vertices, 1/w as a value of the vertex, faces | PC only | the goals under "How it is checked"; old calls and topologies gone |
-| **2. Old formats out** | `pc_setup`, `unindexed` and `RAST_PARAM` go; 1/w becomes a 32-bit float; the registers' version goes up | FPGA, model, library | the tests catch setup faults without `pc_setup` to compare with; 83.33 MHz in as many placements as before |
+| **1. Draw calls** (done 2026-12-30) | the interface below, meshlets, shared vertices, 1/w as a value of the vertex, faces | PC only | the goals under "How it is checked"; old calls and topologies gone |
+| **2. Old formats out** (done 2026-12-30) | `pc_setup`, `unindexed` and `RAST_PARAM` go; 1/w becomes a 32-bit float; the registers' version goes up | FPGA, model, library | the tests catch setup faults without `pc_setup` to compare with; 83.33 MHz in as many placements as before |
 | **3. Setup in two stages** | one triangle's vertices are assembled while the one before it goes through edge and attribute setup | FPGA | about 21.4 and 8.5 ms in the table of frames below; the clock as before |
 
 Each step is on the board before the next begins. Step 1 has an order of its own, at the end.
@@ -26,7 +26,7 @@ Each step is on the board before the next begins. Step 1 has an order of its own
 | Order of triangles | never changed by the library. `optimize` is for loading |
 | Indices | 16 or 32 bits for the program. In the FPGA a word of 16 bits as now, 8 in use; no packing into 8 |
 | Vertex buffer | stays at 256 vertices |
-| 1/w | the vertex's own, 20 significant bits; a float in the FPGA from step 2 |
+| 1/w | the vertex's own; 20 significant bits in step 1, a 32-bit float since step 2 |
 | Filter | one for a draw, or for a group of draws |
 | Clipping | at the edge of the view, on the PC. Not left to the guard band |
 | Fans in the FPGA | stay, for the library's own use |
@@ -86,8 +86,8 @@ the last bits of a wall could change because a monster moved. Instead:
 - **The value is 1/w, rounded to 20 significant bits.** Nothing else goes into it: a floating point number.
 - **In this step** it is put into the 32-bit word of today with a shift that is the same for a batch, a power of two. The FPGA shifts each triangle's three left as far as they go anyway, so the shift falls out again exactly (for vertices up to 2,048 times as far
   as the batch's nearest; beyond that the last bits go).
-- **In step 2** the word becomes a 32-bit float, and no shift is left on the PC. Primitive assembly then takes the largest exponent of the three and moves the other two by the difference, instead of looking for the first 1 a bit a clock.
-  What that costs in LUTs has not been looked at. The vertex stays as large as it is.
+- **Since step 2** the word is a 32-bit float, in any unit, and no shift is left on the PC. (The FPGA takes all 24 bits of the mantissa. The library still rounds to the 20 that were decided on: more changes nothing that can be seen, and so every picture is the one of step 1.) Primitive assembly takes the largest exponent of the three and moves the other two mantissas by the difference, a bit a clock, instead of moving all three until the first 1 is at the top.
+  That costs nothing to speak of: 30,658 LUTs in the whole design where it had 30,644. The vertex stays as large as it was.
 
 | Significant bits of 1/w | 24 | 20 | 16 | 14 | 12 | 10 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -132,7 +132,7 @@ So fans stay in the FPGA, and only the library uses them.
 ## Below: `raster.py`
 
 `send_batch(rows, indices, topology)` takes the place of `draw_polygons`, `load_vertices`, `alloc_vertices` and `draw_indexed` there. Topology is list, strip or
-fan, with restart. The demos in `raster.py`, `check()`, `scripts/bench_grid.py` and the tests that use the old calls are ported. `triangle()` and `send_as()` stay until step 2, because the tests of the two old formats go through them.
+fan, with restart. The demos in `raster.py`, `check()`, `scripts/bench_grid.py` and the tests that use the old calls are ported. `triangle()` and `send_as()` stayed until step 2, because the tests of the two old formats went through them.
 
 ## What was measured for this
 

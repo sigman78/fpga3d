@@ -1,9 +1,9 @@
-"""Tests of the rasteriser's reference model and of the PC-side triangle
-setup, without any simulator.
+"""Tests of the rasteriser's reference model and of the library that writes
+its registers, without any simulator.
 
 The model (sim/models/raster_model.py) steps along edges with whole numbers
-and remainders, and interpolates depth and colour with constant gradients;
-the setup (sw/host/raster.py) works those numbers out. Here the two together
+and remainders, and interpolates depth and colour with constant gradients,
+all of which its triangle setup works out from the vertices. Here the pictures
 are compared with the plainest statement of what a triangle is: for every
 pixel, is its centre inside, by the three edge equations, and what is the
 value of the plane through the vertices there, in exact arithmetic.
@@ -11,8 +11,9 @@ value of the plane through the vertices there, in exact arithmetic.
 
 import math
 import random
-import time
+import struct
 import sys
+import time
 from fractions import Fraction
 from pathlib import Path
 
@@ -20,46 +21,17 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sim" / "models"))
 sys.path.insert(0, str(ROOT / "sw" / "host"))
 
+import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 
+import exact_setup  # noqa: E402
 import raster  # noqa: E402
 import raster_model as rm  # noqa: E402
-from vertex_buffer import BufferRaster  # noqa: E402
+from vertex_buffer import BufferRaster, around_zero, make_vertex, vertex_words  # noqa: E402
 
-SUB, HALF = raster.SUB, raster.HALF
-# Every mode bit that is about what is drawn with one texture and in every submission format.
-FEATURES = rm.MODE_MASK & ~(rm.MODE_SETUP | rm.MODE_TWO_TEXTURES | rm.MODE_VERTEX_ALPHA)
-
-# Every test here runs three times, once in each submission format: with a
-# triangle sent as its edge parameters and its attributes' gradients, all
-# ready to rasterise with ("pc_setup", the first list there was; obsolete,
-# and tested as long as it is there); with its three vertices, the model
-# doing the triangle setup as the FPGA does ("unindexed", docs/edge-setup.md
-# and docs/attribute-setup.md); and with its three vertices written into the
-# model's vertex buffer and drawn by their indices
-# ("indexed", docs/vertex-buffer.md). setup() below makes the model and the
-# library for the format of the moment. A test that is about one format's
-# words, or goes through all formats by itself, says so with @once.
-FORMATS = raster.FORMATS
-assert FORMATS == ("pc_setup", "unindexed", "indexed")
-FORMAT = "pc_setup"
-
-
-@pytest.fixture(autouse=True)
-def each_format(request):
-    global FORMAT
-    FORMAT = request.param
-    yield
-    FORMAT = "pc_setup"
-
-
-def pytest_generate_tests(metafunc):
-    ways = FORMATS[:1] if metafunc.definition.get_closest_marker("once") else FORMATS
-    metafunc.parametrize("each_format", ways, ids=ways, indirect=True)
-
-
-once = pytest.mark.once
-
+SUB, HALF = raster.SUB, raster.SUB // 2
+# Every mode bit that is about what is drawn with one texture and with colours that have no alpha.
+FEATURES = rm.MODE_MASK & ~(rm.MODE_TWO_TEXTURES | rm.MODE_VERTEX_ALPHA)
 
 class CountingMemory(dict):
     """Word-addressed memory that keeps count of the writes to each word, and
@@ -112,13 +84,11 @@ def setup(width=64, height=48, base=0, depth_words=rm.DEPTH_WORDS, tex_bits=rm.T
     mem = CountingMemory()
     model = rm.RasterModel(mem, depth_words, tex_bits)
     link = ModelLink(model)
-    r = raster.Raster(link, base, width, height)
-    r.send_as(FORMAT)
-    return mem, model, link, r
+    return mem, model, link, BufferRaster(link, base, width, height)
 
 
 def sub(vertex):
-    """A vertex in sub-pixels, as raster.Raster.triangle rounds it."""
+    """A vertex in sub-pixels, as the library rounds it."""
     return round(vertex[0] * SUB), round(vertex[1] * SUB), round(vertex[2])
 
 
@@ -557,9 +527,11 @@ def test_a_program_stopped_halfway_through_a_triangle():
     assert len(whole) > 300
 
     mem, model, link, r = setup(32, 32)
-    for word in (5, 0, 3, 9, 1, 0, 0, 7, 2, 4):          # ten words of somebody's triangle, and no more
-        link.write(raster.RAST_PARAM, word)
-    r = raster.Raster(link, 0, 32, 32)                    # the next program
+    for word in (5, 0, 3, 9, 1, 0, 0, 7):                # somebody's vertices, the last of them with two words of three,
+        link.write(raster.RAST_VTX_DATA, word)
+    for index in (0, 1):                                  # two indices, and no more
+        link.write(raster.RAST_INDEX, index)
+    r = BufferRaster(link, 0, 32, 32)                     # the next program
     r.depth(test=False, write=False)
     r.triangle(*tri, color=0x1234)
     assert dict(mem) == whole and model.counters[rm.TRIANGLES] == 1
@@ -577,138 +549,6 @@ def test_flat_colour():
     assert len(set(mem.values())) > 10
     r.triangle((0, 0, 0), (8, 0, 0), (0, 8, 0), color=0x4321)
     assert set(mem.values()) == {0x4321} and len(mem) == 28
-
-
-@once
-def test_parameter_list():
-    mem, model, link, r = setup(16, 12)
-    r.depth(test=False, write=False)
-    words = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0))
-    assert len(words) == 25 == rm.list_length(0)
-    link.write(raster.RAST_COLOR, 9)
-    for word in words[:7]:
-        link.write(raster.RAST_PARAM, word)
-    assert link.read(raster.RAST_PARAM) == 7
-    link.write(raster.RAST_CTRL, 0)               # starts the list afresh
-    assert link.read(raster.RAST_PARAM) == 0
-    r.send(words)
-    assert link.read(raster.RAST_PARAM) == 0 and len(mem) == 28    # rows of 7, 6, ... 1 pixels
-    assert set(mem.values()) == {9}
-    assert link.read(raster.RAST_DST_SIZE) == 12 << 16 | 16 and link.read(raster.RAST_MODE) == 0
-
-    # With shading on the list is longer: three more attributes of six words each.
-    shaded = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0), colors=[(255, 255, 255)] * 3)
-    assert len(shaded) == 43 == rm.list_length(rm.MODE_SHADE) and shaded[:25] == words
-    mem.clear()
-    link.write(raster.RAST_MODE, rm.MODE_SHADE)
-    for word in shaded[:25]:
-        link.write(raster.RAST_PARAM, word)
-    assert link.read(raster.RAST_PARAM) == 25 and not mem
-    for word in shaded[25:]:
-        link.write(raster.RAST_PARAM, word)
-    assert link.read(raster.RAST_PARAM) == 0 and set(mem.values()) == {0xFFFF} and len(mem) == 28
-
-    # With texture on and shading off, the colours' 18 words are left out:
-    # after word 24 comes word 43.
-    uvs = [(0, 0), (8, 0), (0, 8)]
-    textured = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0), uvs=uvs)
-    assert len(textured) == 37 == rm.list_length(rm.MODE_TEXTURE) and textured[:25] == words
-    mem.clear()
-    link.write(raster.RAST_MODE, rm.MODE_TEXTURE)
-    for word in textured[:25]:
-        link.write(raster.RAST_PARAM, word)
-    assert link.read(raster.RAST_PARAM) == 43 and not mem
-    for n, word in enumerate(textured[25:]):
-        assert link.read(raster.RAST_PARAM) == 43 + n
-        link.write(raster.RAST_PARAM, word)
-    assert link.read(raster.RAST_PARAM) == 0 and len(mem) == 28
-    # With both, all 55.
-    both = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0), colors=[(255, 255, 255)] * 3, uvs=uvs)
-    assert len(both) == 55 == rm.list_length(rm.MODE_TEXTURE | rm.MODE_SHADE)
-    assert both[:43] == shaded and both[43:] == textured[25:]
-    mem.clear()
-    link.write(raster.RAST_MODE, rm.MODE_TEXTURE | rm.MODE_SHADE)
-    for n, word in enumerate(both):
-        assert link.read(raster.RAST_PARAM) == n and not mem
-        link.write(raster.RAST_PARAM, word)
-    assert link.read(raster.RAST_PARAM) == 0 and len(mem) == 28
-
-    # With perspective, six more words after the texture's: 43 or 61 in all.
-    # Without texture the perspective bit adds none.
-    deep = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0), uvs=uvs, ws=[2, 3, 4])
-    assert len(deep) == 43 == rm.list_length(rm.MODE_TEXTURE | rm.MODE_PERSP) and deep[:25] == words
-    mem.clear()
-    link.write(raster.RAST_MODE, rm.MODE_TEXTURE | rm.MODE_PERSP)
-    for n, word in enumerate(deep):
-        assert link.read(raster.RAST_PARAM) == (n if n < 25 else n + 18) and not mem
-        link.write(raster.RAST_PARAM, word)
-    assert link.read(raster.RAST_PARAM) == 0 and len(mem) == 28
-    all_of_it = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0), colors=[(255, 255, 255)] * 3,
-                                      uvs=uvs, ws=[2, 3, 4])
-    assert len(all_of_it) == 61 == rm.list_length(FEATURES & ~rm.MODE_MIP)
-    assert all_of_it[:43] == shaded and all_of_it[43:] == deep[25:]
-    mem.clear()
-    link.write(raster.RAST_MODE, rm.MODE_TEXTURE | rm.MODE_SHADE | rm.MODE_PERSP)
-    for n, word in enumerate(all_of_it):
-        assert link.read(raster.RAST_PARAM) == n and not mem
-        link.write(raster.RAST_PARAM, word)
-    assert link.read(raster.RAST_PARAM) == 0 and len(mem) == 28
-    assert rm.list_length(rm.MODE_PERSP) == 25 and rm.list_length(rm.MODE_PERSP | rm.MODE_SHADE) == 43
-    mem.clear()
-    link.write(raster.RAST_MODE, rm.MODE_PERSP)
-    r.send(words)
-    assert len(mem) == 28
-
-    # With mip levels, one more word at the very end, word 61: after word 54
-    # if there is no perspective. Without texture the bit adds none.
-    small = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0), uvs=uvs, mip=0)
-    assert len(small) == 38 == rm.list_length(rm.MODE_TEXTURE | rm.MODE_MIP) and small[:37] == textured
-    mem.clear()
-    link.write(raster.RAST_MODE, rm.MODE_TEXTURE | rm.MODE_MIP)
-    for n, word in enumerate(small):
-        assert link.read(raster.RAST_PARAM) == (n if n < 25 else 61 if n == 37 else n + 18) and not mem
-        link.write(raster.RAST_PARAM, word)
-    assert link.read(raster.RAST_PARAM) == 0 and len(mem) == 28
-    everything = raster.triangle_words((0, 0, 0), (16 * 8, 0, 0), (0, 16 * 8, 0), colors=[(255, 255, 255)] * 3,
-                                       uvs=uvs, ws=[2, 3, 4], mip=0)
-    assert len(everything) == 62 == rm.list_length(FEATURES) == rm.PARAMS and everything[:61] == all_of_it
-    mem.clear()
-    link.write(raster.RAST_MODE, FEATURES & ~(rm.MODE_DEPTH_TEST | rm.MODE_DEPTH_WRITE | rm.MODE_DITHER))
-    for n, word in enumerate(everything):
-        assert link.read(raster.RAST_PARAM) == n and not mem
-        link.write(raster.RAST_PARAM, word)
-    assert link.read(raster.RAST_PARAM) == 0 and len(mem) == 28
-    assert rm.list_length(rm.MODE_MIP) == 25 and rm.list_length(rm.MODE_MIP | rm.MODE_PERSP | rm.MODE_SHADE) == 43
-    mem.clear()
-    link.write(raster.RAST_MODE, rm.MODE_MIP)
-    r.send(words)
-    assert len(mem) == 28
-
-
-@once
-def test_words_fit_for_the_largest_triangles():
-    rng = random.Random(5)
-    limit = raster.MAX_COORD
-    for n in range(2000):
-        tri = [(rng.choice([-limit, limit, rng.randint(-limit, limit)]),
-                rng.choice([-limit, limit, rng.randint(-limit, limit)]), rng.randrange(65536)) for _ in range(3)]
-        words = raster.triangle_words(*tri, colors=random_colours(rng), height=1024)
-        if words is None:
-            continue
-        assert all(0 <= word <= 0xFFFF for word in words)
-        for edge, rows in ((rm.P_MAJOR, 1), (rm.P_MINOR1, words[rm.P_ROWS1]), (rm.P_MINOR2, words[rm.P_ROWS2])):
-            _x, _step, e, num, d = words[edge:edge + 5]
-            assert rows == 0 or (e < d and num < d), f"triangle {tri}: remainder {e}, fraction {num}/{d}"
-
-
-def edge_walk(words, rows):
-    """An edge's x in each of `rows` rows, stepped as the hardware steps it."""
-    x, step, e, n, d = words
-    out = []
-    for _ in range(rows):
-        out.append(x)
-        x, e, _extra = rm.edge_step(x, e, step, n, d)
-    return out
 
 
 def corner_cases(rng, count):
@@ -741,187 +581,100 @@ def corner_cases(rng, count):
         yield tri, rng.choice([1, 30, 48, 240, 1024])
 
 
-@once
-def test_edge_setup_gives_the_library_s_edges():
-    """Edge parameters worked out from the vertex positions, as the FPGA is
-    to do it (the model's edge_setup_words), against the library's words:
-    the same direction, rows and steps, and each edge at the same pixel in
-    every row. (The remainders are other numbers: the library divides them
-    by what they have in common, the FPGA counts in 1/dy of a pixel.)"""
+def edge_walk(words, rows):
+    """An edge's x in each of `rows` rows, stepped as the hardware steps it."""
+    x, step, e, n, d = words
+    out = []
+    for _ in range(rows):
+        out.append(rm.signed16(x))
+        x, e, _extra = rm.edge_step(x, e, step, n, d)
+    return out
+
+
+def test_edge_setup_gives_the_exact_edges():
+    """Edge parameters worked out from the vertex positions as the FPGA does
+    it (the model's edge_setup_words), stepped as the hardware steps them:
+    each edge, in each of its rows, at the pixel where it is by its
+    definition (exact_setup.py); and the direction, the first row and the
+    numbers of rows."""
     rng = random.Random(17)
     drawn = nothing = rows_walked = 0
-    for tri, height in corner_cases(rng, 30000):
-        ordered = sorted(tri, key=lambda v: (v[1], v[0]))
-        verts = [part & 0xFFFF for v in ordered for part in v]
-        got = rm.edge_setup_words(verts, height)
-        words = raster.triangle_words(*[(x, y, 0) for x, y in tri], height=height)
-        assert (got is None) == (words is None), (tri, height)
+    for corners, height in corner_cases(rng, 30000):
+        exact = exact_setup.Triangle(*corners, height=height)
+        got = rm.edge_setup_words([part & 0xFFFF for vert in (exact.a, exact.b, exact.c) for part in vert], height)
+        assert (got is not None) == exact.drawn, (corners, height)
         if got is None:
             nothing += 1
             continue
         drawn += 1
-        assert got[:4] == words[:4], (tri, height)
+        assert got[:4] == [exact.left, exact.top, exact.rows1, exact.rows2], (corners, height)
         assert all(0 <= word <= 0xFFFF for word in got)
-        for edge, rows in ((rm.P_MAJOR, got[rm.P_ROWS1] + got[rm.P_ROWS2]), (rm.P_MINOR1, got[rm.P_ROWS1]), (rm.P_MINOR2, got[rm.P_ROWS2])):
-            mine, theirs = got[edge:edge + 5], words[edge:edge + 5]
-            if rows == 0:
-                assert mine == [0] * 5 == theirs
+        for edge, want in zip((rm.P_MAJOR, rm.P_MINOR1, rm.P_MINOR2), exact.edges()):
+            words = got[edge:edge + 5]
+            if not want:
+                assert words == [0] * 5
                 continue
-            x, step, e, n, d = mine
-            assert (x, step) == (theirs[0], theirs[1]) and e < d and n < d, (tri, height)      # what rast_edge asks of its user
-            assert edge_walk(mine, rows) == edge_walk(theirs, rows), (tri, height)
-            rows_walked += rows
-        # Two vertices with one y may come in either order: the same rows,
-        # and in each row the same two ends (which of them is the long
-        # edge's changes, and the direction with it).
-        if ordered[0][1] == ordered[1][1] or ordered[1][1] == ordered[2][1]:
-            i = 0 if ordered[0][1] == ordered[1][1] else 1
-            other = ordered[:i] + [ordered[i + 1], ordered[i]] + ordered[i + 2:]
-            swapped = rm.edge_setup_words([part & 0xFFFF for v in other for part in v], height)
-
-            def ends(w):
-                long_edge = edge_walk(w[4:9], w[2] + w[3])
-                short_edges = edge_walk(w[9:14], w[2]) + edge_walk(w[14:19], w[3])
-                return [sorted(pair) for pair in zip(long_edge, short_edges)]
-            assert swapped[1] == got[1] and swapped[2] + swapped[3] == got[2] + got[3] and ends(swapped) == ends(got), (tri, height)
+            assert words[2] < words[4] and words[3] < words[4], (corners, height)                  # what rast_edge asks of its user
+            assert edge_walk(words, len(want)) == [rm.signed16(x) for x in want], (corners, height)
+            rows_walked += len(want)
     assert drawn > 15000 and nothing > 3000 and rows_walked > 500000, (drawn, nothing, rows_walked)      # the test did see both
 
 
-def in_the_list(words, mode):
-    """Parameter words put where the list's count puts them: the list's 62
-    places, and the places in the order they were filled."""
-    params, places, at = [0] * rm.PARAMS, [], 0
-    for word in words:
-        assert not places or places[-1] < rm.last_word(mode)        # no word after the last
-        params[at] = word
-        places.append(at)
-        at = rm.next_place(at, mode)
-    assert places[-1] == rm.last_word(mode)
-    return params, places
+def words_of(*verts):
+    """Three vertices as the vertex buffer has them, all with every attribute: from
+    (x, y, depth, colour, u, v, w), x and y in sub-pixels, u and v in 1/65536."""
+    return [vertex_words(make_vertex((x, y, z), colour, (u / 65536, v / 65536), w)) for x, y, z, colour, u, v, w in verts]
 
 
-def exact_six(verts, height, values, half):
-    """An interpolant's six words in whole numbers of any size (class
-    Whole of the study, the reference of the rule of precision), for
-    `values` in 1/65536 at the vertices, which are in order from the top."""
-    import setup_study
-    a, b, c = verts
-    top = max(raster.first_row(a[1]), 0)
-    major = raster.Edge(a, c)
-    x_first = major.at_row(top)[0] - (1 if area2(a, b, c) < 0 else 0)
-    return setup_study.Whole().plane(a, b, c, (list(values), 65536), x_first, top, major.dx // major.dy, 1 if half else 0)
+def words_apart(ours, exact):
+    """An attribute's six words and its three exact numbers: how far apart, as numbers of 32 bits that wrap around."""
+    return [((ours[2 * i] | ours[2 * i + 1] << 16) - want + (1 << 31)) % (1 << 32) - (1 << 31) for i, want in enumerate(exact)]
 
 
-def words_apart(ours, theirs):
-    """Two interpolants' six words: how far apart the start, the gradient
-    per row and the gradient per pixel are, as numbers of 32 bits that wrap
-    around."""
-    import setup_study
-    return [(setup_study.signed(ours[i], ours[i + 1]) - setup_study.signed(theirs[i], theirs[i + 1]) + (1 << 31)) % (1 << 32) - (1 << 31)
-            for i in (0, 2, 4)]
-
-
-@once
-def test_vertex_attributes_give_words_within_the_rule():
-    """An interpolant's six words worked out from what the attribute is at
-    the three vertices, as the FPGA does it (the model's attr_setup_words:
-    with a reciprocal of the area), against the exact arithmetic on the same
-    per-vertex values: the start and the gradient per pixel within 1, the
-    gradient per row within 1 and what the long edge's step makes of the 1
-    of the gradient per pixel (it is a quotient plus the step times that
-    gradient). For every attribute whose gradients fit their 32 bits: for a
-    triangle thinner than a pixel nothing is promised. (The quotients
-    themselves, and attributes of any size, are in the test after this
-    one.) And what the library puts into the list is each attribute as it
-    was given: depth and colour as they are, the texture coordinates
-    rounded to 2**-16."""
-    import setup_study
-
-    seen = {"triangles": 0, "vertices": 0, "nothing": 0, "wrap": 0, "differ": 0}
-
-    def check(a, b, c, colors=None, uvs=None, height=1024, ws=None, wrap=None, mip=None):
-        args = (a, b, c, colors, uvs, height, ws, wrap, mip)
-        sent, plain = raster.triangle_words(*args, fpga_setup=True), raster.triangle_words(*args)
-        assert (sent is None) == (plain is None), args
-        if sent is None:
-            seen["nothing"] += 1
-            return
-        mode = rm.MODE_SETUP | (rm.MODE_SHADE if colors else 0) | (rm.MODE_TEXTURE if uvs else 0) | (
-            rm.MODE_PERSP if uvs and ws else 0) | (rm.MODE_MIP if uvs and mip is not None else 0)
-        assert len(sent) == rm.list_length(mode) and all(0 <= word <= 0xFFFF for word in sent), args
-        params, _places = in_the_list(sent, mode)
+@pytest.mark.parametrize("persp_color", [False, True])
+@pytest.mark.parametrize("kind", ["on screen", "extreme"])
+def test_attribute_setup_keeps_to_the_rule_of_precision(kind, persp_color):
+    """Every attribute of a triangle, from what the vertex buffer has of it,
+    against the exact plane through what primitive assembly makes of that
+    at the three vertices: the start and the gradient per
+    pixel within 1, the gradient per row within 1 and what the long edge's
+    step makes of the 1 of the gradient per pixel (exact_setup.py, "How precise"). For every
+    attribute whose gradients fit their 32 bits: for a triangle thinner than
+    a pixel nothing is promised."""
+    rng = random.Random(f"{kind} {persp_color}")
+    mode = rm.MODE_SHADE | rm.MODE_VERTEX_ALPHA | rm.MODE_TEXTURE | rm.MODE_PERSP | (rm.MODE_PERSP_COLOR if persp_color else 0)
+    checked = wrapped = differ = 0
+    for verts, height in exact_setup.random_triangles(rng, 2000, kind):
+        exact = exact_setup.Triangle(*[vert[:2] for vert in verts], height=height)
+        words, _swapped = rm.assemble(words_of(*verts), mode)
+        params = [words.get(place, 0) for place in range(rm.PLACES)]
         head = rm.edge_setup_words(params[:6], height)
-        assert head[:4] == plain[:4]
-
-        # What was given, vertex by vertex from the top, as it should have arrived.
-        order = sorted(range(3), key=lambda i: ((a, b, c)[i][1], (a, b, c)[i][0]))
-        verts = [(a, b, c)[i] for i in order]
-        given = [(rm.P_Z, [vert[2] << 16 for vert in verts], True)]
-        if colors:
-            given += [(place, [colors[i][part] << 16 for i in order], True) for part, place in enumerate((rm.P_R, rm.P_G, rm.P_B))]
-        if uvs:
-            stepped = raster.perspective_values(uvs, ws, wrap) if ws else list(zip(*uvs))
-            given += [(place, [math.floor(part[i] * 65536 + 0.5) for i in order], False)
-                      for part, place in zip(stepped, (rm.P_U, rm.P_V, rm.P_Q))]
-        assert rm.vertex_attrs(params, mode) == given, args
-
-        step = abs((verts[2][0] - verts[0][0]) // (verts[2][1] - verts[0][1]))
-        for place, values, half in given:
-            got = rm.attr_setup_words(params[:6], head, values, half)
-            seen["vertices"] += 1
-            if not steps_fit(verts, values):
-                seen["wrap"] += 1
+        order = sorted(range(3), key=lambda i: (verts[i][1], verts[i][0]))
+        attrs = rm.vertex_attrs(params, mode)
+        assert [place for place, _values, _half in attrs] == [rm.P_Z, rm.P_R, rm.P_G, rm.P_B, rm.P_A, rm.P_U, rm.P_V, rm.P_Q]
+        # What was given, vertex by vertex from the top, is what arrives.
+        assert attrs[0][1:] == ([verts[i][2] << 16 for i in order], True) or len({vert[:2] for vert in verts}) < 3
+        if not persp_color:
+            for part in range(4):
+                assert attrs[1 + part][1:] == ([verts[i][3][part] << 16 for i in order], True)
+        for place, values, half in attrs:
+            if not exact_setup.fits(exact, values):
+                wrapped += 1
                 continue
-            start, per_row, per_px = words_apart(got, exact_six(verts, height, values, half))
-            assert abs(start) <= 1 and abs(per_px) <= 1 and abs(per_row) <= 1 + step * abs(per_px), f"the value at {place}: {args}"
-            seen["differ"] += (start, per_row, per_px) != (0, 0, 0)
-            # Depth and colour: the words of the list that has the gradients
-            # (the library's own, which are the exact ones here) are as near.
-            if place < rm.P_U:
-                start, per_row, per_px = words_apart(got, plain[place:place + 6])
-                assert abs(start) <= 1 and abs(per_px) <= 1 and abs(per_row) <= 1 + step * abs(per_px), f"the value at {place}: {args}"
-        seen["triangles"] += 1
-
-    def steps_fit(verts, values):
-        """Whether an attribute's gradients per pixel and straight down fit
-        32 bits. (Not so for a steep attribute on a narrow triangle: the
-        words are then the low 32 bits, as the exact ones are.)"""
-        a, b, c = verts
-        area = abs(area2(a, b, c))
-        across = (values[1] - values[0]) * (c[1] - a[1]) - (values[2] - values[0]) * (b[1] - a[1])
-        down = (values[2] - values[0]) * (b[0] - a[0]) - (values[1] - values[0]) * (c[0] - a[0])
-        return all(-(1 << 31) <= (2 * SUB * abs(part) + area) // (2 * area) < 1 << 31 for part in (across, down))
-
-    rng = random.Random(29)
-    for kind in ("on screen", "extreme"):       # each with depth, colours, a texture in perspective, mip levels
-        for args in setup_study.random_triangles(rng, 1500, kind):
-            check(*args)
-    # Without shading, texture or perspective, and with each alone; triangles with no pixels too.
-    for n in range(1500):
-        tri = [(rng.randint(-40 * SUB, 360 * SUB), rng.randint(-40 * SUB, 280 * SUB), rng.choice([0, 65535, rng.randrange(65536)])) for _ in range(3)]
-        if n % 10 == 0:
-            tri[2] = (tri[2][0], tri[0][1] + rng.randint(-3, 3), tri[2][2])
-        uvs = [(rng.randint(-50000, 50000) / 256, rng.randint(-50000, 50000) / 256) for _ in range(3)]
-        for more in ({}, {"colors": random_colours(rng)}, {"uvs": uvs}, {"uvs": uvs, "mip": 0}, {"uvs": uvs, "ws": [rng.uniform(1, 30) for _ in range(3)]}):
-            check(*tri, height=240, **more)
-    assert seen["triangles"] > 9000 and seen["vertices"] > 40000 and seen["nothing"] > 10 and seen["wrap"] > 100, seen
-    assert 0 < seen["differ"] < seen["vertices"] // 50, seen           # a word in a few hundred is another one
+            start, per_row, per_px = words_apart(rm.attr_setup_words(params[:6], head, values, half), exact_setup.plane(exact, values, half))
+            assert abs(start) <= 1 and abs(per_px) <= 1 and abs(per_row) <= 1 + abs(exact.step * per_px), f"the value at {place}: {verts}"
+            checked += 1
+            differ += (start, per_row, per_px) != (0, 0, 0)
+    assert checked > 8000 and (wrapped > 100 or kind == "on screen") and 0 < differ < checked // 25, (checked, wrapped, differ)
 
 
-@once
 def test_the_reciprocal_s_words_are_within_the_rule():
     """Attribute setup with a reciprocal (docs/attribute-reciprocal.md; the
-    model's attr_setup_words, which is the hardware's arithmetic). The
-    rule: each of an attribute's three quotients (per pixel; per row before
+    model's attr_setup_words, which is the hardware's arithmetic). Each of an attribute's three quotients (per pixel; per row before
     the step's product is added; the start before the value at the vertex
-    is) is within 1 of the exact quotient, rounded to the nearest. Here for
+    is) is the exact quotient, rounded to the nearest, or the number next to it towards 0: here for
     every quotient below 2**32 either way, which is more than every one
-    that fits its 32 bits; and never away from 0. What the reciprocal is.
-    And that the words are those of the arithmetic that was measured
-    (recip_study.py, way `design`)."""
-    import recip_study
-    import setup_study
-
+    that fits its 32 bits. And what the reciprocal is."""
     # The reciprocal: 34 bits with the top one set, and the largest number
     # that times the moved area is below 2**65.
     rng = random.Random(31)
@@ -937,342 +690,39 @@ def test_the_reciprocal_s_words_are_within_the_rule():
             assert rm.attr_quotient(times * area, inverse, n) == times, (area, times)
 
     seen = {"values": 0, "apart": 0, "far": 0, "level": 0}
-    design = recip_study.Design()
-
-    def quotients(verts, head, values):
-        """The three, exact and by the reciprocal, from the model's sums."""
-        (ax, ay), (bx, by), (cx, cy) = verts
-        va, vb, vc = values
-        area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay)
-        across = (vb - va) * (cy - ay) - (vc - va) * (by - ay)
-        down = (vc - va) * (bx - ax) - (vb - va) * (cx - ax)
-        left = area < 0
-        if left:
-            area, across, down = -area, -across, -down
-        along = across * (16 * (rm.signed16(head[rm.P_MAJOR]) - left) + 8 - ax) + down * (16 * head[rm.P_Y] + 8 - ay)
-        inverse, n = rm.attr_reciprocal(area)
-        return [(setup_study.rdiv(d, area), rm.attr_quotient(d, inverse, n)) for d in (16 * across, 16 * down, along)], (cx - ax) // (cy - ay)
-
-    def check(verts, height, values, half):
-        words = [part & 0xFFFF for v in verts for part in v]
-        head = rm.edge_setup_words(words, height)
-        if head is None:
-            return
-        got = rm.attr_setup_words(words, head, values, half)
-        pairs, step = quotients(verts, head, values)
-        fits = all(abs(exact) < 1 << 32 for exact, _ in pairs)
-        for exact, ours in pairs:
-            if abs(exact) < 1 << 32:
-                assert ours in (exact, exact - 1 if exact > 0 else exact + 1 if exact < 0 else 0), (verts, values, exact, ours)
-                seen["apart"] += ours != exact
-        # The six words are those quotients put together, whatever their size.
-        (_, per_px), (_, down), (_, along) = pairs
-        assert got == setup_study.six(values[0] + along + (0x8000 if half else 0), down + step * per_px, per_px), (verts, values)
-        seen["values"] += 1
-        seen["far"] += not fits
-        if values[0] == values[1] == values[2]:
-            assert got == setup_study.six(values[0] + (0x8000 if half else 0), 0, 0), (verts, values)
-            seen["level"] += 1
-
-    # Triangles as a picture has them and extreme ones, with the library's
-    # own per-vertex values: the measured arithmetic gives the same words.
-    for kind in ("on screen", "extreme"):
-        for a, b, c, colors, uvs, height, ws, wrap, mip in setup_study.random_triangles(rng, 1500, kind):
-            sent = raster.triangle_words(a, b, c, colors, uvs, height, ws, wrap, mip, fpga_setup=True)
-            if sent is None:
-                continue
-            mode = rm.MODE_SETUP | (rm.MODE_SHADE if colors else 0) | (rm.MODE_TEXTURE if uvs else 0) | (
-                rm.MODE_PERSP if uvs and ws else 0) | (rm.MODE_MIP if uvs and mip is not None else 0)
-            params, _places = in_the_list(sent, mode)
-            head = rm.edge_setup_words(params[:6], height)
-            verts = [(rm.signed16(params[i]), rm.signed16(params[i + 1])) for i in (0, 2, 4)]
-            major = raster.Edge(verts[0], verts[2])
-            top = max(raster.first_row(verts[0][1]), 0)
-            x_first = major.at_row(top)[0] - (1 if area2(*verts) < 0 else 0)
-            for _place, values, half in rm.vertex_attrs(params, mode):
-                check(verts, height, values, half)
-                assert rm.attr_setup_words(params[:6], head, values, half) == design.plane(
-                    *verts, (list(values), 65536), x_first, top, major.dx // major.dy, 1 if half else 0), (verts, values)
+    as_words = lambda numbers: [word for value in numbers for word in (value & 0xFFFF, value >> 16 & 0xFFFF)]  # noqa: E731
 
     # Any vertex positions and any words for the attributes.
     ends = [0, 1, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF]
-    for tri, height in corner_cases(rng, 12000):
-        verts = sorted(tri, key=lambda v: (v[1], v[0]))
+    for corners, height in corner_cases(rng, 12000):
+        exact = exact_setup.Triangle(*corners, height=height)
+        if not exact.drawn:
+            continue
+        words = [part & 0xFFFF for vert in (exact.a, exact.b, exact.c) for part in vert]
+        head = rm.edge_setup_words(words, height)
         whole = [rng.choice(ends + [rng.getrandbits(32)] * 5) for _ in range(3)]
         if rng.random() < 0.1:
             whole = [whole[0]] * 3
         for values, half in ((whole, False), ([rm.signed32(value) for value in whole], False), ([(value & 0xFFFF) << 16 for value in whole], True)):
-            check(verts, height, values, half)
-    assert seen["values"] > 30000 and seen["apart"] > 100 and seen["far"] > 1000 and seen["level"] > 1000, seen
-
-
-@once
-def test_the_list_of_vertices():
-    """The list that has the three vertices, their positions and then each
-    attribute as it is at them: its length, its count, what the mode register
-    keeps, what is not drawn, and the same picture as the list of edge
-    parameters and gradients, and as vertices in the vertex buffer drawn by
-    their indices."""
-    shade, texture, persp, mip = rm.MODE_SHADE, rm.MODE_TEXTURE, rm.MODE_PERSP, rm.MODE_MIP
-    assert [rm.list_length(rm.MODE_SETUP | mode) for mode in (0, shade, texture, texture | persp, shade | texture | persp | mip)] == [9, 15, 21, 27, 33]
-    # Triangle setup changes a list's last place for depth and colour alone.
-    for mode in range(0, 256, 4):
-        assert rm.last_word(rm.MODE_SETUP | mode) == (rm.last_word(mode & ~mip) if mode & texture else 30 if mode & shade else 21)
-        # The count goes up and stays in the list, whatever the mode is at each word.
-        for way in (0, rm.MODE_SETUP):
-            for count in range(rm.last_word(mode | way)):
-                assert count < rm.next_place(count, mode | way) < rm.PARAMS
-
-    def made(way, width=64, height=48):
-        mem = CountingMemory()
-        model = rm.RasterModel(mem)
-        r = raster.Raster(ModelLink(model), 0, width, height)
-        r.send_as(way)
-        r.clear_depth()
-        return mem, model, r
-
-    # The mode register keeps bit 11.
-    (_, plain, _), (mem, model, r) = made("pc_setup"), made("unindexed")
-    assert not plain.read(rm.MODE) & rm.MODE_SETUP and model.read(rm.MODE) & rm.MODE_SETUP
-    r.send_as("pc_setup")
-    assert not model.read(rm.MODE) & rm.MODE_SETUP
-    r.send_as("indexed")
-    assert model.read(rm.MODE) & rm.MODE_SETUP
-    with pytest.raises(ValueError):
-        r.send_as("positions")
-    model.write(rm.MODE, 0xFFFFFFFF)
-    assert model.read(rm.MODE) == rm.MODE_MASK == 0x7FFF
-
-    # The count, in each kind of list.
-    tri = ((16, 16, 5), (16 * 30, 16 * 2, 7), (16 * 3, 16 * 40, 9))
-    colors, uvs, ws = [(255, 0, 9), (0, 255, 8), (1, 2, 3)], [(0, 0), (8, 0), (0, 8)], [2, 3, 4]
-    for more, mode, places in (({}, 0, [19, 20, 21]),
-                               ({"colors": colors}, shade, [19, 20, 21, *range(25, 31)]),
-                               ({"uvs": uvs}, texture, [19, 20, 21, *range(43, 55)]),
-                               ({"uvs": uvs, "mip": 0}, texture | mip, [19, 20, 21, *range(43, 55)]),
-                               ({"uvs": uvs, "ws": ws}, texture | persp, [19, 20, 21, *range(43, 61)]),
-                               ({"colors": colors, "uvs": uvs, "ws": ws, "mip": 0}, shade | texture | persp | mip, [19, 20, 21, *range(25, 31), *range(43, 61)])):
-        words = raster.triangle_words(*tri, **more, fpga_setup=True)
-        assert in_the_list(words, rm.MODE_SETUP | mode)[1] == [*range(6), *places], more
-        mem.clear()
-        model.write(rm.CTRL, rm.CTRL_ZERO | rm.CTRL_CLEAR_DEPTH)
-        model.write(rm.MODE, rm.MODE_SETUP | mode | rm.MODE_DEPTH_TEST | rm.MODE_DEPTH_WRITE)
-        for place, word in zip([*range(6), *places], words):
-            assert model.read(rm.PARAM) == place and not mem
-            model.write(rm.PARAM, word)
-        assert model.read(rm.PARAM) == 0 and len(mem) > 300 and model.read(rm.TRIANGLES) == 1
-        # What the list holds afterwards: the words that the PC's own setup gives.
-        today = raster.triangle_words(*tri, **more)
-        assert model.params[:4] == today[:4] and model.params[rm.P_Z:rm.P_Z + 6] == today[19:25]
-        if "colors" in more:
-            assert model.params[rm.P_R:rm.P_R + 18] == today[25:43]
-        if "mip" in more:                                                             # the triangle LOD too, to a sixteenth
-            assert abs(rm.signed16(model.params[61]) - rm.signed16(today[-1])) <= 1
-        if "uvs" in more and "ws" not in more:                                        # (u and v here are whole numbers of texels)
-            assert model.params[rm.P_U:rm.P_U + 12] == today[-13:-1] if "mip" in more else model.params[rm.P_U:rm.P_U + 12] == today[-12:]
-    assert words[:6] == [16, 16, 16 * 30, 16 * 2, 16 * 3, 16 * 40]                            # (the vertices are in order as given)
-    assert words[6:9] == [5, 7, 9] and words[9:15] == [255 << 8, 9, 255, 8, 1 << 8 | 2, 3]
-
-    # Not drawn and not counted: vertices out of order, on one line, between two rows, off the surface.
-    mem.clear()
-    model.write(rm.MODE, rm.MODE_SETUP)
-    words = raster.triangle_words(*tri, fpga_setup=True)
-    for verts in ([16, 16 * 9, 16 * 30, 16 * 2, 16 * 3, 16 * 40],                    # the first is below the second
-                  [16, 16, 16 * 30, 16 * 20, 16 * 3, 16 * 4],                        # the second is below the third
-                  [0, 0, 160, 160, 320, 320],                                        # on one line
-                  [0, 9, 300, 10, 100, 23],                                          # no row's centre between
-                  [0, -900, 300, -400, 100, -8],                                     # above the surface
-                  [0, 16 * 48, 300, 16 * 60, 100, 16 * 70]):                         # below it
-        for word in [part & 0xFFFF for part in verts] + words[6:]:
-            model.write(rm.PARAM, word)
-        assert model.read(rm.PARAM) == 0 and not mem and model.read(rm.TRIANGLES) == 1, verts
-    assert model.rejected == 6
-    # The height is the surface's when the list is complete: one row more, and the last of these has a row.
-    model.write(rm.DST_SIZE, 49 << 16 | 64)
-    for word in [0, 16 * 48, 300, 16 * 60, 100, 16 * 70] + words[6:]:
-        model.write(rm.PARAM, word)
-    assert mem and all(addr // 64 == 48 for addr in mem) and model.read(rm.TRIANGLES) == 2
-
-    # The same picture in all three formats: memory, the order of the writes,
-    # depths, counters. Depth, colour, and a texture without perspective
-    # whose u and v are what the list can carry (the library rounds them to
-    # 1/256 of a texel): there the per-vertex values as sent are the values
-    # as given. (In perspective S, T and Q are rounded at the vertices, and
-    # a pixel may get another texel than it gets from the PC's own setup: so
-    # with `ws` only the pixels, their order and their depths are compared.
-    # The other tests of this file say what a pixel must show, and run with
-    # this list too.)
-    #
-    # The same for these 600 triangles, that is. The two formats in which the
-    # FPGA does the setup do it with a reciprocal of the area
-    # (docs/attribute-reciprocal.md), and a word of theirs can be 1 away
-    # from the PC's: about one pixel in a million gets a depth one step
-    # away then. No pixel here is such a one. (Between those two formats
-    # the picture is the same always.)
-    picture = raster.texture_crate(32)
-    for in_perspective in (False, True):
-        rng = random.Random(31)
-        all_formats = [made(way) for way in FORMATS]
-        for mem_x, _, r_x in all_formats:
-            for n, word in enumerate(raster.texture_words(picture)):
-                dict.__setitem__(mem_x, 0x10000 + n, word)
-            r_x.texture(0x10000, 32, levels=True)
-            r_x.mip(level=1.5)            # (the triangle LOD of the PC and that of the FPGA can be 1/16 of a level apart)
-            r_x.dither(True)
-        sent = [0] * len(FORMATS)
-        for n in range(600):
-            tri = random_triangle(rng, 64, 48)
-            more = {}
-            if rng.random() < 0.6:
-                more["colors"] = random_colours(rng)
-            if rng.random() < 0.6:
-                more["uvs"] = [(rng.uniform(-40, 80), rng.uniform(-40, 80)) for _ in range(3)]
-                if in_perspective:
-                    more["ws"] = [rng.uniform(1, 9) for _ in range(3)]
-            if n % 50 == 0:
-                for _, _, r_x in all_formats:
-                    r_x.filter(n % 100 == 0)
-                    r_x.trilinear(n % 150 == 0)
-                    r_x.depth(test=n % 200 != 0)
-            color = rng.randrange(65536)
-            for i, (_, _, r_x) in enumerate(all_formats):
-                before = len(r_x.link.sent)
-                r_x.triangle(*tri, color=color, **more)
-                sent[i] += len(r_x.link.sent) - before
-        (mem_a, model_a, _) = all_formats[0]
-        for mem_x, model_x, _ in all_formats[1:]:
-            assert model_x.depth == model_a.depth and model_x.counters == model_a.counters
-            if in_perspective:
-                assert [addr for addr, _word in mem_x.log] == [addr for addr, _word in mem_a.log]
-            else:
-                assert mem_x == mem_a and mem_x.log == mem_a.log
-        # (Indexed triangles with nothing shared are a few words more than the list of vertices: the three indices.)
-        assert len(mem_a.log) > 20000 and model_a.counters[rm.TRIANGLES] > 400 and sent[0] > sent[2] > sent[1]
-
-
-@once
-def test_mode_bit_11_alone_is_triangle_setup():
-    """What version 2 of the registers changed: bit 11 turns on all of the
-    triangle setup, and bit 12 has nothing to do with it: a design without
-    vertex alpha does not keep it, and it does nothing, with bit 11 or
-    without."""
-    assert (rm.MODE_SETUP, raster.MODE_SETUP, raster.VERSION, rm.VERSION) == (2048, 2048, 2, 2)
-    tri = ((16, 16, 5), (16 * 30, 16 * 2, 7), (16 * 3, 16 * 40, 9))
-    colors = [(255, 0, 9), (0, 255, 8), (1, 2, 3)]
-    drawn = {}
-    for bits in (0, 4096, 2048, 2048 | 4096):
-        mem = CountingMemory()
-        model = rm.RasterModel(mem, vertex_alpha=False)
-        model.write(rm.MODE, bits | rm.MODE_SHADE)
-        assert model.read(rm.MODE) == bits & 2048 | rm.MODE_SHADE
-        for word in raster.triangle_words(*tri, colors=colors, fpga_setup=bool(bits & 2048)):
-            model.write(rm.PARAM, word)
-        assert model.read(rm.PARAM) == 0 and model.read(rm.TRIANGLES) == 1 and len(mem.log) > 300
-        drawn[bits] = mem.log
-    assert drawn[0] == drawn[4096] == drawn[2048] == drawn[2048 | 4096]
-
-    for way, bits in (("pc_setup", 0), ("unindexed", 2048), ("indexed", 2048)):
-        r = raster.Raster(ModelLink(rm.RasterModel(CountingMemory())), 0, 64, 48)
-        r.send_as(way)
-        del r.link.sent[:]
-        r.dither()
-        r.triangle((2, 2, 1), (38, 2, 1), (2, 28, 1), colors=colors)
-        r.triangle((2, 2, 1), (38, 2, 1), (2, 28, 1), color=9)
-        modes = [value for addr, value in r.link.sent if addr == rm.MODE]
-        assert len(modes) >= 3 and all(mode & (2048 | 4096) == bits for mode in modes), (way, modes)
-
-    # A new Raster asks the design, unless it is told.
-    for fmt, want in ((None, "indexed"), ("pc_setup", "pc_setup"), ("unindexed", "unindexed")):
-        model = rm.RasterModel(CountingMemory())
-        r = raster.Raster(ModelLink(model), 0, 64, 48, fmt)
-        assert r.indexed == (want == "indexed") and bool(model.read(rm.MODE) & rm.MODE_SETUP) == (want != "pc_setup")
-        r.triangle((2, 2, 1), (38, 2, 1), (2, 28, 1), color=9)
-        assert model.read(rm.TRIANGLES) == 1 and any(addr == rm.INDEX for addr, _ in r.link.sent) == (want == "indexed")
-    with pytest.raises(ValueError):
-        raster.Raster(ModelLink(rm.RasterModel(CountingMemory())), fmt="gradients")
-
-    # A design of another version, or one from before the register: refused, with nothing sent, unless told what to send.
-    class Having(ModelLink):
-        def __init__(self, caps):
-            super().__init__(rm.RasterModel({}))
-            self.caps = caps
-
-        def read(self, addr):
-            return self.caps if addr == raster.RAST_CAPS else super().read(addr)
-
-    for caps in (0, 0x010003FF, 0x030003FF):
-        with pytest.raises(RuntimeError, match=f"version {caps >> 24} "):
-            raster.format_of(Having(caps))
-        with pytest.raises(RuntimeError):
-            raster.Raster(Having(caps), 0, 64, 48)
-        assert raster.wrong_version(raster.capabilities(Having(caps)))
-        raster.Raster(Having(caps), 0, 64, 48, fmt="unindexed")
-    assert raster.format_of(Having(0x020003FF)) == "indexed" and raster.format_of(Having(0x020003FB)) == "unindexed"
-
-
-def thinner_than_a_pixel(a, b, c):
-    """A triangle's height over its longest side is under one pixel."""
-    area2 = abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]))
-    longest = max((q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2 for p, q in ((a, b), (b, c), (c, a)))
-    return area2 * area2 < SUB * SUB * longest
-
-
-@once
-def test_setup_keeps_to_the_rule_of_precision():
-    """The rule (sw/host/raster.py, "How precise"): the edges' words are
-    exact, always; an interpolant's words are within 1 in the last bit of
-    the exact ones; for a triangle thinner than a pixel nothing is promised
-    about the interpolants. Exact is the arithmetic in whole numbers of
-    any size (sim/models/setup_study.py, class Whole; until 2026-12-20 the
-    library did it so itself, in fractions).
-
-    The library does better than the rule today: the same words for every
-    triangle here, the thin ones too. So that a change for the worse within
-    the rule does not pass unseen, 1 triangle in 1000 may differ at all."""
-    import setup_study      # also its random triangles: each with depth, colours, a texture in perspective, mip levels
-
-    seen = {"held to the rule": 0, "thin": 0, "differ": 0}
-
-    def check(*args, **more):
-        got, exact = raster.triangle_words(*args, **more), setup_study.exact_words(*args, **more)
-        if got is None or exact is None:        # no pixels: both must say so
-            assert got is None and exact is None, f"{args} {more}"
-            return
-        assert got[:19] == exact[:19], f"the edges differ: {args} {more}"
-        assert len(got) == len(exact) and all(0 <= word <= 0xFFFF for word in got)
-        if thinner_than_a_pixel(*args[:3]):
-            seen["thin"] += 1
-            return
-        seen["held to the rule"] += 1
-        stepped = (len(exact) - 19) // 6
-        for i in range(19, 19 + 6 * stepped, 2):
-            apart = (setup_study.signed(got[i], got[i + 1]) - setup_study.signed(exact[i], exact[i + 1]) + (1 << 31)) % (1 << 32) - (1 << 31)
-            assert abs(apart) <= 1, f"word {i} is {apart} from the exact one: {args} {more}"
-        if len(exact) > 19 + 6 * stepped:
-            assert abs(got[-1] - exact[-1]) <= 1, f"the triangle LOD: {args} {more}"      # sixteenths of a level
-        seen["differ"] += got != exact
-
-    rng = random.Random(11)
-    for kind in ("on screen", "extreme"):       # extreme: huge, slivers, smaller than a pixel, nearly flat, w up to 4096 times apart
-        for args in setup_study.random_triangles(rng, 3000, kind):
-            check(*args)
-    # Without shading, texture or perspective, and with each alone.
-    for n in range(2000):
-        tri = [(rng.randint(-40 * SUB, 360 * SUB), rng.randint(-40 * SUB, 280 * SUB), rng.randrange(65536)) for _ in range(3)]
-        uvs = [(rng.randint(-50000, 50000) / 256, rng.randint(-50000, 50000) / 256) for _ in range(3)]
-        for more in ({}, {"colors": random_colours(rng)}, {"uvs": uvs}, {"uvs": uvs, "mip": 0}, {"uvs": uvs, "mip": 1}):
-            check(*tri, height=240, **more)
-    assert seen["held to the rule"] > 10000 and seen["thin"] > 1000, seen      # the test did see both kinds
-    assert 1000 * seen["differ"] <= seen["held to the rule"], seen
-
-    # A texture that does not move across the triangle: one texel all over.
-    # Its gradients are 0; in floating point, in perspective, something is
-    # left over, and the library must not take the triangle LOD from that.
-    tri = [(3 * SUB, 2 * SUB, 100), (200 * SUB, 40 * SUB, 200), (60 * SUB, 180 * SUB, 300)]
-    for ws in (None, [1.0, 2.7, 13.1]):
-        for place in ((5, 9), (0.33203125, 47.125)):
-            words = raster.triangle_words(*tri, uvs=[place] * 3, ws=ws, mip=0)
-            assert words[-1] == 0x8000 and words == setup_study.exact_words(*tri, uvs=[place] * 3, ws=ws, mip=0)
+            got = rm.attr_setup_words(words, head, values, half)
+            inverse, n = rm.attr_reciprocal(abs(exact.area))
+            wants, ours = exact_setup.quotients(exact, values), []
+            for want in wants:
+                nearest = exact_setup.nearest(want)
+                mine = rm.attr_quotient(int(want * abs(exact.area)), inverse, n)
+                ours.append(mine)
+                if abs(want) < 1 << 32:
+                    assert mine in (nearest, nearest - 1 if nearest > 0 else nearest + 1 if nearest < 0 else 0), (corners, values, want, mine)
+                    seen["apart"] += mine != nearest
+            # The six words are those quotients put together, whatever their size.
+            per_px, down, way = ours
+            assert got == as_words((values[0] + way + (0x8000 if half else 0), down + exact.step * per_px, per_px)), (corners, values)
+            seen["values"] += 1
+            seen["far"] += not all(abs(want) < 1 << 32 for want in wants)
+            if values[0] == values[1] == values[2]:
+                assert got == as_words((values[0] + (0x8000 if half else 0), 0, 0)), (corners, values)
+                seen["level"] += 1
+    assert seen["values"] > 15000 and seen["apart"] > 30 and seen["far"] > 1000 and seen["level"] > 1000, seen
 
 
 # ---- textures ------------------------------------------------------------------
@@ -1330,8 +780,33 @@ def quad(r, x0, y0, x1, y1, u0, v0, u1, v1, w=None, **more):
 
 
 # Distances from the eye for the tests that say exactly what must come out:
-# none (no perspective), and a few that all vertices share.
-FACING = [None, 1, 3, 0.37, 1000]
+# none (no perspective), and a few that all vertices share. Those of FACING are powers
+# of two, where 1/w and what is worked out from it are exact; at any other a
+# filtered texture's weights can be a sixteenth off, see the next test.
+FACING = [None, 1, 0.5, 1024]
+ANY_FACING = FACING + [3, 0.37, 1000]
+
+
+def test_a_surface_that_faces_the_viewer_at_any_distance():
+    """The place in the texture, which counts in sixteenths of a texel, is the one that the same rectangle has without
+    perspective, or one less: never more, and never another texel at a pixel's centre."""
+    rng = random.Random(11)
+    for n in range(60):
+        scale, size = rng.choice([1, 2, 4]), rng.choice([8, 32])
+        ways = []
+        for w in (None, 2 ** rng.uniform(-10, 20)):
+            mem, model, link, r = setup(32, 32)
+            r.depth(test=False, write=False)
+            r.texture(TEX_AT, size)
+            places, points = [], model.texture_points
+            model.texture_points = lambda here, second=False: places.append(points(here, second)[0][0]) or points(here, second)
+            quad(r, 0, 0, 32, 32, 0, 0, 32 / scale, 32 / scale, w=w)
+            ways.append(places)
+        assert len(ways[0]) == len(ways[1]) == 32 * 32
+        for want, got in zip(*ways):
+            for a, b in zip(want[:2], got[:2]):
+                a, b = a % (16 * size), b % (16 * size)                   # (either may be moved by whole textures)
+                assert b in (a, a - 1) and a >> 4 == b >> 4, (n, want, got)
 
 
 def test_texture_pixel_for_texel():
@@ -1360,7 +835,7 @@ def test_texture_repeats():
     for size in (1, 2, 8):
         texels = random_texture(rng, size)
         width = 5 * size
-        for w in FACING:
+        for w in ANY_FACING:
             mem, model, link, r = setup(width, width)
             put_texture(mem, texels)
             r.depth(test=False, write=False)
@@ -1401,7 +876,7 @@ def test_texture_enlarged():
     rng = random.Random(3)
     size = 8
     texels = random_texture(rng, size)
-    for scale, w in ((4, None), (8, None), (4, 7), (8, 0.37)):
+    for scale, w in ((4, None), (8, None), (4, 8), (8, 0.25)):
         width = size * scale
         mem, model, link, r = setup(width, width)
         put_texture(mem, texels)
@@ -1621,34 +1096,36 @@ def test_perspective_follows_the_surface():
 
 
 def test_perspective_limits():
-    """What the library refuses, and that what it accepts fits the words."""
-    words = lambda **more: raster.triangle_words((0, 0, 0), (160, 0, 0), (0, 160, 0), **more)  # noqa: E731
+    """What the library refuses, and what a triangle's three distances come to."""
+    corner = ((0, 0, 0), (10, 0, 0), (0, 10, 0))
     uvs = [(0, 0), (8, 0), (0, 8)]
-    import pytest
-    for ws, why in (([1, 0, 1], "above 0"), ([1, -2, 1], "above 0"), ([1, 1, 5000], "too far apart")):
-        with pytest.raises(ValueError, match=why):
-            words(uvs=uvs, ws=ws)
+    mem, model, link, r = setup()
+    r.texture(TEX_AT, 64)
+    for ws in ([1, 0, 1], [1, -2, 1], [1, float("nan"), 1]):
+        with pytest.raises(ValueError, match="above 0"):
+            r.triangle(*corner, uvs=uvs, ws=ws)
+        with pytest.raises(ValueError, match="above 0"):
+            r.draw_batch(corner, range(3), uvs=uvs, ws=ws)
     with pytest.raises(ValueError):
-        words(uvs=[(0, 0), (5000, 0), (0, 8)], ws=[1, 1, 1])
-    # Far from 0 but close together is fine if the texture's size is known: moved by a whole number of textures.
-    assert raster.around_zero([1000, 1010, 990], 64) == [-24, -14, -34]
-    assert raster.around_zero([Fraction(-7, 2), 100, 20], 16) == [Fraction(-103, 2), 52, -28]
-    assert words(uvs=[(8000, -8000), (8010, -8000), (8000, -7990)], ws=[1, 2, 3], wrap=64) is not None
-    with pytest.raises(ValueError):
-        words(uvs=[(8000, -8000), (8010, -8000), (8000, -7990)], ws=[1, 2, 3])
-    # The nearest vertex's Q is 2**31, the others' smaller in proportion.
-    s, t, q = raster.perspective_values([(4, 8), (0, 0), (-16, 2)], [3, 1.5, 12])
-    assert [value * 65536 for value in q] == [1 << 30, 1 << 31, 1 << 28]
-    assert [value * 65536 for value in s] == [1 << 20, 0, -(1 << 20)] and t[2] * 65536 == 1 << 17
-    rng = random.Random(9)
-    for n in range(500):
-        limit = raster.MAX_COORD
-        tri = [(rng.randint(-limit, limit), rng.randint(-limit, limit), 0) for _ in range(3)]
-        ws = [rng.choice([1, raster.MAX_W_RATIO, rng.uniform(1, raster.MAX_W_RATIO)]) for _ in range(3)]
-        uvs = [(rng.choice([-2048, 2048, rng.randint(-2048 * 256, 2048 * 256) / Fraction(256)]),
-                Fraction(rng.randint(-2048 * 256, 2048 * 256), 256)) for _ in range(3)]
-        got = raster.triangle_words(*tri, uvs=uvs, ws=ws)
-        assert got is None or (len(got) == 43 and all(0 <= word <= 0xFFFF for word in got))
+        r.draw_batch(corner, range(3), uvs=[(0, 0), (2049, 0), (0, 8)], ws=[1, 1, 1])
+    assert model.counters[rm.TRIANGLES] == 0
+    # Far from 0 but close together is fine for one triangle: moved by a whole number of textures.
+    assert around_zero([(1000, 3.5), (1010, 100), (990, 20)], (64, None)) == [(-24, 3.5), (-14, 100), (-34, 20)]
+    assert around_zero([(Fraction(-7, 2), 0), (100, 0), (20, 0)], (16, 16)) == [(Fraction(-103, 2), 0), (52, 0), (-28, 0)]
+    assert r.triangle(*corner, uvs=[(8000, -8000), (8010, -8000), (8000, -7990)], ws=[1, 2, 3])
+    # The nearest vertex's Q is from 2**30 to 2**31, the others' smaller in proportion, in any unit; however far apart they are.
+    mode = rm.MODE_TEXTURE | rm.MODE_PERSP
+    for unit in (1, 1e-20, 1e20, 0.3):
+        r.load_vertices(0, corner, uvs=[(4, 8), (0, 0), (-16, 2)], ws=[3 * unit, 1.5 * unit, 12 * unit])
+        words, _swapped = rm.assemble(model.vertices[:3], mode)
+        s, t, q = ([rm.signed32(words[at + k] | words[at + k + 1] << 16) for k in (0, 2, 4)] for at in (rm.P_U, rm.P_V, rm.P_Q))
+        near = q[1]                                      # (none of the three changes places here)
+        assert 1 << 30 <= near < 1 << 31 and q == [near // 2, near, near // 8], unit
+        assert s == [exact_setup.nearest(Fraction(near // 2 * 4, 4096)), 0, exact_setup.nearest(Fraction(-(near // 8) * 16, 4096))]
+        assert t[2] == exact_setup.nearest(Fraction(near // 8 * 2, 4096))
+    for ratio in (4096, 1e6, 1e12):
+        r.clear_depth()
+        assert r.triangle((0, 0, 0), (64, 0, 0), (0, 48, 0), uvs=uvs, ws=[1, ratio, 2])
 
 
 def test_texture_times_colour():
@@ -2026,22 +1503,31 @@ def test_capabilities():
     link.sent.clear()
     caps = raster.capabilities(link)
     assert link.sent == []                                          # nothing was written
-    assert caps == raster.Capabilities(2, frozenset(raster.CAPABILITIES), 256, 1024, 256, 64, rm.DEPTH_WORDS)
-    assert model.read(rm.CAPS) == 0x02007FFF and model.read(rm.LIMITS) == 0x6808 | rm.CACHE_SETS << 4
+    assert caps == raster.Capabilities(3, frozenset(raster.CAPABILITIES), 256, 1024, 256, 64, rm.DEPTH_WORDS)
+    assert model.read(rm.CAPS) == 0x03007FFF and model.read(rm.LIMITS) == 0x6808 | rm.CACHE_SETS << 4
     for addr in (rm.CAPS, rm.LIMITS, rm.DEPTH_WORDS_REG):          # read only
         before = model.read(addr)
         model.write(addr, 0x5A5A5A5A)
         assert model.read(addr) == before
     small = rm.CachedRasterModel({}, 3000, 5, 4)
     assert raster.capabilities(ModelLink(small))[2:] == (32, 16, 256, 64, 3000)
-    assert raster.format_of(link) == "indexed" and all(
+    assert raster.VERSION == rm.VERSION == 3 and all(
         ask(link) for ask in (raster.has_depth_state, raster.has_blend, raster.has_alpha_test,
                               raster.has_scissor, raster.has_clamp, raster.has_blend_modes, raster.has_two_textures,
                               raster.has_second_levels, raster.has_vertex_alpha, raster.has_color_combine,
                               raster.has_texture_mix, raster.has_perspective_color))
     text = raster.capabilities_text(caps)
-    assert "version 2" in text and text.count("yes") == 15 and "76800 words" in text and "NOT" not in text
-    assert all("NOT this library's" in raster.capabilities_text(caps._replace(version=other)) for other in (0, 1, 3))
+    assert "version 3" in text and text.count("yes") == 15 and "76800 words" in text and "NOT" not in text
+    assert all("NOT this library's" in raster.capabilities_text(caps._replace(version=other)) for other in (0, 1, 2, 4))
+    # A design of another version, or one from before the register: refused, and nothing is sent.
+    for other in (0, 0x02007FFF, 0x04007FFF):
+        class Other(ModelLink):
+            def read(self, addr):
+                return other if addr == raster.RAST_CAPS else super().read(addr)
+        link = Other(rm.RasterModel({}))
+        with pytest.raises(RuntimeError, match=f"version {other >> 24} "):
+            raster.Raster(link, 0, 64, 48)
+        assert link.sent == []
 
 
 def test_the_demo_window():
@@ -2203,7 +1689,7 @@ def test_mip_level_by_size():
     is squeezed more one way than the other, the way that is more counts.
     The same with perspective, for a rectangle that faces the viewer."""
     size, pixels = 64, 8
-    for w in FACING:
+    for w in ANY_FACING:
         for filtered in (False, True):
             for scale, level in ((0.25, 0), (1, 0), (1.25, 0), (1.6, 1), (2, 1), (2.5, 1), (3.2, 2), (4, 2), (6.5, 3),
                                  (8, 3), (16, 4), (32, 5), (64, 6), (500, 6), ((4, 1), 2), ((1, 8), 3), ((0.5, 2), 1)):
@@ -2246,15 +1732,15 @@ def test_mip_off_and_bias():
         assert drawn(5.2) == {2} and drawn(4.4) == {1}        # 2.38 and 2.14, less 0.75, to the nearest
         r.mip()
         assert drawn(5.2) == {2} and drawn(100) == {4}
-        # Loaded without the mip chain: the library sends no triangle LOD ...
+        # Loaded without the mip chain: the library leaves the mode's bit out ...
         r.texture(TEX_AT, size)
         assert drawn() == {0} and not link.read(raster.RAST_MODE) & rm.MODE_MIP
         # ... and if the mode says so all the same, the level is still 0.
-        words = raster.triangle_words((0, 0, 0), (16 * pixels, 0, 0), (0, 16 * pixels, 0),
-                                      uvs=[(0, 0), (64, 0), (0, 64)], ws=[w] * 3 if w else None, mip=0)
+        r.load_vertices(0, [(0, 0, 0), (pixels, 0, 0), (0, pixels, 0)], uvs=[(0, 0), (64, 0), (0, 64)], ws=[w] * 3 if w else None)
         link.write(raster.RAST_MODE, rm.MODE_TEXTURE | rm.MODE_MIP | (rm.MODE_PERSP if w else 0))
         del mem.log[:]
-        r.send(words)
+        for index in (rm.INDEX_RESTART, 1, 2):
+            link.write(raster.RAST_INDEX, index)
         assert mem.log and {value for _at, value in mem.log} == {1}
 
 
@@ -2269,7 +1755,7 @@ def test_mip_pixel_for_texel():
         for level in range(size.bit_length()):
             side = size >> level                     # the level's size, and the picture's
             for filtered in (False, True):
-                for w in (None, 3):
+                for w in (None, 4):
                     mem, model, link, r = setup(side, side)
                     put_levels(mem, levels)
                     r.depth(test=False, write=False)
@@ -2333,64 +1819,51 @@ def test_mip_level_on_a_floor():
     assert len(seen) >= 6
 
 
-def test_mip_base_is_right_at_the_middle():
+def in_the_list(points, uvs, ws):
+    """What the parameter list has at first of a triangle with a texture: the
+    vertices' six words, in order from the top, and S, T and Q at the three."""
+    vertices = [vertex_words(make_vertex((*point, 0), (0, 0, 0), uv, w or 1)) for point, uv, w in zip(points, uvs, ws or [None] * 3)]
+    words, _swapped = rm.assemble(vertices, rm.MODE_TEXTURE | (rm.MODE_PERSP if ws else 0))
+    s, t, q = ([words.get(at + k, 0) | words.get(at + k + 1, 0) << 16 for k in (0, 2, 4)] for at in (rm.P_U, rm.P_V, rm.P_Q))
+    return [words[k] for k in range(6)], (s, t, q if ws else [rm.Q_ONE] * 3)
+
+
+def test_the_triangle_lod_is_right_at_the_middle():
     """Any triangle, any u and v and any distance at its vertices: at the
     triangle's middle, the LOD the hardware works out is the exact one to
-    a fifth of a level (the library aims there; the hardware's log2 and the
-    rounding of the word are what is left)."""
+    a fifth of a level. (Triangle setup aims there; the log2 of a pixel's Q and the
+    rounding of the word are what is left.)"""
     rng = random.Random(24)
     worst, checked = 0.0, 0
     for n in range(400):
         tri = random_triangle(rng, 64, 48)
         a, b, c = (sub(v) for v in tri)
-        if abs(area2(a, b, c)) < 16 * 16 * 20:
+        if not exact_setup.Triangle(a[:2], b[:2], c[:2], height=1024).drawn or abs(area2(a, b, c)) < 16 * 16 * 20:
             continue
         spread = rng.choice([5, 60, 900])
         uvs = [(Fraction(rng.randint(-spread * 16, spread * 16), 16), Fraction(rng.randint(-spread * 16, spread * 16), 16))
                for _ in range(3)]
         ws = [Fraction(rng.randint(1000, rng.choice([1100, 3000, 100_000])), 1000) for _ in range(3)] if n % 3 else None
-        words = raster.triangle_words(a, b, c, uvs=uvs, ws=ws, wrap=64, mip=0)
-        if words is None:
-            continue
         # The middle, as a pixel's place (it need not be a pixel's centre), and Q there.
         px, py = (Fraction(a[k] + b[k] + c[k], 3 * SUB) - Fraction(1, 2) for k in (0, 1))
-        if ws:
-            qs = raster.perspective_values(uvs, ws, 64)[2]
-            q = round(sum(qs) / 3 * 65536)
-        else:
-            q = rm.Q_ONE
+        verts, stq = in_the_list([a[:2], b[:2], c[:2]], uvs, ws)
         covers = texels_per_pixel(a, b, c, uvs, ws or [1, 1, 1], px, py)
         if covers < 1e-6:
             continue
         exact = 16 * (math.log2(covers) + 0.5)
-        got = rm.mip_lod(q, words[-1])
+        got = rm.mip_lod(round(sum(stq[2]) / 3), rm.triangle_lod_word(verts, stq, True, 0))
         assert abs(got - exact) <= 16 / 5, f"triangle {n}: {tri} {uvs} {ws}: {got} and {exact}"
         worst = max(worst, abs(got - exact))
         checked += 1
     assert checked > 250 and worst > 1.5
-
-
-def test_mip_base_at_its_ends():
-    """A triangle with one texel all over has no LOD to work out: the triangle
-    LOD is the lowest there is, which is mip level 0 whatever the distance.
-    And a bias too large to fit stops at the ends of the word and does not
-    wrap round to the other end."""
-    a, b, c = sub((2, 2, 0)), sub((30, 4, 0)), sub((10, 28, 0))
-    same = [(Fraction(7), Fraction(9))] * 3
-    for ws in (None, [1, 2, 5]):
-        words = raster.triangle_words(a, b, c, uvs=same, ws=ws, wrap=64, mip=0)
-        assert words[-1] == 0x8000
+    # The lowest word there is, for one texel all over, is level 0 whatever the distance.
     assert all(rm.mip_level(q, 0x8000, 8) == 0 for q in (1 << 19, rm.Q_ONE, (1 << 32) - 1))
-    uvs = [(Fraction(0), Fraction(0)), (Fraction(40), Fraction(0)), (Fraction(0), Fraction(40))]
-    assert raster.triangle_words(a, b, c, uvs=uvs, wrap=64, mip=5000)[-1] == 0x7FFF
-    assert raster.triangle_words(a, b, c, uvs=uvs, wrap=64, mip=-5000)[-1] == 0x8000
     assert rm.mip_level(rm.Q_ONE, 0x7FFF, 8) == 8
 
 
-@once
 def test_triangle_lod_in_whole_numbers():
-    """The FPGA's triangle LOD (rm.triangle_lod_word) against the library's
-    of the "pc_setup" format, which is floating point: within two sixteenths
+    """The FPGA's triangle LOD (rm.triangle_lod_word) against its definition
+    in floating point (exact_setup.py): within two sixteenths
     of a level, and the same for nine triangles in ten. Triangles of every
     kind; also large texels far from texture coordinate 0 with the distance
     very different at the vertices, where S_i * Q_j and S_j * Q_i are nearly
@@ -2399,14 +1872,13 @@ def test_triangle_lod_in_whole_numbers():
     rng = random.Random(27)
     apart, checked = {}, 0
 
-    def both(points, uvs, ws, wrap=None):
-        """The two words, from what the library sends in each of the formats."""
-        tri = [(x, y, 0) for x, y in points]
-        mine, theirs = (raster.triangle_words(*tri, uvs=uvs, ws=ws, wrap=wrap, mip=0, fpga_setup=way) for way in (True, False))
-        if mine is None:
+    def both(points, uvs, ws):
+        """What the list has, and the exact LOD."""
+        tri = exact_setup.Triangle(*points, height=1024)
+        if not tri.drawn:
             return None
-        at = [[mine[k] | mine[k + 1] << 16 for k in range(9 + 6 * n, 15 + 6 * n, 2)] for n in range(3 if ws else 2)]
-        return mine[:6], at if ws else [*at, [rm.Q_ONE] * 3], rm.signed16(theirs[-1])
+        verts, stq = in_the_list(points, uvs, ws)
+        return verts, stq, exact_setup.lod_at_the_middle(tri, [[rm.signed32(part) for part in stq[0]], [rm.signed32(part) for part in stq[1]], stq[2]])
 
     for n in range(12000):
         size = 16 * 2 ** rng.uniform(1.5, 8.5)
@@ -2419,13 +1891,13 @@ def test_triangle_lod_in_whole_numbers():
         got = both(points, uvs, ws)
         if got is None:
             continue
-        verts, stq, theirs = got
+        verts, stq, exact = got
         mine = rm.signed16(rm.triangle_lod_word(verts, stq, True, 0))
         nearest_pixel = max(32 * (31 - math.log2(q)) for q in stq[2])
-        if mine + nearest_pixel < 0 and theirs + nearest_pixel < 0:       # level 0 all over by both
+        if exact is None or mine + nearest_pixel < 0 and exact + nearest_pixel < 0:       # level 0 all over by both
             continue
-        assert abs(mine - theirs) <= 2, (points, uvs, ws, mine, theirs)
-        apart[mine - theirs] = apart.get(mine - theirs, 0) + 1
+        assert abs(mine - exact) <= 2, (points, uvs, ws, mine, exact)
+        apart[mine - round(exact)] = apart.get(mine - round(exact), 0) + 1
         checked += 1
         # Half a level less without `nearest`; the bias is added, and a fixed level is not.
         assert rm.triangle_lod_word(verts, stq, False, 0) == mine - 8 & 0xFFFF
@@ -2438,7 +1910,7 @@ def test_triangle_lod_in_whole_numbers():
         points = [(rng.randrange(4000), rng.randrange(3000)) for _ in range(3)]
         place = (rng.uniform(-2000, 2000), rng.uniform(-2000, 2000))
         got = both(points, [place] * 3, [2 ** rng.uniform(0, 6) for _ in range(3)] if n % 4 else None)
-        assert got is None or got[2] == -32768 and rm.triangle_lod_word(*got[:2], True, 0x7FF) == 0x8000
+        assert got is None or rm.triangle_lod_word(*got[:2], True, 0x7FF) == 0x8000
     # Any words at all: a number that fits, and no exception.
     for n in range(3000):
         verts = [rng.getrandbits(16) for _ in range(6)]
@@ -2448,37 +1920,35 @@ def test_triangle_lod_in_whole_numbers():
             assert word == -32768 or -2000 < word < 1000
 
 
-@once
 def test_lod_bias_and_fixed_level_register():
     """RAST_TEX_LOD: what it keeps, what the library writes there, and that a
-    fixed level is every pixel's LOD in every format."""
+    fixed level is every pixel's LOD."""
     model = rm.RasterModel({})
     assert model.read(rm.TEX_LOD) == 0
     model.write(rm.TEX_LOD, 0xFFFFFFFF)
     assert model.read(rm.TEX_LOD) == 0x1FFF1FFF
-    for way in FORMATS:
-        mem = CountingMemory()
-        model = rm.RasterModel(mem)
-        model.write(rm.TEX_LOD, 0x1234)
-        r = raster.Raster(ModelLink(model), 0, 64, 48, way)
-        assert model.read(rm.TEX_LOD) == 0                                    # a new Raster puts it back
-        for (args, word) in (({"bias": 1.5}, 24), ({"bias": -1}, 0xFF0), ({"level": 2.5}, 0x1028), ({"level": 0, "bias": 3}, 0x1000),
-                             ({"bias2": -1.25, "level": 1}, 0x0FEC1010), ({"bias": 1, "level2": 3.5}, 0x10380010), ({}, 0)):
-            r.mip(**args)
-            assert model.read(rm.TEX_LOD) == word, args
-        for wrong in ({"bias": 128}, {"bias": -129}, {"level": 200}, {"bias2": 128}, {"level2": -129}):
-            with pytest.raises(ValueError):
-                r.mip(**wrong)
-        levels = [[[1000 * n + 7] * (16 >> n) for _ in range(16 >> n)] for n in range(5)]
-        put_levels(mem, levels)
-        r.texture(TEX_AT, 16, levels=True)
-        for level, want in ((-3, 0), (0, 0), (2.5, 2), (3, 3), (9, 4)):
-            for ws in (None, [1, 3, 20]):
-                r.mip(level=level)
-                r.clear_depth()
-                mem.log.clear()
-                r.triangle((0, 0, 0), (40, 0, 0), (0, 40, 0), uvs=[(0, 0), (90, 0), (0, 90)], ws=ws)
-                assert {word for _at, word in mem.log} == {1000 * want + 7}, (way, level, ws)
+    mem = CountingMemory()
+    model = rm.RasterModel(mem)
+    model.write(rm.TEX_LOD, 0x1234)
+    r = BufferRaster(ModelLink(model), 0, 64, 48)
+    assert model.read(rm.TEX_LOD) == 0                                    # a new Raster puts it back
+    for (args, word) in (({"bias": 1.5}, 24), ({"bias": -1}, 0xFF0), ({"level": 2.5}, 0x1028), ({"level": 0, "bias": 3}, 0x1000),
+                         ({"bias2": -1.25, "level": 1}, 0x0FEC1010), ({"bias": 1, "level2": 3.5}, 0x10380010), ({}, 0)):
+        r.mip(**args)
+        assert model.read(rm.TEX_LOD) == word, args
+    for wrong in ({"bias": 128}, {"bias": -129}, {"level": 200}, {"bias2": 128}, {"level2": -129}):
+        with pytest.raises(ValueError):
+            r.mip(**wrong)
+    levels = [[[1000 * n + 7] * (16 >> n) for _ in range(16 >> n)] for n in range(5)]
+    put_levels(mem, levels)
+    r.texture(TEX_AT, 16, levels=True)
+    for level, want in ((-3, 0), (0, 0), (2.5, 2), (3, 3), (9, 4)):
+        for ws in (None, [1, 3, 20]):
+            r.mip(level=level)
+            r.clear_depth()
+            mem.log.clear()
+            r.triangle((0, 0, 0), (40, 0, 0), (0, 40, 0), uvs=[(0, 0), (90, 0), (0, 90)], ws=ws)
+            assert {word for _at, word in mem.log} == {1000 * want + 7}, (level, ws)
 
 
 def test_slow_waits_after_each_triangle():
@@ -2502,7 +1972,7 @@ def test_slow_waits_after_each_triangle():
             # Each question comes after the write that waits for the drawing, with all of its triangle sent.
             assert len(asked) == 3 and took >= 3 * pause
             assert all(link.sent[at - 1] == (raster.RAST_CTRL - raster.RAST, 0) for at in asked)
-            words = [sum(1 for addr, _ in link.sent[a:b] if addr in (rm.PARAM, rm.INDEX))
+            words = [sum(1 for addr, _ in link.sent[a:b] if addr == rm.INDEX)
                      for a, b in zip([0] + asked, asked)]
             assert words[0] > 0 and words == [words[0]] * 3                                  # one triangle before each
         else:
@@ -2619,7 +2089,7 @@ def test_textures_keep_out_of_each_others_way():
         mem = CountingMemory()
         model = rm.CachedRasterModel(mem)
         link = ModelLink(model)
-        r = raster.Raster(link, 0, 64, 64)
+        r = BufferRaster(link, 0, 64, 64)
         r.depth(test=False, write=False)
         if how == "round addresses":
             used = [raster.Texture(0x40000 + n * 0x10000, 16, True) for n in range(8)]
@@ -2842,7 +2312,7 @@ def test_counters():
     mem = CountingMemory()
     model = rm.CachedRasterModel(mem)
     link = ModelLink(model)
-    r = raster.Raster(link, 0, 64, 48)
+    r = BufferRaster(link, 0, 64, 48)
     put_texture(mem, random_texture(random.Random(70), 16))
     r.clear_depth()
     nothing = dict.fromkeys(raster.COUNTERS, 0)
@@ -2866,6 +2336,24 @@ def test_counters():
                               "clocks": 500_000, "cache_clocks": 50_000}, 3, 0.05)
     assert "10.0 triangles, 3000 pixels of which 1500 written (50%" in text and "busy 2.00 ms a frame, 12.0%" in text
     assert "4.0 blocks fetched a frame, 0.20 ms a frame" in text and "(10% of the busy time)" in text
+
+
+def test_check_as_it_is_started(monkeypatch, capsys):
+    """`python sw/host/raster.py check`, with a second model in the place of the board. Started like that the file is the
+    module __main__, and vertex_buffer.py imports it once more as `raster`: a Texture of the one was none for the other."""
+    import contextlib
+    import runpy
+
+    import corridor
+    import hostlink
+
+    monkeypatch.setattr(corridor.ModelLink, "write_block", lambda link, addr, values: [link.write(addr, value) for value in values], raising=False)
+    monkeypatch.setattr(hostlink, "open_link", lambda _args: contextlib.nullcontext(corridor.ModelLink()))
+    monkeypatch.setattr(sys, "argv", ["raster.py", "check", "--rounds", "1"])
+    with pytest.raises(SystemExit) as ended:
+        runpy.run_path(raster.__file__, run_name="__main__")
+    said = capsys.readouterr().out
+    assert ended.value.code == 0 and "drawn textures" in said and said.endswith("all ok\n"), said
 
 
 # ---- fog -----------------------------------------------------------------------
@@ -3091,7 +2579,7 @@ def test_not_square_pixel_for_texel():
     for width, height in SHAPES:
         texels = random_texture(rng, (width, height))
         for filtered in (False, True):
-            for w in (None, 1, 0.37):
+            for w in (None, 1, 0.5):
                 mem, model, link, r = setup(width, height)
                 put_texture(mem, texels)
                 r.depth(test=False, write=False)
@@ -3118,7 +2606,7 @@ def test_not_square_filtered():
     rng = random.Random(72)
     for width, height in SHAPES:
         texels = random_texture(rng, (width, height))
-        for w in (None, 3):
+        for w in (None, 4):
             mem, model, link, r = setup(width, height)
             put_texture(mem, texels)
             r.depth(test=False, write=False)
@@ -3305,23 +2793,35 @@ def test_not_square_drawn_and_placed():
 
 
 # ---- the vertex buffer in the FPGA, and indexed triangles ----------------------
-# (docs/vertex-buffer.md. Every test above has run in the "indexed" format
-# too, each triangle as three vertices of its own; these are about what that
-# format has more: vertices that triangles share, strips and fans, back-face
-# culling.)
+# (docs/vertex-buffer.md. In the tests above each triangle has three vertices
+# of its own; these are about vertices that triangles share, strips and fans,
+# back-face culling.)
 def indexed_setup(width=64, height=48, **more):
     mem = CountingMemory()
     model = rm.RasterModel(mem, **more)
-    r = BufferRaster(ModelLink(model), 0, width, height)
-    r.send_as("indexed")
-    return mem, model, r
+    return mem, model, BufferRaster(ModelLink(model), 0, width, height)
 
 
-@once
+class OneByOne(BufferRaster):
+    """Draws a batch's triangles each by itself, with three vertices of its own."""
+
+    def draw_batch(self, points, indices, topology="list", colors=None, uvs=None, ws=None, uvs2=None, cull=None, color=0xFFFF):
+        turns = {"list": 3, "strip": 1, "fan": 1}[topology]
+        indices, count = list(indices), 0
+        for at in range(0, len(indices) - 2, turns):
+            three = [indices[at], indices[at + 1], indices[at + 2]] if topology != "fan" else [indices[0], indices[at + 1], indices[at + 2]]
+            assert topology != "strip" or cull is None                 # (every second one has the other winding)
+            self.load_vertices(self._next, [points[k] for k in three], *([given[k] for k in three] if given is not None else None
+                                                                       for given in (colors, uvs, ws, uvs2)))
+            self._next = (self._next + 3) % raster.VTX_COUNT
+            count += self.draw_indexed(range(self._next - 3, self._next), "list", cull, color)
+        return count
+
+
 def test_assembly_sorts_and_scales():
     """The sort is Python's, by y and then x, and says whether it reversed
-    the triangle's winding; Q is 1/w moved left, by the same for all three,
-    to just below 2**31; S and T are u and v times Q, to the nearest."""
+    the triangle's winding; Q is 1/w, a floating point number, as a whole one: all three times the same
+    power of two, that brings the largest to just below 2**31, and rounded down; S and T are u and v times Q, to the nearest."""
     rng = random.Random(71)
     word = lambda: rng.choice([rng.getrandbits(16), rng.randint(-40, 40) & 0xFFFF, 0x7FFF, 0x8000])  # noqa: E731
     turned = 0
@@ -3343,17 +2843,22 @@ def test_assembly_sorts_and_scales():
     assert 6000 < turned < 14000
 
     for _ in range(20000):
-        bits = rng.randint(0, 32)
-        ws = [rng.getrandbits(rng.randint(0, bits)) for _ in range(3)]
-        qs = rm.scaled_q(ws)
-        most = max(ws)
-        if most >= 1 << 30:
-            assert qs == ws
-        elif most:
-            n = 31 - most.bit_length()
-            assert qs == [w << n for w in ws] and 1 << 30 <= max(qs) < 1 << 31
-        else:
+        middle, spread = rng.randrange(256), rng.choice([0, 1, 4, 40, 255])
+        ws = [rng.getrandbits(1) << 31 | min(max(middle + rng.randint(-spread, spread), 0), 255) << 23 | rng.choice([0, 0x7FFFFF, rng.getrandbits(23)])
+              for _ in range(3)]
+        # What such a number is: (1 + mantissa / 2**23) * 2**(exponent - 127), and nothing if its exponent is 0.
+        exact = [(1 + Fraction(w & 0x7FFFFF, 1 << 23)) * Fraction(2) ** ((w >> 23 & 255) - 127) if w >> 23 & 255 else Fraction(0) for w in ws]
+        qs, most = rm.scaled_q(ws), max(exact)
+        if most == 0:
             assert qs == [0, 0, 0]
+            continue
+        scale = Fraction(2) ** (30 - next(e for e in range(-127, 130) if Fraction(2) ** e <= most < Fraction(2) ** (e + 1)))
+        assert qs == [math.floor(value * scale) for value in exact] and 1 << 30 <= max(qs) < 1 << 31
+    # The library's number is that of the processor, 1/w to 20 bits.
+    for _ in range(2000):
+        w = 10 ** rng.uniform(-30, 30)
+        assert struct.unpack("<f", struct.pack("<I", int(raster.one_over_w(np.array([w]))[0])))[0] == pytest.approx(1 / w, rel=2 ** -20)
+        assert int(raster.one_over_w(np.array([w]))[0]) & 15 == 0
 
     seen = set()
     for _ in range(5000):
@@ -3361,10 +2866,10 @@ def test_assembly_sorts_and_scales():
             | rng.choice([0, rm.MODE_PERSP_COLOR]) | rng.choice([0, rm.MODE_VERTEX_ALPHA])
         in_persp = mode & rm.MODE_SHADE and mode & rm.MODE_PERSP and mode & rm.MODE_PERSP_COLOR
         kept = [[rng.getrandbits(16) for _ in range(16)] for _ in range(3)]
-        if rng.random() < 0.5:                                     # 1/w of any size, the three near each other or not
+        if rng.random() < 0.8:                                     # 1/w that are near each other
+            exponent = rng.randrange(1, 250)
             for vert in kept:
-                w = rng.getrandbits(rng.randint(1, 32))
-                vert[rm.V_W:rm.V_W + 2] = [w & 0xFFFF, w >> 16]
+                vert[rm.V_W + 1] = exponent + rng.randrange(6) << 7 | rng.getrandbits(7)
         words, swapped = rm.assemble(kept, mode)
         order, was_swapped = rm.sort_by_y([(vert[0], vert[1]) for vert in kept])
         assert swapped == was_swapped
@@ -3396,12 +2901,11 @@ def test_assembly_sorts_and_scales():
                 want.update({55 + 2 * k: q & 0xFFFF, 56 + 2 * k: q >> 16})
         assert words == want
         if not in_persp:
-            assert len(words) == rm.list_length(mode | rm.MODE_SETUP)
+            assert len(words) == 9 + 6 * bool(mode & rm.MODE_SHADE) + (12 + 6 * bool(mode & rm.MODE_PERSP)) * bool(mode & rm.MODE_TEXTURE)
         seen.add((bool(in_persp), len(words)))
     assert seen == {(False, n) for n in (9, 15, 21, 27, 33)} | {(True, n) for n in (33, 39, 45, 51)}
 
 
-@once
 def test_vertex_buffer_registers():
     """Which words a vertex has, by the mode; where the next word goes; the
     vertex after 255 is 0; what RAST_PRIM keeps, and how the library finds
@@ -3470,11 +2974,10 @@ def grid_strips(across, down):
     return [[at(i, j + k) for i in range(across + 1) for k in (0, 1)] for j in range(down)]
 
 
-@once
 def test_strips_and_fans_are_their_triangles():
     """A grid whose vertices are loaded into the vertex buffer once and
     drawn as strips; as an indexed triangle list; and each triangle sent by
-    itself, in the "unindexed" format: the same picture, write for write. And
+    itself, with vertices of its own: the same picture, write for write. And
     a fan. Depth and colour and a texture without perspective, where the
     per-vertex values as sent are the values as given."""
     rng = random.Random(72)
@@ -3495,8 +2998,7 @@ def test_strips_and_fans_are_their_triangles():
             r.dither(n % 5 == 0)
             r.clear_depth()
             del r.link.sent[:]
-            if way == "unindexed":
-                r.send_as("unindexed")
+            if way == "one by one":
                 for three in triangles:
                     more = {"colors": [colors[k] for k in three]} if colors else {"color": color}
                     if uvs:
@@ -3511,7 +3013,7 @@ def test_strips_and_fans_are_their_triangles():
                     r.draw_indexed([first + k for three in triangles for k in three], color=color)
             return mem, model, len(r.link.sent)
 
-        (mem_a, model_a, sent_a), (mem_b, model_b, sent_b), (mem_c, model_c, sent_c) = made("unindexed"), made("list"), made("strips")
+        (mem_a, model_a, sent_a), (mem_b, model_b, sent_b), (mem_c, model_c, sent_c) = made("one by one"), made("list"), made("strips")
         # (A strip's triangles come in the list's order here, and their vertices are sorted: write for write.)
         assert mem_a == mem_b == mem_c and mem_a.log == mem_b.log == mem_c.log and len(mem_a.log) >= width * height - 200
         assert model_a.depth == model_b.depth == model_c.depth
@@ -3531,8 +3033,7 @@ def test_strips_and_fans_are_their_triangles():
         def fan(way):
             mem, model, r = indexed_setup(width, height)
             r.clear_depth()
-            if way == "unindexed":
-                r.send_as("unindexed")
+            if way == "one by one":
                 for at in range(len(numbers) - 2):
                     three = (0, numbers[at + 1], numbers[at + 2])
                     r.triangle(*(points[k] for k in three), colors=[colors[k] for k in three])
@@ -3541,12 +3042,11 @@ def test_strips_and_fans_are_their_triangles():
                 assert r.draw_indexed([40 + k for k in numbers], "fan") == len(numbers) - 2
             return mem, model
 
-        (mem_a, model_a), (mem_b, model_b) = fan("unindexed"), fan("fan")
+        (mem_a, model_a), (mem_b, model_b) = fan("one by one"), fan("fan")
         assert mem_a == mem_b and mem_a.log == mem_b.log and model_a.depth == model_b.depth and len(mem_a.log) > 300
         assert model_a.counters == model_b.counters
 
 
-@once
 def test_primitive_restart():
     """Indices that do not make a triangle are discarded when RAST_PRIM is
     written, and when an index comes with primitive restart; and not
@@ -3590,7 +3090,6 @@ def test_primitive_restart():
     assert with_levels([0, 1, 2, 3, 4], 1) == with_levels([0, 1, 2, 3, 4], 2) == 3
 
 
-@once
 def test_culling_by_winding():
     """With RAST_PRIM's bit 2 (back-face culling) a triangle is drawn only
     if its vertices, in index order, have the right winding on the screen:
@@ -3643,54 +3142,9 @@ def test_culling_by_winding():
                 assert len(mem.log) == (0 if out else width * height)
 
 
-@once
-def test_triangle_culls_like_the_fpga():
-    """triangle(cull=) decides on the PC, in every submission format, what
-    the FPGA decides for draw_indexed(cull=): the same triangles are left
-    out. One that is culled is not sent at all; one that is not is drawn as
-    it is without culling."""
-    rng = random.Random(79)
-    width, height = 64, 48
-    seen = {True: 0, False: 0}
-    for n in range(300):
-        tri = random_triangle(rng, width, height)
-        for cull in ("cw", "ccw"):
-            # The FPGA's verdict: the three as indexed vertices.
-            mem, model, r = indexed_setup(width, height)
-            r.clear_depth()
-            r.load_vertices(0, tri)
-            r.draw_indexed([0, 1, 2], cull=cull)
-            if model.rejected:
-                continue                            # no pixels: the FPGA does not get as far as the winding
-            culled = model.culled == 1
-            for fmt in raster.FORMATS:
-                logs = {}
-                for way in (None, cull):
-                    mem, model, r = indexed_setup(width, height)
-                    r.send_as(fmt)
-                    r.clear_depth()
-                    sent = r.triangle(*tri, color=0x1234, cull=way)
-                    logs[way] = (list(mem.log), model.counters[rm.TRIANGLES], model.indexed_count, model.read(rm.PARAM), sent)
-                if culled:
-                    assert logs[cull] == ([], 0, 0, 0, False), (tri, cull, fmt)
-                else:
-                    assert logs[cull] == logs[None], (tri, cull, fmt)
-            seen[culled] += 1
-    assert min(seen.values()) > 100
-
-    mem, model, r = indexed_setup(width, height)
-    with pytest.raises(ValueError):
-        r.triangle((2, 2, 1), (38, 2, 1), (2, 28, 1), cull="back")
-    # Three on a line have no winding: not culled here, and no pixels anyway.
-    for cull in ("cw", "ccw"):
-        r.triangle((2, 2, 1), (10, 10, 1), (20, 20, 1), cull=cull)
-    assert mem.log == []
-
-
-@once
 def test_indexed_triangles_in_perspective():
-    """A mesh of vertices loaded once, each with its own distance, far from
-    the near plane or close to it: every pixel shows the texel that the
+    """A mesh of vertices loaded once, each with its own distance, far away
+    or near: every pixel shows the texel that the
     surface has there, as for triangles sent one by one. And with mip levels
     it is the same picture as a strip, as a list and one triangle at a
     time."""
@@ -3703,7 +3157,7 @@ def test_indexed_triangles_in_perspective():
         points, triangles = grid(across, down, width, height, rng)
         spread = rng.choice([20, 80, 300])
         uvs = [(rng.randint(-spread, spread), rng.randint(-spread, spread)) for _ in points]
-        # Distances: all of the mesh up to `away` times the near plane's distance, and its own vertices up to `far` apart.
+        # Distances: all of the mesh `away`, and its own vertices up to `far` times that.
         away, far = rng.choice([1, 1, 7, 100, 3000]), rng.choice([1.5, 4, 30])
         ws = [away * rng.uniform(1, far) for _ in points]
         pictures = []
@@ -3712,7 +3166,6 @@ def test_indexed_triangles_in_perspective():
             put_texture(mem, texels)
             r.depth(test=False, write=False)
             r.texture(TEX_AT, size, levels=n % 2 == 1)
-            r.near_plane(0.5 if n % 3 else 1)
             r.load_vertices(0, points, uvs=uvs, ws=ws)
             if way == "strips":
                 for strip in grid_strips(across, down):
@@ -3744,7 +3197,6 @@ def test_indexed_triangles_in_perspective():
     assert checked > 10000
 
 
-@once
 def test_what_load_vertices_and_draw_indexed_refuse():
     mem, model, r = indexed_setup()
     with pytest.raises(ValueError):
@@ -3760,15 +3212,12 @@ def test_what_load_vertices_and_draw_indexed_refuse():
     with pytest.raises(ValueError):
         r.load_vertices(0, [(3000, 0, 0)])
     with pytest.raises(ValueError):
-        r.load_vertices(0, [(0, 0, 0)], uvs=[(0, 0)], ws=[0.5])              # nearer than the near plane
+        r.load_vertices(0, [(0, 0, 0)], uvs=[(0, 0)], ws=[0])
     with pytest.raises(ValueError):
         r.load_vertices(0, [(0, 0, 0)], uvs=[(2049, 0)], ws=[1])             # in perspective: within 2,048 texels
     r.load_vertices(0, [(0, 0, 0)], uvs=[(2049, 0)])                         # without, further
-    r.near_plane(0.25)
     r.load_vertices(0, [(0, 0, 0)], uvs=[(2048, -2048)], ws=[0.25])
-    assert model.vertices[0][9:11] == [0, 0x8000]                       # 2**31 at the near plane
-    with pytest.raises(ValueError):
-        r.near_plane(0)
+    assert model.vertices[0][9:11] == [0, 0x4080]                       # 4 as a floating point number
 
 
 class CountingLink(ModelLink):
@@ -3789,17 +3238,9 @@ class CountingLink(ModelLink):
         super().write_block(addr, values)
 
 
-@once
 def test_the_demo_s_solids_share_their_vertices():
-    """The demo's scene, sent as vertices with their attributes and as a
-    vertex buffer and its indices: the same triangles, and the same pixels
-    drawn. Without a texture the very same picture. With one, in
-    perspective and with trilinear filtering, a pixel in three is a step of
-    its colour's 32 off and one in a hundred more than two: Q's scale is
-    then the one the FPGA finds for a triangle's three vertices in the
-    vertex buffer, up to twice the PC's or half of it, and what is rounded
-    (the texture coordinates, the LOD) is rounded a little differently. And
-    fewer bytes: by a fifth for a ball in colours only, whose vertices are
+    """The demo's scene, each triangle with three vertices of its own and as the demo sends it: the same triangles, and the very same
+    picture. And fewer bytes: by a fifth for a ball in colours only, whose vertices are
     each in five or six faces, and by a third and more for one with a
     texture."""
     W, H, TEX = 320, 240, 32
@@ -3808,8 +3249,7 @@ def test_the_demo_s_solids_share_their_vertices():
         mem = CountingMemory()
         model = rm.RasterModel(mem, W * H)
         link = CountingLink(model)
-        r = raster.Raster(link, 0, W, H)
-        r.send_as(way)
+        r = way(link, 0, W, H)
         r.dither(True)
         r.filter(True)
         r.trilinear(True)
@@ -3837,27 +3277,16 @@ def test_the_demo_s_solids_share_their_vertices():
                         {addr: mem[addr] for addr in range(W * H) if addr in mem}))
         return out
 
-    def a_step_off(a, b):
-        """Pixels that differ, and those that differ by more than two steps of a colour's 32."""
-        differ = [(a[addr], b[addr]) for addr in a if a[addr] != b[addr]]
-        far = [1 for x, y in differ if any(abs((x >> at & 31) - (y >> at & 31)) > 2 for at in (0, 6, 11))]
-        return len(differ), len(far)
-
     for textured, third, ticks, least in ((False, raster.icosahedron(), (0, 400), 1.0), (True, raster.icosahedron(), (77,), 1.0),
                                           (False, raster.ball(), (77, 1234), 1.2), (True, raster.ball(), (400,), 1.4)):
-        for values, kept in zip(frames("unindexed", textured, third, ticks), frames("indexed", textured, third, ticks)):
-            (bytes_values, drawn_values, _none, near_values, picture_values) = values
+        for values, kept in zip(frames(OneByOne, textured, third, ticks), frames(BufferRaster, textured, third, ticks)):
+            (bytes_values, drawn_values, out_values, near_values, picture_values) = values
             (bytes_kept, drawn_kept, left_out, near_kept, picture_kept) = kept
             faces = len(third[1])
-            assert drawn_values == near_values == near_kept and abs(drawn_kept - drawn_values) <= 1
+            assert near_values == near_kept and drawn_kept == drawn_values and out_values == left_out and abs(drawn_kept - near_kept) <= 1
             whole = not textured or faces > 20                              # (the solid of 20 faces has texture coordinates of its own for each face)
             assert 0.3 * faces <= left_out <= 0.7 * faces if whole else left_out == 0     # the far side, culled by the model
-            assert picture_kept.keys() == picture_values.keys() or drawn_kept != drawn_values
-            differ, far = a_step_off(picture_kept, picture_values)
-            if textured:
-                assert differ < 0.4 * len(picture_values) and far < 0.01 * len(picture_values), (differ, far)
-            else:
-                assert differ == 0
+            assert picture_kept == picture_values
             assert bytes_values >= least * bytes_kept, (bytes_values, bytes_kept)
 
 
@@ -4004,16 +3433,14 @@ def test_a_translucent_solid_back_faces_first():
     side, depth write off. Each of an icosahedron's 20 faces is on one side
     or the other, and each side covers the ball's outline exactly once: every pixel
     of it is read for blending twice, and is neither the ground's colour nor
-    the glass's own. As vertices and as indices (where the FPGA culls by
-    winding) it is the same picture."""
+    the glass's own. With vertices that the faces share and without it is the same picture."""
     import collections
     W, H = 96, 72
     pictures = []
-    for way in ("unindexed", "indexed"):
+    for way in (OneByOne, BufferRaster):
         mem = CountingMemory()
         model = rm.RasterModel(mem, W * H)
-        r = raster.Raster(ModelLink(model), 0, W, H)
-        r.send_as(way)
+        r = way(ModelLink(model), 0, W, H)
         r.clear_depth()
         ground = raster_color(200, 40, 40)
         r.triangle((0, 0, 65000), (2 * W, 0, 65000), (0, 2 * H, 65000), color=ground)      # the whole surface, far away
@@ -4256,7 +3683,6 @@ def test_mip_levels_of_a_texture_with_alpha():
 
 
 
-@once
 @pytest.mark.parametrize("clip", [True, False])
 def test_the_corridor_with_light_maps_in_two_passes(clip):
     """sw/host/corridor.py on the model: the walls cover every pixel once, the
@@ -4343,8 +3769,7 @@ def test_the_second_texture_is_drawn_as_the_first_would_be(persp):
     """Over a white first texture, which leaves of the product only the
     second: each colour as when that is drawn alone, with its own size,
     format, filtering, clamping, mip levels, trilinear filtering, LOD bias
-    and fixed level, whatever the first one's are. (Edge parameters and
-    gradients have no triangle LOD for it: there only a fixed level.)"""
+    and fixed level, whatever the first one's are."""
     rng = random.Random(511 + persp)
     drawn, levels_seen = 0, set()
     for n in range(60):
@@ -4357,8 +3782,6 @@ def test_the_second_texture_is_drawn_as_the_first_would_be(persp):
             link.mem_write(0x20000, [0xFFFF] * 0x600)
             levels, trilinear = again.random() < 0.8, again.random() < 0.5
             fixed = again.choice([None, None, 0, 1.5, 3])
-            if FORMAT == "pc_setup" and fixed is None:
-                levels = False
             bias, other = again.choice([0, 0, -1, 2.25]), dict(bias=again.choice([0, 3]), level=again.choice([None, 2.5]))
             r.clear_depth()
             given = dict(size=(1 << nu, 1 << nv), filter=again.random() < 0.6, format=again.choice(raster.TEX_FORMATS),
@@ -4390,10 +3813,9 @@ def test_the_second_texture_is_drawn_as_the_first_would_be(persp):
             ways.append({at: mem.get(at, 0) for at in range(40 * 30)})
             drawn += second and model.counters[rm.WRITTEN]
         assert ways[0] == ways[1], n
-    assert drawn > 15000 and levels_seen >= (set(range(4)) if FORMAT == "pc_setup" else set(range(7)))
+    assert drawn > 15000 and levels_seen >= set(range(7))
 
 
-@once
 def test_the_product_of_two_textures():
     """Every 16-bit part of the one with every part of the other, combined in
     each of the four ways; then the pixel's colour; and the alpha is the first one's."""
@@ -4432,35 +3854,9 @@ def test_the_product_of_two_textures():
         assert (model.counters[rm.WRITTEN] - before == 64 * 64) == passes
 
 
-@once
-def test_the_lists_words_with_two_textures():
-    """The places that the words go to, one after the other, written out by
-    hand; the words that a vertex has in the vertex buffer; and the lists
-    with one texture end where they did."""
-    run = lambda *ends: [place for first, last in ends for place in range(first, last + 1)]  # noqa: E731
-    shade, persp, mip = rm.MODE_SHADE, rm.MODE_PERSP, rm.MODE_MIP
-    want = {
-        (0, 0): run((0, 24), (43, 54), (62, 73)),
-        (0, mip): run((0, 24), (43, 54), (61, 73)),
-        (0, persp): run((0, 24), (43, 60), (62, 73)),
-        (0, shade | persp | mip): run((0, 73)),
-        (rm.MODE_SETUP, 0): run((0, 5), (19, 21), (43, 54), (62, 73)),
-        (rm.MODE_SETUP, mip): run((0, 5), (19, 21), (43, 54), (62, 73)),
-        (rm.MODE_SETUP, shade): run((0, 5), (19, 21), (25, 30), (43, 54), (62, 73)),
-        (rm.MODE_SETUP, shade | persp): run((0, 5), (19, 21), (25, 30), (43, 60), (62, 73)),
-        (rm.MODE_SETUP, shade | persp | mip): run((0, 5), (19, 21), (25, 30), (43, 60), (62, 73))}
-    for (setup_bits, attributes), places in want.items():
-        for mode, places in ((setup_bits | attributes | TWO, places),
-                             (setup_bits | attributes | rm.MODE_TEXTURE, [place for place in places if place < 62])):
-            model = rm.RasterModel({})
-            model.write(rm.MODE, mode)
-            seen = []
-            for _ in places:
-                seen.append(model.read(rm.PARAM))
-                model.write(rm.PARAM, 0)
-            assert seen == places and model.read(rm.PARAM) == 0 and rm.list_length(mode) == len(places), hex(mode)
-        # Without texture bit 13 says nothing.
-        assert rm.last_word(setup_bits | attributes | rm.MODE_TWO_TEXTURES) == rm.last_word(setup_bits | attributes)
+def test_a_vertexs_words_with_two_textures():
+    """The places that the words go to, one after the other, written out by hand; and as the library writes them."""
+    shade, persp = rm.MODE_SHADE, rm.MODE_PERSP
     vertices = {0: [0, 1, 2, 5, 6, 7, 8, 11, 12, 13, 14], shade: [0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14],     # VTX-07, VTX-08,
                 persp: [0, 1, 2, *range(5, 15)], shade | persp: list(range(15))}                                #   VTX-09, VTX-10
     for attributes, places in vertices.items():
@@ -4474,12 +3870,11 @@ def test_the_lists_words_with_two_textures():
             assert model.vertices[7 + k] == [kept.get(place, 0) for place in range(16)], attributes
         assert model.read(rm.VTX_ADDR) == 9
         # As the library writes them.
-        vert = raster.make_vertex((-5, 6, 7), (1, 2, 3) if attributes & shade else None, (1.5, -2), 1 << 30 if attributes & persp else None, (-3, 4.25))
-        assert len(raster.vertex_words(vert)) == len(places)
-        assert raster.vertex_words(vert)[-4:] == [0, 0xFFFD, 0x4000, 4]
+        vert = make_vertex((-5, 6, 7), (1, 2, 3) if attributes & shade else None, (1.5, -2), 2 if attributes & persp else None, (-3, 4.25))
+        assert len(vertex_words(vert)) == len(places)
+        assert vertex_words(vert)[-4:] == [0, 0xFFFD, 0x4000, 4]
 
 
-@once
 def test_the_second_textures_registers():
     """What they keep; and a design without a second texture, as the hardware
     once was, has none of it."""
@@ -4488,15 +3883,14 @@ def test_the_second_textures_registers():
         assert model.read(addr) == 0 or addr == rm.MODE
         model.write(addr, value)
         today.write(addr, value)
-    assert model.read(rm.TEX2_BASE) == 0xFFFFC0 and model.read(rm.TEX2_SIZE) == 0x3FF88 and model.read(rm.MODE) == 0x7FFF
-    assert today.read(rm.TEX2_BASE) == today.read(rm.TEX2_SIZE) == 0 and today.read(rm.MODE) == 0x5FFF
-    assert today.read(rm.CAPS) == 2 << 24 | 0x59FF and not {"two_textures", "second_levels", "texture_mix"} & raster.capabilities(ModelLink(today)).has
+    assert model.read(rm.TEX2_BASE) == 0xFFFFC0 and model.read(rm.TEX2_SIZE) == 0x3FF88 and model.read(rm.MODE) == 0x77FF
+    assert today.read(rm.TEX2_BASE) == today.read(rm.TEX2_SIZE) == 0 and today.read(rm.MODE) == 0x57FF
+    assert today.read(rm.CAPS) == 3 << 24 | 0x59FF and not {"two_textures", "second_levels", "texture_mix"} & raster.capabilities(ModelLink(today)).has
     assert model.read(rm.TEX_SIZE) == model.read(rm.TEX_BASE) == 0 and model.read(0x74) == 0
     model.write(rm.TEX_SIZE, 0x166)
     assert model.read(rm.TEX2_SIZE) == 0x3FF88
 
 
-@once
 def test_the_split_texture_cache():
     """With two textures each has half of the cache: a block of the one
     never throws out one of the other, two that share a place in a half do
@@ -4522,8 +3916,7 @@ def test_the_split_texture_cache():
     # On pixels: the two textures' blocks have the same place in the memory's order. One word a texel: no filter.
     mem = CountingMemory()
     model = Noting(mem)
-    r = raster.Raster(ModelLink(model), 0, 64, 48)
-    r.send_as(FORMAT)
+    r = BufferRaster(ModelLink(model), 0, 64, 48)
     square = ((0, 0, 0), (8, 0, 0), (0, 8, 0))
     uvs = [(0, 0), (8, 0), (0, 8)]
     r.texture(0x40000, 8, levels=True, filter=True)
@@ -4552,7 +3945,7 @@ def test_the_second_textures_own_level():
     """Which level each texture is drawn from, where the two are not alike: the
     second one fine and the first one coarse and the other way round, only
     one of them with levels, and mip levels off for both. Each level is of one
-    colour. In a list of edge parameters and gradients the second one stays at level 0."""
+    colour."""
     def drawn_from(fine, fine2, levels, levels2, persp, **mip):
         mem, model, link, r = setup(40, 40)
         seen = set()
@@ -4566,16 +3959,15 @@ def test_the_second_textures_own_level():
                    uvs2=[(0, 0), (32 * fine2, 0), (0, 32 * fine2)], ws=[5, 5, 5] if persp else None)
         return {level for second, level in seen if not second}, {level for second, level in seen if second}
 
-    pc = FORMAT == "pc_setup"
     for persp in (False, True):
-        assert drawn_from(1, 8, True, True, persp) == ({0}, {0 if pc else 3})
+        assert drawn_from(1, 8, True, True, persp) == ({0}, {3})
         assert drawn_from(8, 1, True, True, persp) == ({3}, {0})
-        assert drawn_from(4, 16, False, True, persp) == ({0}, {0 if pc else 4})
+        assert drawn_from(4, 16, False, True, persp) == ({0}, {4})
         assert drawn_from(4, 16, True, False, persp) == ({2}, {0})
         assert drawn_from(4, 16, True, True, persp, on=False) == ({0}, {0})
-        assert drawn_from(4, 4, True, True, persp, bias=1, bias2=-1) == ({3}, {0 if pc else 1})
+        assert drawn_from(4, 4, True, True, persp, bias=1, bias2=-1) == ({3}, {1})
         assert drawn_from(4, 4, True, True, persp, bias=1, level2=5) == ({3}, {5})
-        assert drawn_from(4, 4, True, True, persp, level=6) == ({6}, {0 if pc else 2})
+        assert drawn_from(4, 4, True, True, persp, level=6) == ({6}, {2})
 
 
 @pytest.mark.parametrize("combine", raster.COMBINES)
@@ -4606,24 +3998,20 @@ def test_the_second_textures_levels_and_the_combine_mode(combine):
     assert pictures[2][0] == gfx.rgb(*want)
 
 
-@once
-def test_the_second_triangle_lod_is_not_left_over():
-    """Edge parameters and gradients after a triangle set up in the FPGA: the
-    second texture is at level 0 again, not at that triangle's level."""
+def test_a_fixed_level_is_not_left_over():
+    """A triangle after one with another level for its second texture is at its own."""
     mem, model, link, r = setup(40, 40)
     seen, texel = set(), model.texel
     model.texel = lambda u, v, level=0, second=False: second and seen.add(level) or texel(u, v, level, second)
     r.texture(0x4000, 64, levels=True)
     r.texture2(0x8000, 64, levels=True)
-    for way, level in (("unindexed", 3), ("pc_setup", 0), ("indexed", 3), ("pc_setup", 0)):
-        r.send_as(way)
+    for reach, level in ((256, 3), (32, 0), (128, 2), (256, 3)):
         r.clear_depth()
         seen.clear()
-        r.triangle((0, 0, 0), (32, 0, 0), (0, 32, 0), uvs=[(0, 0), (32, 0), (0, 32)], uvs2=[(0, 0), (256, 0), (0, 256)])
-        assert seen == {level}, way
+        r.triangle((0, 0, 0), (32, 0, 0), (0, 32, 0), uvs=[(0, 0), (32, 0), (0, 32)], uvs2=[(0, 0), (reach, 0), (0, reach)])
+        assert seen == {level}, reach
 
 
-@once
 def test_a_design_without_the_second_textures_levels():
     """The library asks once, and leaves the levels away."""
     mem, model, link, r = setup()
@@ -4680,7 +4068,6 @@ def test_two_textures_and_the_library():
     assert textures.crowded and textures.blocks <= 1024
 
 
-@once
 @pytest.mark.parametrize("fetches", [False, True])
 def test_the_corridor_in_one_pass(fetches):
     """sw/host/corridor.py with two textures on a pixel. Against its two
@@ -4728,24 +4115,16 @@ def test_the_corridor_in_one_pass(fetches):
 
 
 # ---- vertex alpha (docs/vertex-alpha.md) ----------------------------------------
-# Not in the format "pc_setup", which has no words for it: these go through
-# the other two by themselves.
-SETUP_FORMATS = FORMATS[1:]
-
-
-def alpha_setup(fmt, width=48, height=40, **more):
+def alpha_setup(width=48, height=40, **more):
     mem = CountingMemory()
     model = rm.RasterModel(mem, **more)
     link = ModelLink(model)
     r = BufferRaster(link, 0, width, height)
-    r.send_as(fmt)
     r.depth(test=False, write=False)
     return mem, model, link, r
 
 
-@once
-@pytest.mark.parametrize("fmt", SETUP_FORMATS)
-def test_vertex_alpha_follows_the_plane(fmt):
+def test_vertex_alpha_follows_the_plane():
     """Seen through the alpha test, which is all about the alpha: with the
     reference value n and "gequal" those pixels are drawn at which the plane
     through the three vertices' alphas, to the nearest whole number, is n or
@@ -4753,7 +4132,7 @@ def test_vertex_alpha_follows_the_plane(fmt):
     rng = random.Random(601)
     drawn = left_out = 0
     for n in range(40):
-        mem, model, link, r = alpha_setup(fmt)
+        mem, model, link, r = alpha_setup()
         tri = [(rng.uniform(-10, 58), rng.uniform(-10, 50), 100) for _ in range(3)]
         a, b, c = (sub(vertex) for vertex in tri)
         longest = max(math.dist(p[:2], q[:2]) for p, q in ((a, b), (b, c), (c, a)))
@@ -4774,13 +4153,11 @@ def test_vertex_alpha_follows_the_plane(fmt):
     assert drawn > 5000 and left_out > 5000
 
 
-@once
-@pytest.mark.parametrize("fmt", SETUP_FORMATS)
-def test_the_product_of_three_alphas(fmt):
+def test_the_product_of_three_alphas():
     """The constant alpha, the vertices' and the texture's: 255 of any of
     them leaves the product of the others, 0 of any makes it 0, and it is at
     most 2 below the exact product. The vertices' colour is not touched by it."""
-    mem, model, link, r = alpha_setup(fmt, 16, 2)
+    mem, model, link, r = alpha_setup(16, 2)
     textures = raster.Textures(r, 0x4000)
     row = [raster.argb4444(255, 255, 255, 17 * a) for a in range(16)]
     texture = textures.add([row, row], levels=False, format="argb4444")
@@ -4805,20 +4182,18 @@ def test_the_product_of_three_alphas(fmt):
                     assert mem[x] == rm.to565(*want, 0, 0, False), (constant, vertex, textured, x)
 
 
-@once
-@pytest.mark.parametrize("fmt", SETUP_FORMATS)
 @pytest.mark.parametrize("combine", (None,) + raster.COMBINES)
-def test_one_alpha_at_all_vertices_is_a_constant_alpha(fmt, combine):
+def test_one_alpha_at_all_vertices_is_a_constant_alpha(combine):
     """In every state there is, with none, one or two textures in each combine
     mode: colour for colour and depth for depth. With 255 that is the
     picture without vertex alpha."""
-    rng = random.Random(f"{fmt} {combine}")
+    rng = random.Random(f"{combine}")
     drawn = 0
     for n in range(40):
         seed, ways, vertex = rng.getrandbits(32), [], rng.choice([255, 255, 0, rng.randrange(256)])
         for at_vertices in (False, True):
             again = random.Random(seed)
-            mem, model, link, r = alpha_setup(fmt, 40, 30)
+            mem, model, link, r = alpha_setup(40, 30)
             put_random_texels(link.mem_write, again, 0x4000, 5, 4, levels=True)
             link.mem_write(0, [again.getrandbits(16) for _ in range(40 * 30)])
             r.clear_depth(0x8000)
@@ -4845,14 +4220,12 @@ def test_one_alpha_at_all_vertices_is_a_constant_alpha(fmt, combine):
     assert drawn > 5000
 
 
-@once
 def test_where_there_is_no_vertex_alpha():
-    """The mode bit alone does nothing: not without shading, not in a list
-    of gradients, also right after a triangle that had alpha; and not in a
+    """The mode bit alone does nothing without shading, also right after a triangle that had alpha; and not in a
     design without it, which draws such vertices opaque."""
     tri = [(0, 0, 0), (40, 0, 0), (0, 30, 0)]
     clear, solid = [(9, 200, 30, 0)] * 3, [(9, 200, 30)] * 3
-    mem, model, link, r = alpha_setup("unindexed")
+    mem, model, link, r = alpha_setup()
     r.alpha_test("gequal", 255)
 
     def pixels(draw):
@@ -4863,50 +4236,38 @@ def test_where_there_is_no_vertex_alpha():
     whole = pixels(lambda: r.triangle(*tri, colors=solid))
     assert whole > 500 and pixels(lambda: r.triangle(*tri, colors=clear)) == 0
     assert model.mode & rm.MODE_VERTEX_ALPHA
-    # A list of gradients with the bit on, straight to the register.
-    words = raster.triangle_words(*(sub(vertex) for vertex in tri), colors=solid)
-
-    def gradients():
-        link.write(raster.RAST_MODE, rm.MODE_SHADE | rm.MODE_VERTEX_ALPHA)
-        link.write_block(raster.RAST_PARAM, words)
-    assert pixels(gradients) == whole
 
     def unshaded():
-        link.write(raster.RAST_MODE, rm.MODE_SETUP | rm.MODE_VERTEX_ALPHA)
-        link.write_block(raster.RAST_PARAM, raster.triangle_words(*(sub(vertex) for vertex in tri), fpga_setup=True))
+        r.load_vertices(0, tri)
+        link.write(raster.RAST_MODE, rm.MODE_VERTEX_ALPHA)
+        for index in (rm.INDEX_RESTART, 1, 2):
+            link.write(raster.RAST_INDEX, index)
     assert pixels(unshaded) == whole
     # A design from before it.
-    for fmt in SETUP_FORMATS:
-        mem, model, link, r = alpha_setup(fmt, vertex_alpha=False, color_combine=False, texture_mix=False)
-        assert model.read(rm.CAPS) == 0x020047FF and not raster.has_vertex_alpha(link)
-        r.alpha_test("gequal", 255)
-        assert pixels(lambda: r.triangle(*tri, colors=clear)) == whole and not model.read(rm.MODE) & rm.MODE_VERTEX_ALPHA
+    mem, model, link, r = alpha_setup(vertex_alpha=False, color_combine=False, texture_mix=False)
+    assert model.read(rm.CAPS) == 0x030047FF and not raster.has_vertex_alpha(link)
+    r.alpha_test("gequal", 255)
+    assert pixels(lambda: r.triangle(*tri, colors=clear)) == whole and not model.read(rm.MODE) & rm.MODE_VERTEX_ALPHA
 
 
-@once
 def test_vertex_alpha_and_the_library():
     """The words, what is refused, what vertices of both kinds make, and that
     mip levels are drawn as ever afterwards."""
-    vert = raster.make_vertex((1, 2, 3), (0x12, 0x34, 0x56, 0x78))
-    assert raster.vertex_words(vert)[3:] == [0x1234, 0x7856]
-    assert raster.vertex_words(raster.make_vertex((1, 2, 3), (0x12, 0x34, 0x56)))[3:] == [0x1234, 0x0056]
+    vert = make_vertex((1, 2, 3), (0x12, 0x34, 0x56, 0x78))
+    assert vertex_words(vert)[3:] == [0x1234, 0x7856]
+    assert vertex_words(make_vertex((1, 2, 3), (0x12, 0x34, 0x56)))[3:] == [0x1234, 0x0056]
     tri = [(0, 0, 0), (40, 0, 0), (0, 30, 0)]
     with_alpha, without = [(9, 200, 30, 7)] * 3, [(9, 200, 30)] * 3
-    for fmt in FORMATS:
-        mem, model, link, r = alpha_setup(fmt)
-        for wrong in (with_alpha[:2] + without[:1], [(1, 2, 3, 256)] * 3, [(1, 2, 3, -1)] * 3, [(1, 2)] * 3):
-            with pytest.raises(ValueError):
-                r.triangle(*tri, colors=wrong)
-            with pytest.raises(ValueError):
-                r.load_vertices(0, tri, colors=wrong)
-        if fmt == "pc_setup":
-            with pytest.raises(ValueError, match="pc_setup"):
-                r.triangle(*tri, colors=with_alpha)
-            continue
-        assert r.triangle(*tri, colors=with_alpha) and model.mode & rm.MODE_VERTEX_ALPHA
-        assert r.triangle(*tri, colors=without) and not model.mode & rm.MODE_VERTEX_ALPHA
-        assert r.triangle(*tri, colors=with_alpha) and r.triangle(*tri) and not model.mode & (rm.MODE_VERTEX_ALPHA | rm.MODE_SHADE)
-    # Indexed: the alpha counts if every vertex that is used has one.
+    mem, model, link, r = alpha_setup()
+    for wrong in (with_alpha[:2] + without[:1], [(1, 2, 3, 256)] * 3, [(1, 2, 3, -1)] * 3, [(1, 2)] * 3):
+        with pytest.raises(ValueError):
+            r.triangle(*tri, colors=wrong)
+        with pytest.raises(ValueError):
+            r.load_vertices(0, tri, colors=wrong)
+    assert r.triangle(*tri, colors=with_alpha) and model.mode & rm.MODE_VERTEX_ALPHA
+    assert r.triangle(*tri, colors=without) and not model.mode & rm.MODE_VERTEX_ALPHA
+    assert r.triangle(*tri, colors=with_alpha) and r.triangle(*tri) and not model.mode & (rm.MODE_VERTEX_ALPHA | rm.MODE_SHADE)
+    # The alpha counts if every vertex that is used has one.
     r.load_vertices(0, tri, colors=with_alpha)
     r.load_vertices(3, tri, colors=without)
     for indices, on in (((0, 1, 2), True), ((0, 1, 5), False), ((3, 4, 5), False)):
@@ -4915,7 +4276,7 @@ def test_vertex_alpha_and_the_library():
     # A texture's mip levels, drawn right after vertices with an alpha of 0.
     levels = []
     for before in (None, [(9, 200, 30, 0)] * 3):
-        mem, model, link, r = alpha_setup("indexed")
+        mem, model, link, r = alpha_setup()
         texture = raster.Textures(r, 0x4000).room(8)
         link.mem_write(texture.base, range(0, 64 * 999, 999))
         if before:
@@ -4948,7 +4309,6 @@ def as565(parts):
     return (red >> 3) << 11 | (green >> 2) << 5 | blue >> 3
 
 
-@once
 def test_the_colour_combine_modes():
     """Every part that a texel can have with 30 of a vertex colour, in each
     mode; in decal with each of the 16 alphas. And what the modes leave as it
@@ -4956,7 +4316,7 @@ def test_the_colour_combine_modes():
     assert tuple(COLOR_WAYS) == raster.COLOR_COMBINES
     colours = [0, 1, 2, 7, 8, 63, 64, 100, 126, 127, 128, 129, 130, 191, 192, 200, 247, 248, 253, 254, 255, *range(20, 56, 4)]
     # Opaque texels of 5 and 6 bits a part: u goes through them.
-    mem, model, link, r = alpha_setup("unindexed", 64, 1)
+    mem, model, link, r = alpha_setup(64, 1)
     link.mem_write(0x4000, raster.texture_words([[(x >> 1) << 11 | x << 5 | x >> 1 for x in range(64)]] * 64, levels=False))
     r.texture(0x4000, 64, filter=False)
     for mode, way in COLOR_WAYS.items():
@@ -4968,7 +4328,7 @@ def test_the_colour_combine_modes():
                 texel = ((x >> 1) << 3 | x >> 3, x << 2 | x >> 4, (x >> 1) << 3 | x >> 3)
                 assert mem[x] == as565([way(t, c, 255) for t, c in zip(texel, own)]), (mode, x, own)
     # Decal: 16 alphas by 16 greys.
-    mem, model, link, r = alpha_setup("unindexed", 16, 16)
+    mem, model, link, r = alpha_setup(16, 16)
     link.mem_write(0x4000, raster.texture_words([[a << 12 | grey << 8 | (15 - grey) << 4 | grey for grey in range(16)] for a in range(16)], levels=False,
                                                 format="argb4444"))
     r.texture(0x4000, 16, filter=False, format="argb4444")
@@ -4989,13 +4349,12 @@ def test_the_colour_combine_modes():
         assert COLOR_WAYS["modulate2x"](part, 127, 0) == part
 
 
-@once
 @pytest.mark.parametrize("mode", raster.COLOR_COMBINES)
 def test_the_colour_combine_mode_after_two_textures(mode):
     """In every combine mode of the two textures: first those two, then the
     triangle's colour, and decal goes by the first texture's alpha."""
     rng = random.Random(f"two and {mode}")
-    mem, model, link, r = alpha_setup("indexed", 8, 8)
+    mem, model, link, r = alpha_setup(8, 8)
     r.color_combine(mode)
     decided = 0
     for combine in raster.COMBINES:
@@ -5015,21 +4374,19 @@ def test_the_colour_combine_mode_after_two_textures(mode):
     assert decided > 150 or mode != "decal"
 
 
-@once
-@pytest.mark.parametrize("fmt", SETUP_FORMATS)
 @pytest.mark.parametrize("mode", raster.COLOR_COMBINES)
-def test_an_alpha_left_out_is_an_alpha_of_255(fmt, mode):
+def test_an_alpha_left_out_is_an_alpha_of_255(mode):
     """In random states, with one and two textures. The vertices' alpha left
     out: the picture is that of vertices without. The texture's: that of the
     same texture with all its texels opaque (but for decal, whose colour goes
     by it; there it is the alpha test that sees it, in the next test)."""
-    rng = random.Random(f"{fmt} {mode} left out")
+    rng = random.Random(f"{mode} left out")
     drawn = 0
     for n in range(40):
         seed, ways, no_texture = rng.getrandbits(32), [], mode != "decal" and n % 2
         for left_out in (True, False):
             again = random.Random(seed)
-            mem, model, link, r = alpha_setup(fmt, 40, 30)
+            mem, model, link, r = alpha_setup(40, 30)
             texels = [again.getrandbits(16) for _ in range(1024)]
             link.mem_write(0x4000, [texel | 0xF000 for texel in texels] if no_texture and not left_out else texels)
             link.mem_write(0x8000, [again.getrandbits(16) for _ in range(1024)])
@@ -5057,11 +4414,10 @@ def test_an_alpha_left_out_is_an_alpha_of_255(fmt, mode):
     assert drawn > 5000
 
 
-@once
 def test_the_pixels_alpha_with_each_alpha_left_out():
     """All four ways, seen through the alpha test, in every mode: it is the
     product of those that are left. And without texture only the vertices' bit counts, and no mode."""
-    mem, model, link, r = alpha_setup("indexed", 8, 8)
+    mem, model, link, r = alpha_setup(8, 8)
     link.mem_write(0x4000, [0x9A53])
     r.texture(0x4000, 1, format="argb4444", filter=False)
     r.blend(False, 200)
@@ -5083,7 +4439,6 @@ def test_the_pixels_alpha_with_each_alpha_left_out():
                         assert textured or not passes or mem[0] == as565((90, 180, 33))
 
 
-@once
 def test_the_colour_combine_register():
     """What it keeps, what 5 to 7 are, a design without it, what the library
     writes and refuses; and mip levels are drawn as ever while a mode is on."""
@@ -5092,11 +4447,11 @@ def test_the_colour_combine_register():
         assert unit.read(rm.COMBINE) == 0
         unit.write(rm.COMBINE, 0xFFFFFFFF)
         assert unit.read(rm.COMBINE) == kept and unit.read(rm.TEX_LOD) == unit.read(rm.TEX2_SIZE) == unit.read(rm.TEX_SIZE) == 0
-    assert before.read(rm.CAPS) == 0x02004FFF and not raster.has_color_combine(ModelLink(before))
+    assert before.read(rm.CAPS) == 0x03004FFF and not raster.has_color_combine(ModelLink(before))
     model.write(rm.TEX_LOD, 0xFFFFFFFF)
     assert model.read(rm.COMBINE) == 0x37
 
-    mem, model, link, r = alpha_setup("indexed", 8, 8)
+    mem, model, link, r = alpha_setup(8, 8)
     assert model.read(rm.COMBINE) == 0 and (rm.COMBINE, 0) in link.sent       # whatever a program before left there
     for number, mode in enumerate(raster.COLOR_COMBINES):
         r.color_combine(mode)
@@ -5117,7 +4472,7 @@ def test_the_colour_combine_register():
 
     levels = []
     for mode in (None,) + raster.COLOR_COMBINES:
-        mem, model, link, r = alpha_setup("indexed")
+        mem, model, link, r = alpha_setup()
         texture = raster.Textures(r, 0x4000).room(8)
         link.mem_write(texture.base, range(0, 64 * 999, 999))
         if mode:
@@ -5143,12 +4498,11 @@ def as4444(word):
     return [17 * (word >> at & 15) for at in (8, 4, 0)], 17 * (word >> 12)
 
 
-@once
 def test_two_textures_mixed_by_the_vertices_alpha():
     """All 256 alphas, with 64 greys of the first texture against as many of the
     second: exact at both ends, never outside of the two, and never back."""
     assert raster.TEXTURE_COMBINES == raster.COMBINES + ("mix_vertex_alpha", "mix_texture_alpha")
-    mem, model, link, r = alpha_setup("indexed", 64, 1)
+    mem, model, link, r = alpha_setup(64, 1)
     grey = lambda n: ((n >> 1) << 3 | n >> 3, n << 2 | n >> 4, (n >> 1) << 3 | n >> 3)  # noqa: E731
     for turn in (5, 23, 37):
         there = [(x * turn + 11) % 64 for x in range(64)]
@@ -5171,12 +4525,11 @@ def test_two_textures_mixed_by_the_vertices_alpha():
             before = now
 
 
-@once
 def test_two_textures_mixed_by_the_second_ones_alpha():
     """Every alpha and grey of a texel with 4 bits a part, on 40 colours. The pixel's
     alpha stays the first texture's: the alpha test sees no other."""
     rng = random.Random(701)
-    mem, model, link, r = alpha_setup("indexed", 16, 16)
+    mem, model, link, r = alpha_setup(16, 16)
     link.mem_write(0x8000, raster.texture_words([[a << 12 | g << 8 | (15 - g) << 4 | g for g in range(16)] for a in range(16)], levels=False,
                                                 format="argb4444"))
     r.texture2(0x8000, 16, filter=False, format="argb4444", combine="mix_texture_alpha")
@@ -5198,9 +4551,7 @@ def test_two_textures_mixed_by_the_second_ones_alpha():
                     assert mem[a * 16 + g] == (as565(want) if passes else None), (first, a, g, ref)
 
 
-@once
-@pytest.mark.parametrize("fmt", SETUP_FORMATS)
-def test_the_mix_follows_the_vertices_alpha(fmt):
+def test_the_mix_follows_the_vertices_alpha():
     """From a black texture to a white one: how bright a pixel is says which
     alpha it had, and that is the plane's through the three vertices, to the nearest
     whole number. The plane is worked out exactly here."""
@@ -5208,7 +4559,7 @@ def test_the_mix_follows_the_vertices_alpha(fmt):
     seen = set()
     count = 0
     for n in range(60):
-        mem, model, link, r = alpha_setup(fmt)
+        mem, model, link, r = alpha_setup()
         r.dither(False)
         link.mem_write(0x4000, [0x0000])
         link.mem_write(0x8000, [0xFFFF])
@@ -5229,13 +4580,12 @@ def test_the_mix_follows_the_vertices_alpha(fmt):
     assert count > 8000 and len(seen) == 64
 
 
-@once
 @pytest.mark.parametrize("mode", raster.COLOR_COMBINES)
 def test_the_colour_combine_mode_after_a_mix(mode):
     """First the mix, then the triangle's colour; decal by the first texture's alpha,
     also where the mix is by the second's."""
     rng = random.Random(f"mix and {mode}")
-    mem, model, link, r = alpha_setup("indexed", 8, 8)
+    mem, model, link, r = alpha_setup(8, 8)
     r.color_combine(mode)
     for combine in MIXES:
         decided = 0
@@ -5262,7 +4612,7 @@ def test_a_mix_by_the_second_textures_alpha_is_a_decal():
     """In random states, whatever the second texture's format, filtering and
     levels: over a first texture of one colour it is what the same texture alone is as a
     decal on that colour. So the second one's alpha is filtered as the first one's."""
-    rng = random.Random(f"decal {FORMAT}")
+    rng = random.Random("decal")
     drawn, pictures = 0, set()
     for n in range(60):
         seed, ways = rng.getrandbits(32), []
@@ -5273,7 +4623,7 @@ def test_a_mix_by_the_second_textures_alpha_is_a_decal():
             link.mem_write(0, [again.getrandbits(16) for _ in range(40 * 30)])
             link.mem_write(0x4000, [colour] * 64)
             put_random_texels(link.mem_write, again, 0x8000, 5, 4, levels=True)
-            levels = again.random() < 0.7 and FORMAT != "pc_setup"         # (which has no triangle LOD for a second texture)
+            levels = again.random() < 0.7
             look = dict(filter=again.random() < 0.6, levels=levels, format=fmt, clamp=again.random() < 0.3)
             trilinear, bias, under = again.random() < 0.5, again.choice([0, 0, -1, 1.5]), again.random() < 0.5
             put_random_state(r, again)
@@ -5304,7 +4654,7 @@ def test_where_a_mix_has_no_alpha_to_go_by():
     """That is an alpha of 255: vertices without one, and a second texture whose
     format has none. The second texture is then all there is to see; and with no
     second texture on a triangle, the mode is nothing to it."""
-    rng = random.Random(f"no alpha {FORMAT}")
+    rng = random.Random("no alpha")
     for n in range(24):
         seed, ways = rng.getrandbits(32), []
         by_vertices = n % 2 == 0
@@ -5329,18 +4679,16 @@ def test_where_a_mix_has_no_alpha_to_go_by():
         assert ways[0] == ways[1] and ways[2] == ways[3], n
 
 
-@once
-@pytest.mark.parametrize("fmt", SETUP_FORMATS)
-def test_the_mix_goes_by_the_vertices_alpha_alone(fmt):
+def test_the_mix_goes_by_the_vertices_alpha_alone():
     """Not by the constant alpha, and not less when COMBINE leaves the vertices' alpha
     out of the pixel's alpha. That one is what it is without a mix."""
-    rng = random.Random(f"alone {fmt}")
+    rng = random.Random("alone")
     for _ in range(30):
         seed, pictures, passed = rng.getrandbits(32), [], {}
         for constant, vertex_alpha, combine in ((255, True, MIXES[0]), (90, True, MIXES[0]), (255, False, MIXES[0]), (90, True, "add"),
                                                 (90, False, MIXES[0]), (90, False, "add")):
             again = random.Random(seed)
-            mem, model, link, r = alpha_setup(fmt)
+            mem, model, link, r = alpha_setup()
             for at in (0x4000, 0x8000):
                 put_random_texels(link.mem_write, again, at, 3, 3)
             r.texture(0x4000, 8, format="argb4444")
@@ -5368,19 +4716,18 @@ def test_the_mix_goes_by_the_vertices_alpha_alone(fmt):
             assert passed[90, vertex_alpha, MIXES[0]] == passed[90, vertex_alpha, "add"]
 
 
-@once
 def test_the_mixs_register():
     """What is kept; what 6 and 7 are; a design without the mix, and one without a second
     texture; what the library writes and refuses; and mip levels drawn while it is on."""
     model, before, one = rm.CachedRasterModel({}), rm.CachedRasterModel({}, texture_mix=False), rm.CachedRasterModel({}, two_textures=False)
-    for unit, kept, caps in ((model, 0x3FF88, 0x02007FFF), (before, 0x2FF88, 0x02005FFF), (one, 0, 0x020059FF)):
+    for unit, kept, caps in ((model, 0x3FF88, 0x03007FFF), (before, 0x2FF88, 0x03005FFF), (one, 0, 0x030059FF)):
         unit.write(rm.TEX2_SIZE, 0xFFFFFFFF)
         assert unit.read(rm.TEX2_SIZE) == kept and unit.read(rm.CAPS) == caps
         assert raster.has_texture_mix(ModelLink(unit)) == (unit is model)
 
     seen = {}
     for has in (True, False):
-        mem, model, link, r = alpha_setup("indexed", 8, 8, texture_mix=has)
+        mem, model, link, r = alpha_setup(8, 8, texture_mix=has)
         link.mem_write(0x4000, [0x7A53])
         link.mem_write(0x8000, [0xB1C9])
         r.texture(0x4000, 1, format="argb4444", filter=False)
@@ -5404,7 +4751,7 @@ def test_the_mixs_register():
 
     levels = []
     for combine in raster.TEXTURE_COMBINES:
-        mem, model, link, r = alpha_setup("indexed")
+        mem, model, link, r = alpha_setup()
         texture = raster.Textures(r, 0x4000).room(8)
         link.mem_write(texture.base, range(0, 64 * 999, 999))
         r.texture2(0x8000, 8, combine=combine)
@@ -5417,7 +4764,7 @@ def test_the_mixs_register():
 
 def exact_in_perspective(points, near, values, x, y):
     """What `values` at the three vertices are at the centre of pixel x, y, in perspective: a fraction; None outside.
-    `near`: the vertices' 1/w, as whole numbers."""
+    `near`: the vertices' 1/w."""
     p = [sub(vertex)[:2] for vertex in points]
     px, py = 16 * x + 8, 16 * y + 8
     turn = lambda a, b: (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0])  # noqa: E731
@@ -5434,7 +4781,6 @@ def near_whole(exact):
     return {min(max(middle + d, 0), 255) for d in (-1, 0, 1)}
 
 
-@once
 @pytest.mark.parametrize("textured", [False, True])
 @pytest.mark.parametrize("ratio", [1, 3, 40, 4000])
 def test_colour_in_perspective_is_the_exact_one(ratio, textured):
@@ -5447,12 +4793,12 @@ def test_colour_in_perspective_is_the_exact_one(ratio, textured):
         ws = [1.0, float(ratio), rng.uniform(1, ratio)]
         rng.shuffle(ws)
         colours = [[rng.choice([0, 255, rng.randrange(256)]) for _ in range(4)] for _ in range(3)]
-        near = raster.persp_vertices([(0, 0)] * 3, ws)[2]
+        near = [1 / Fraction(w) for w in ws]
         ref = rng.randrange(1, 255)
         more = {"uvs": [(rng.uniform(-9, 9), rng.uniform(-9, 9)) for _ in range(3)]} if textured else {}
         pictures = {}
         for how in ("colour", "alpha", "linear"):
-            mem, model, link, r = alpha_setup("indexed")
+            mem, model, link, r = alpha_setup()
             link.mem_write(0x4000, [0xFFFF])
             r.texture(0x4000, 1, filter=False)
             r.dither(False)
@@ -5483,7 +4829,6 @@ def test_colour_in_perspective_is_the_exact_one(ratio, textured):
     assert off == 0 if ratio == 1 else off > pixels / 4
 
 
-@once
 def test_colour_in_perspective_has_no_seam():
     """A floor of two triangles, cut along the one diagonal or the other: the same colours, to a step; with linear colour
     they are far apart. The mix of two textures by the vertices' alpha goes with it."""
@@ -5493,7 +4838,7 @@ def test_colour_in_perspective_has_no_seam():
     for on in (True, False):
         pictures = []
         for three in (((0, 1, 2), (1, 3, 2)), ((0, 1, 3), (0, 3, 2))):
-            mem, model, link, r = alpha_setup("indexed")
+            mem, model, link, r = alpha_setup()
             link.mem_write(0x4000, [0x0000])
             link.mem_write(0x8000, [0xFFFF])
             r.dither(False)
@@ -5509,7 +4854,6 @@ def test_colour_in_perspective_has_no_seam():
     assert apart[True] <= 1 and apart[False] > 15
 
 
-@once
 def test_colour_in_perspective_stops_at_0_and_255():
     """Where Q has few bits the quotient leaves the range: it is stopped. And white stays white, however far a vertex is."""
     for q in range(1, 3000):
@@ -5522,16 +4866,14 @@ def test_colour_in_perspective_stops_at_0_and_255():
         assert rm.perspective_colour(below, 1 << 28) == 0
     rng = random.Random(77)
     for _ in range(60):
-        mem, model, link, r = alpha_setup("indexed")
+        mem, model, link, r = alpha_setup()
         r.perspective_color()
-        r.near_plane(1.0)
         r.load_vertices(0, [(rng.uniform(-40, 88), rng.uniform(-40, 80), 0) for _ in range(3)], colors=[(255, 255, 255)] * 3,
                         ws=[1, 10 ** rng.uniform(3, 6), 10 ** rng.uniform(0, 6)])
         r.draw_indexed([0, 1, 2])
         assert set(mem.values()) <= {0xFFFF}
 
 
-@once
 def test_one_colour_is_the_same_in_perspective():
     """Three vertices of one colour and alpha: the picture is that of linear colour, to the bit, in random states with one
     texture, two, or none; and so are the depth buffer and the counters. A triangle without colours or distances has no other either."""
@@ -5541,7 +4883,7 @@ def test_one_colour_is_the_same_in_perspective():
         seed, ways = rng.getrandbits(32), []
         for on in (True, False):
             again = random.Random(seed)
-            mem, model, link, r = alpha_setup("indexed", 40, 30)
+            mem, model, link, r = alpha_setup(40, 30)
             for at in (0x4000, 0x8000):
                 link.mem_write(at, [again.getrandbits(16) for _ in range(1024)])
             link.mem_write(0, [again.getrandbits(16) for _ in range(40 * 30)])
@@ -5574,42 +4916,6 @@ def test_one_colour_is_the_same_in_perspective():
     assert drawn > 10000
 
 
-@once
-def test_colour_in_perspective_is_for_indexed_triangles():
-    """A triangle sent on RAST_PARAM is drawn as if mode bit 14 were 0, whatever its words are (colours outside 0 to 255
-    too, whose highest bits are left out), also right after an indexed one that had it."""
-    rng = random.Random(79)
-    drawn = 0
-    for n in range(60):
-        seed, ways = rng.getrandbits(32), []
-        for bit in (0, rm.MODE_PERSP_COLOR):
-            again = random.Random(seed)
-            mem, model, link, r = alpha_setup("indexed", 40, 30)
-            r.perspective_color()
-            r.triangle((0, 0, 0), (30, 3, 0), (4, 25, 0), colors=[(255, 0, 9), (0, 255, 9), (3, 0, 255)], ws=[1, 2, 5])
-            assert model.persp_color
-            r.send_as(FORMATS[n % 2])
-            points = [(again.uniform(-10, 50), again.uniform(-10, 40), 9) for _ in range(3)]
-            uvs = [(again.uniform(-60, 60), again.uniform(-60, 60)) for _ in range(3)]
-            words = raster.triangle_words(*(sub(point) for point in points), colors=[(9, 99, 200)] * 3, uvs=uvs, ws=[1, 3, 9], height=30,
-                                          fpga_setup=bool(n % 2))
-            if words is None:
-                break
-            for at in range(9, 15) if n % 2 else range(25, 43):
-                words[at] = again.getrandbits(16)
-            link.write(raster.RAST_MODE, rm.MODE_SHADE | rm.MODE_PERSP | (rm.MODE_TEXTURE if n % 3 else 0) | (rm.MODE_SETUP if n % 2 else 0)
-                       | (rm.MODE_VERTEX_ALPHA if n % 5 else 0) | bit)
-            mode = model.mode
-            for word in words[:rm.list_length(mode)]:
-                link.write(raster.RAST_PARAM, word)
-            assert model.count == 0 and not model.persp_color
-            ways.append((dict(mem), model.counters))
-            drawn += model.counters[rm.WRITTEN]
-        assert len(ways) < 2 or ways[0] == ways[1], n
-    assert drawn > 10000
-
-
-@once
 def test_the_words_of_a_vertex_with_colour_in_perspective():
     """1/w after the colour where there is no texture, and nothing else changed; also when the mode changes within a vertex."""
     shade, texture, persp, in_persp = rm.MODE_SHADE, rm.MODE_TEXTURE, rm.MODE_PERSP, rm.MODE_PERSP_COLOR
@@ -5636,14 +4942,13 @@ def test_the_words_of_a_vertex_with_colour_in_perspective():
     assert model.vertices[7][9] == 0x1234 and model.read(rm.VTX_ADDR) == 8
 
 
-@once
 def test_what_the_library_does_about_colour_in_perspective():
     """Off at first: nothing that is written changes, and distances without texture are dropped as ever. A design without it
     is sent what it takes. Vertices loaded while it was off, or without distances, are drawn linear."""
     points, colours, ws = [(0, 0, 0), (40, 3, 0), (4, 35, 0)], [(255, 0, 9), (0, 255, 9), (3, 0, 255)], [1, 2, 9]
 
     def draw(before, *more, on=None, has=True, uvs=None, ws=ws):
-        mem, model, link, r = alpha_setup("indexed", perspective_color=has)
+        mem, model, link, r = alpha_setup(perspective_color=has)
         if on is not None:
             assert r.perspective_color(on) == (on and has)
         link.sent.clear()
@@ -5661,24 +4966,14 @@ def test_what_the_library_does_about_colour_in_perspective():
     uvs = [(0, 0), (9, 0), (0, 9)]
     assert len(draw(0, on=True, uvs=uvs)[0]) == len(draw(0, uvs=uvs)[0])                   # with texture a vertex has it already
 
-    # In the other formats a triangle's distances without texture coordinates are dropped, on or off.
-    for fmt in FORMATS[:2]:
-        ways = []
-        for on in (True, False):
-            mem, model, link, r = alpha_setup(fmt)
-            assert r.perspective_color(on) == on
-            r.triangle(*points, colors=colours, ws=ws)
-            ways.append((list(link.sent), dict(mem)))
-        assert ways[0] == ways[1] and ways[0][1]
-
     model = rm.CachedRasterModel({}, perspective_color=False)
     model.write(rm.MODE, 0xFFFFFFFF)
-    assert model.read(rm.MODE) == 0x3FFF and model.read(rm.CAPS) == 0x02003FFF and not raster.has_perspective_color(ModelLink(model))
+    assert model.read(rm.MODE) == 0x37FF and model.read(rm.CAPS) == 0x03003FFF and not raster.has_perspective_color(ModelLink(model))
     assert raster.MODE_PERSP_COLOR == rm.MODE_PERSP_COLOR and raster.has_perspective_color(ModelLink(rm.RasterModel({})))
 
     pictures = []
     for first, then in ((False, True), (True, False), (False, False)):
-        mem, model, link, r = alpha_setup("indexed")
+        mem, model, link, r = alpha_setup()
         r.perspective_color(first)
         r.load_vertices(0, points, colors=colours, ws=ws)
         r.perspective_color(then)

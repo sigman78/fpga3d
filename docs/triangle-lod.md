@@ -1,5 +1,7 @@
 # Mip level selection entirely in the FPGA
 
+*Note of 2026-12-30: with version 3 of the registers every triangle comes from the vertex buffer, and `RAST_PARAM`, `RAST_MODE` bit 11 and the formats `pc_setup` and `unindexed` are gone (`draw-calls.md`, step 2). The FPGA's LOD is the only one now; `sim/models/lod_study.py` runs with the library of commit `7cab9b1`.*
+
 *2026-12-22. GEO-18. Study, design and what was built. Done, and on the board. The numbers of the study
 are from `sim/models/lod_study.py`.*
 

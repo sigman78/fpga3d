@@ -6,10 +6,10 @@ register table is at the top of rtl/rast/rast_regs.sv.
 
 What the hardware draws
 -----------------------
-One thing: a triangle, described by a list of 16-bit parameter words written
-one after the other to the PARAM register; the last one starts the drawing.
-Which words there are depends on the mode: see "The parameter list" below.
-(The PC works the numbers out: sw/host/raster.py.)
+Triangles, whose vertices the PC has written into the vertex buffer and names
+by their indices: see "The vertex buffer" below. Of three vertices the
+hardware makes a list of parameters ("The parameter list"), and the drawing
+goes by that.
 
 A triangle has one long edge, from its top vertex to its bottom vertex (the
 "major" edge), and two short ones on the other side, one after the other
@@ -62,13 +62,14 @@ What the design has
 Three registers say what the design is, so that a program need not try.
 They are read only, and a write to one does nothing.
 
-    CAPS         [31:24] the version: 2. It goes up when a register, a
-                 parameter word or a command changes its meaning, so that
+    CAPS         [31:24] the version: 3. It goes up when a register, a
+                 vertex's word or a command changes its meaning, so that
                  a program written for the version before would draw
                  something else; a new capability alone does not change it.
-                 (2 since mode bit 11 alone turns triangle setup on, and
-                 triangle setup makes the triangle LOD, which was a word
-                 sent with each triangle before.)
+                 (3 since a vertex's 1/w is a floating point number and
+                 all triangles are indexed: the register at 0x10, to which
+                 a triangle's parameters could be written one by one, and mode
+                 bit 11, which said what those were, are gone.)
                  [23:0] a bit for each capability that a design might not
                  have (CAP_...): this model has all of them, unless it is
                  made without the second texture (`two_textures`) or
@@ -111,9 +112,7 @@ in the same way, 255 again standing for 1:
     own   = (constant * (vertices' + 1)) >> 8
     alpha = (own * (texture's + 1)) >> 8           without texture: own
 
-It needs triangle setup: a list of edge parameters and gradients (mode bit 11
-off) has no words for it, and its pixels have 255 there. Without shading the
-mode bit does nothing. (docs/vertex-alpha.md)
+Without shading the mode bit does nothing. (docs/vertex-alpha.md)
 
 The alpha test comes with the depth test, before anything is written. The
 pixel's alpha is compared with the ALPHA_TEST register's reference value
@@ -289,9 +288,7 @@ two: its own level's and then, with trilinear filtering, the next one's).
 The second texture's mip levels (docs/second-texture-mip-levels.md) are
 chosen as the first one's are ("Mip levels" below), by a triangle LOD of its
 own, which triangle setup makes of S2, T2 and Q; TEX_LOD has a LOD bias or a
-fixed level for it. A list of edge parameters and gradients (mode bit 11 off)
-has no word for it: the triangle LOD is then the lowest there is, and the
-level 0, or the fixed one.
+fixed level for it.
 
 Fog
 ---
@@ -358,10 +355,10 @@ triangle, S, T and Q, and every pixel divides:
     u = 4096 * S / Q,  v = 4096 * T / Q   texels
 
 S and T are signed 32-bit numbers and Q an unsigned one. Only the ratios
-count, so the PC is free to scale all three by any one factor per triangle,
-and uses that to make Q large (about 2**31 at the vertex nearest the eye),
-which keeps the division precise. With perspective off (mode bit 6) Q is
-not in the list and is taken as 2**28 everywhere: then u = S / 65536, S is
+count, so all three can be scaled by any one factor per triangle, and
+primitive assembly uses that to make Q large (from 2**30 to 2**31 at the
+vertex nearest the eye), which keeps the division precise. With perspective
+off (mode bit 6) Q is taken as 2**28 everywhere: then u = S / 65536, S is
 plain u in 16.16 fixed point, and the division changes nothing.
 
 The division is done the way the hardware can do it for a pixel every clock
@@ -424,13 +421,12 @@ without its mip levels, the level is 0 whatever the mode.
 
 Triangle setup makes the triangle LOD (`triangle_lod_word` below;
 docs/triangle-lod.md; in the hardware it is rtl/rast/rast_triangle_lod.sv).
-In a list of edge parameters and gradients (mode bit 11 off) it is a word of
-the list. The register TEX_LOD changes the choice:
+The register TEX_LOD changes the choice:
 
     TEX_LOD    [11:0] signed, in sixteenths of a level: the LOD bias, which
                triangle setup adds to the triangle LOD; or, with
                [12] a fixed level: this is the LOD of every pixel, whatever
-               its Q and the triangle LOD, in every kind of list
+               its Q and the triangle LOD
                [27:16], [28] the same two for the second texture
 
 u and v then count in texels of that level: both are shifted right by the
@@ -452,91 +448,8 @@ At the last level, and below level 0, both are the same level and the mean
 is that level's colour. The texels of the own level are asked for first,
 then those of the next (`mip_levels` below).
 
-The parameter list
-------------------
-    0        [0] direction
-    1        first row
-    2, 3     rows along the first short edge; rows along the second
-    4..8     the long edge: x in the first row, step, remainder e, n, d
-    9..13    the first short edge, the same
-    14..18   the second short edge, the same, in its own first row
-    19..24   depth: start, gradient per row, gradient per pixel (two words
-             each, low half first)
-    25..42   red, green, blue, six words each: only with shading on
-    43..54   S, T, six words each: only with texture on. Without
-             perspective they are u and v in 16.16 fixed point
-    55..60   Q, six words: only with texture and perspective on
-    61       the triangle LOD, signed, in sixteenths of a level: only with
-             texture and mip levels on
-    62..73   S2, T2, six words each, as S and T: only with a second texture
-The words that the mode leaves out are not sent: after word 24 comes word 43
-if shading is off and texture on, and after word 54 comes word 61 if
-perspective is off and mip levels on; with a second texture word 62 comes
-after the last of those up to 61 that the mode has. The list ends with the
-last word that the mode has (24, 42, 54, 60, 61 or 73), or any word after
-that one. The PARAM
-register reads as the number of the word that comes next.
-
-The list of three vertices
---------------------------
-(docs/edge-setup.md, docs/attribute-setup.md, and docs/attribute-reciprocal.md
-for the arithmetic; in the hardware it is rtl/rast/rast_edge_setup.sv and
-rtl/rast/rast_attr_setup.sv.)
-
-With mode bit 11 (triangle setup) the list has the triangle's three vertices,
-and the hardware works out the words that the drawing goes by. The list
-begins with the three positions, in place of words 0 to 18; after them comes
-each interpolated attribute as it is at the three vertices.
-
-    0, 1     x and y of the top vertex, in sixteenths of a pixel (signed)
-    2, 3     of the middle vertex
-    4, 5     of the bottom vertex
-    19..21   depth at the top, the middle, the bottom vertex: 0 to 65535
-    25..30   with shading: for each vertex a word with red in its upper
-             half and green in its lower, and a word with blue in its lower
-             half and, with vertex alpha, alpha in its upper (without, that
-             is not looked at); 0 to 255 each
-    43..48   with texture: S at the top, the middle, the bottom vertex,
-             32 bits each, low half first: what the interpolated S is to be
-             there, signed, 16.16 (without perspective: u)
-    49..54   T, the same (without perspective: v)
-    55..60   with texture and perspective: Q, the same but not signed
-    62..67   with a second texture: S2 at the three vertices, as S
-    68..73   T2, the same
-
-After word 5 comes word 19, after word 21 word 25 or 43 or the end, after
-word 30 word 43 or the end; the rest as in the other list, but that word 61
-is never sent. The list ends with the last word that the mode has: 21, 30,
-54, 60 or 73.
-
-Then edge setup makes words 0 to 18 from words 0 to 5 (`edge_setup_words`
-below). The triangle is rejected (nothing is drawn, and no triangle counted)
-if the vertices are not in order from top to bottom (by y; either order for
-two with the same y), if no row's centre is between the top and the bottom
-vertex on the surface, or if the three are on one line (a degenerate
-triangle). The surface's height is the DST_SIZE register's at that moment.
-
-With texture and mip levels on the triangle LOD is made from words 0 to 5
-and 43 to 60, and is word 61 (`triangle_lod_word`).
-
-Attribute setup follows (`attr_setup_words` below). It makes for each
-attribute the six words in its usual place (19 to 24 for depth, and so on),
-which takes the place of what the PC sent there: all per-vertex values are
-read before any of those is written. Alpha, which comes with blue, has its six
-words in places 74 to 79: no list ever sends those. Then the triangle is
-drawn as ever.
-
-An attribute's six words are within the rule of sw/host/raster.py ("How
-precise") for the plane through the three per-vertex values as they were
-sent: they are made of three quotients by the triangle's area, and each
-quotient is the exact one, rounded to the nearest, or the whole number next
-to that towards 0 (the division is a multiplication by the area's
-reciprocal of 34 bits: `attr_setup_words`). Where a word does not fit its
-32 bits (a steep gradient on a narrow triangle), it is the low 32 bits of
-what that arithmetic gives.
-
-The vertex buffer, and indexed triangles
-----------------------------------------
+The vertex buffer
+-----------------
 (docs/vertex-buffer.md.)
 
 The rasteriser has a vertex buffer of 256 vertices, 16 words each:
@@ -547,15 +460,19 @@ The rasteriser has a vertex buffer of 256 vertices, 16 words each:
              half of the next, and alpha in its upper (looked at only with
              vertex alpha on, when the triangle is drawn)
     5..8     u and v in texels: 32 bits each, low half first, signed, 16.16
-    9, 10    1/w: 32 bits, not signed; 2**31 at the nearest distance there
-             is, half of that twice as far
+    9, 10    1/w, low half first: a 32-bit floating point number as every
+             processor has it (IEEE 754: 8 bits of exponent, 23 of the
+             mantissa below its first 1). In any unit: only the ratios of a
+             triangle's three count. Its sign is not looked at; an exponent
+             of 0 is taken for 0, whatever the mantissa, and one of 255 as
+             any other
     11..14   u2 and v2, as u and v
 
     VTX_ADDR   write [7:0]: the index of the vertex whose first word is
                written next. Reads as that index, with the word within the
                vertex in [11:8].
     VTX_DATA   write: the next word of that vertex. Which words a vertex has
-               goes by the mode at each word, like a list's: 0, 1, 2; with
+               goes by the mode at each word: 0, 1, 2; with
                shading 3 and 4; with texture 5 to 8; with texture and
                perspective 9 and 10 (and without texture too, if colour is in
                perspective: see below); with a second texture 11 to 14. After a vertex's last word comes the
@@ -574,20 +491,49 @@ The rasteriser has a vertex buffer of 256 vertices, 16 words each:
                [15], a primitive restart before it. The index that completes
                a triangle starts it.
 
-An indexed triangle is drawn like a list of three vertices, whatever mode
-bit 11 says, and the list is made of its three vertices in the vertex
-buffer (primitive assembly, `assemble` below): the three are sorted from top
-to bottom by y (of two with the same y the one further left is first; two at
-the same place stay in the order their indices came in), and x, y, depth,
-colour, and u and v go to the list's places as they are. In perspective the
-three 1/w are moved left by the same number of bits, as far as the largest
-stays below 2**31, and are Q; S and T are u * Q / 2**28 and v * Q / 2**28,
-rounded to the nearest whole number (halves up), the low 32 bits; S2 and T2
-are made of u2 and v2 the same way.
+A vertex's words are as they were last written, whatever the mode was then;
+what they are before any write is not defined (0 here).
 
-With mode bit 14, and shading and perspective, an indexed triangle's colour
-and alpha are in perspective too (docs/perspective-colour.md), with texture
-or without. Primitive assembly then makes for each of red, green, blue and
+The parameter list
+------------------
+What the drawing goes by: 80 words, of which a triangle has those that the
+mode asks for. First they are what the three vertices have (from top to
+bottom), then what is made of that, in the same places.
+
+    place    at the three vertices                  then
+    0..5     x and y of the top, the middle, the    0 [0] direction; 1 first row; 2, 3 rows along the
+             bottom vertex                          first short edge, rows along the second
+    4..8                                            the long edge: x in the first row, step, remainder e, n, d
+    9..13                                           the first short edge, the same
+    14..18                                          the second, the same, in its own first row
+    19..24   depth, one word each (19..21)          start, gradient per row, gradient per pixel (two
+                                                    words each, low half first)
+    25..42   shading: a word with red in its upper  red, green, blue, six words each like depth
+             half and green in its lower, one with
+             blue in its lower half and alpha in
+             its upper (25..30)
+    43..54   texture: S, then T, 32 bits each, low  S, T, six words each
+             half first, signed, 16.16 (without
+             perspective: u, v)
+    55..60   perspective: Q, the same, not signed   Q, six words
+    61                                              the triangle LOD, signed, in sixteenths of a level: with
+                                                    texture and mip levels
+    62..73   a second texture: S2, T2, as S and T   S2, T2, six words each
+    74..79                                          with vertex alpha: alpha, six words
+
+Primitive assembly (`assemble` below; rtl/rast/rast_prim_assembly.sv) puts
+the vertices there: sorted from top to bottom by y (of two with the same y
+the one further left is first; two at the same place stay in the order their
+indices came in). x, y, depth, colour, and u and v go to the list's places as
+they are. In perspective the three 1/w become Q, whole numbers: the largest
+one's first 1 is at bit 30, and the others are as much smaller as their
+exponents say, bits below 1 dropped (`scaled_q`). S and T are u * Q / 2**28
+and v * Q / 2**28, rounded to the nearest whole number (halves up), the low
+32 bits; S2 and T2 are made of u2 and v2 the same way.
+
+With mode bit 14, and shading and perspective, colour and alpha are in
+perspective too (docs/perspective-colour.md), with texture or without.
+Primitive assembly then makes for each of red, green, blue and
 (with vertex alpha) alpha, c from 0 to 255, a word of 32 bits at each vertex,
 
     C = (c * 2**20 * Q + 2**27) >> 28                  its low 32 bits
@@ -597,12 +543,32 @@ top, the middle and the bottom vertex) and 74 to 79 (alpha); and Q in places
 55 to 60 also where there is no texture. Attribute setup makes gradients of
 them in those same places, without the half that it adds to a linear colour,
 and a pixel's colour is C / Q, divided as S / Q is, to the nearest whole
-number and stopped at 0 and 255 (`perspective_colour`). For a triangle sent
-on PARAM the bit does nothing: its list and its colours are as ever.
+number and stopped at 0 and 255 (`perspective_colour`).
 
-The parameter list is afterwards at its
-first word. A vertex's words are as they were last written, whatever the
-mode was then; what they are before any write is not defined (0 here).
+Edge setup (`edge_setup_words`; docs/edge-setup.md, rtl/rast/rast_edge_setup.sv)
+makes words 0 to 18 from words 0 to 5. The triangle is rejected (nothing is
+drawn, and no triangle counted) if no row's centre is between the top and the
+bottom vertex on the surface, or if the three are on one line (a degenerate
+triangle). The surface's height is the DST_SIZE register's at that moment.
+It is culled, the same way, if it has the winding that PRIM does not want.
+
+With texture and mip levels on the triangle LOD is made from words 0 to 5
+and 43 to 60, and is word 61 (`triangle_lod_word`).
+
+Attribute setup follows (`attr_setup_words`; docs/attribute-setup.md, and
+docs/attribute-reciprocal.md for the arithmetic; rtl/rast/rast_attr_setup.sv).
+It makes for each attribute the six words in its usual place, which takes the
+place of what was there of the vertices: all of that is read before any of
+those is written. Then the triangle is drawn.
+
+An attribute's six words are within a rule ("How precise the hardware has to
+be", sim/models/exact_setup.py) for the plane through the three per-vertex
+values: they are made of three quotients by the triangle's area, and each
+quotient is the exact one, rounded to the nearest, or the whole number next
+to that towards 0 (the division is a multiplication by the area's
+reciprocal of 34 bits: `attr_setup_words`). Where a word does not fit its
+32 bits (a steep gradient on a narrow triangle), it is the low 32 bits of
+what that arithmetic gives.
 """
 
 AW = 24
@@ -614,7 +580,7 @@ DEPTH_WORDS = 320 * 240
 FAR = 0xFFFF             # what a cleared depth buffer holds after reset: the depth clear value then
 
 # Register offsets within the rasteriser's block. Keep in step with rtl/rast/rast_regs.sv.
-CTRL, DST_BASE, DST_SIZE, MODE, PARAM, COLOR, TEX_BASE, TEX_SIZE = 0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C
+CTRL, DST_BASE, DST_SIZE, MODE, COLOR, TEX_BASE, TEX_SIZE = 0x00, 0x04, 0x08, 0x0C, 0x14, 0x18, 0x1C
 TEX_FETCHES = 0x20       # hardware only: blocks of texture fetched from the memory since the last flush
 # Counters, set to 0 by CTRL_ZERO: triangles started; pixels of them on the
 # surface; those written to the memory (the rest failed the depth test);
@@ -627,11 +593,11 @@ LIMITS = 0x6C            # sizes, each as a power of two: [3:0] the largest text
                          #   texture cache keeps, [11:8] the vertices of the vertex buffer, [15:12] the words
                          #   that a texture's address is a multiple of
 DEPTH_WORDS_REG = 0x70   # the words of the depth buffer
-VERSION = 2              # goes up when a register, a parameter word or a command changes its meaning, so that
+VERSION = 3              # goes up when a register, a vertex's word or a command changes its meaning, so that
                          #   a program written for the version before would draw something else
-CAP_EDGE_SETUP = 1 << 0  # MODE bit 11, triangle setup: the edge parameters from the vertex positions,
+CAP_EDGE_SETUP = 1 << 0  # triangle setup (since version 3 every design has it): the edge parameters from the vertex positions,
 CAP_ATTR_SETUP = 1 << 1  #   and the gradients from the attributes as they are at the vertices
-CAP_INDEXED = 1 << 2     # the vertex buffer and indexed triangles, with culling: VTX_ADDR, VTX_DATA, PRIM, INDEX
+CAP_INDEXED = 1 << 2     # (this too) the vertex buffer and indexed triangles, with culling: VTX_ADDR, VTX_DATA, PRIM, INDEX
 CAP_DEPTH_STATE = 1 << 3  # DEPTH: depth compare functions, depth clear value, depth only
 CAP_BLEND = 1 << 4       # BLEND: alpha blending and additive blending
 CAP_ALPHA_TEST = 1 << 5  # ALPHA_TEST, and texel formats with alpha
@@ -643,12 +609,11 @@ TEX_LOD = 0x80           # [11:0] the LOD bias or the fixed level, signed, in si
                          #   [27:16] and [28] the same for the second texture
 LOD_FIXED = 1 << 12
 TEX_LOD_MASK = 0x1FFF1FFF
-LOWEST_LOD = 0x8000      # the triangle LOD where there is none to be had: level 0
 CAP_SECOND_LEVELS = 1 << 10  # TEX2_SIZE bits 8 and 17, TEX_LOD bits 28 to 16: mip levels for the second texture
 CAP_VERTEX_ALPHA = 1 << 11   # MODE bit 12: an alpha at each vertex
 CAP_COLOR_COMBINE = 1 << 12  # COMBINE: how the texture is combined with the pixel's own colour
 CAP_TEXTURE_MIX = 1 << 13    # TEX2_SIZE bit 16: two textures mixed by an alpha
-CAP_PERSP_COLOR = 1 << 14    # MODE bit 14: colour and alpha in perspective, for indexed triangles
+CAP_PERSP_COLOR = 1 << 14    # MODE bit 14: colour and alpha in perspective
 CAPS_ALL = 0x7FFF        # this model has all of them, unless it is made without some of the last six
 COMBINE = 0x84           # [2:0] the colour combine mode, COMBINE_MODULATE to COMBINE_DECAL
 COMBINE_NO_TEX_ALPHA = 1 << 4    #   the texture's alpha is left out of the pixel's
@@ -718,14 +683,13 @@ MODE_MIP = 128
 MODE_MORTON = 256        # the surface is in Morton order, like a texture
 MODE_FOG = 512
 MODE_TRILINEAR = 1024    # with mip levels: trilinear filtering
-MODE_SETUP = 2048        # triangle setup: the list has the three vertices
-MODE_VERTEX_ALPHA = 4096      # with shading and triangle setup: the vertices have an alpha
+MODE_VERTEX_ALPHA = 4096      # with shading: the vertices have an alpha
 MODE_TWO_TEXTURES = 8192      # with texture: a second one
-MODE_PERSP_COLOR = 16384      # with shading and perspective, for indexed triangles: colour and alpha in perspective
-MODE_MASK = 0x7FFF       # the bits that are kept (without a second texture, vertex alpha, or colour in perspective: all but its bit)
+MODE_PERSP_COLOR = 16384      # with shading and perspective: colour and alpha in perspective
+MODE_MASK = 0x77FF       # the bits that are kept (without a second texture, vertex alpha, or colour in perspective: all but its bit)
 TEX_BITS = 8             # the largest texture is 256 x 256
 
-# The parameter words of a triangle, in the order they are written.
+# The places of a triangle's parameters.
 P_FLAGS, P_Y, P_ROWS1, P_ROWS2 = 0, 1, 2, 3
 P_MAJOR, P_MINOR1, P_MINOR2 = 4, 9, 14      # five words each: x, step, e, n, d
 P_Z = 19                                    # six words each: start, row, px; low half first
@@ -733,10 +697,8 @@ P_R, P_G, P_B = 25, 31, 37                  # only with shading on
 P_U, P_V = 43, 49                           # only with texture on: S and T
 P_Q = 55                                    # only with texture and perspective on
 P_LOD = 61                                  # only with texture and mip levels on
-PARAMS = 62                                 # places in the list with one texture
 P_U2, P_V2 = 62, 68                         # only with a second texture: S2 and T2
-PARAMS_TWO = 74                             # places in the list with two
-P_A = 74                                    # alpha's six words: made by attribute setup, never sent
+P_A = 74                                    # only with vertex alpha
 PLACES = 80                                 # all there are
 Q_ONE = 1 << 28                             # the Q of a triangle without perspective
 FLAG_DIR = 1                                # the major edge is the right one: walk to the left
@@ -842,54 +804,13 @@ def two_textures_on(mode):
 
 
 def vertex_alpha_on(mode):
-    """Whether vertices have an alpha, for a triangle that goes through
-    triangle setup."""
+    """Whether vertices have an alpha."""
     return bool(mode & MODE_SHADE and mode & MODE_VERTEX_ALPHA)
 
 
 def persp_color_on(mode):
-    """Whether colour and alpha are in perspective, for an indexed triangle."""
+    """Whether colour and alpha are in perspective."""
     return bool(mode & MODE_SHADE and mode & MODE_PERSP and mode & MODE_PERSP_COLOR)
-
-
-def last_word(mode):
-    """The place of the last parameter word a triangle has in this mode."""
-    if two_textures_on(mode):
-        return P_V2 + 5
-    if mode & MODE_TEXTURE:
-        if mode & MODE_MIP and not mode & MODE_SETUP:
-            return P_LOD
-        return P_Q + 5 if mode & MODE_PERSP else P_V + 5
-    if mode & MODE_SETUP:
-        return P_R + 5 if mode & MODE_SHADE else P_Z + 2
-    return P_B + 5 if mode & MODE_SHADE else P_Z + 5
-
-
-def next_place(count, mode):
-    """The place of the parameter word that comes after the one at `count`,
-    which is not the list's last. (The first of these that holds: the mode
-    may have been changed within a list.)"""
-    vertices = mode & MODE_SETUP
-    if count == 5 and vertices:
-        return P_Z
-    if count == P_Z + 2 and vertices:
-        return P_R if mode & MODE_SHADE else P_U
-    if count == P_R + 5 and vertices:
-        return P_U
-    if count == P_Z + 5 and not mode & MODE_SHADE:
-        return P_U
-    if count == P_V + 5 and not mode & MODE_PERSP or count == P_Q + 5:
-        return P_LOD if mode & MODE_MIP and not vertices else P_U2
-    return count + 1
-
-
-def list_length(mode):
-    """How many parameter words a triangle has in this mode."""
-    texture = ((18 if mode & MODE_PERSP else 12) + (1 if mode & MODE_MIP and not mode & MODE_SETUP else 0)
-               + (12 if two_textures_on(mode) else 0)) if mode & MODE_TEXTURE else 0
-    if mode & MODE_SETUP:
-        return 9 + (6 if mode & MODE_SHADE else 0) + texture
-    return 25 + (18 if mode & MODE_SHADE else 0) + texture
 
 
 def first_row(y):
@@ -934,17 +855,16 @@ def signed32(value):
     return value - (1 << 32) if value & (1 << 31) else value
 
 
-def vertex_attrs(params, mode, persp_color=False):
-    """The interpolated attributes that the mode has, from a list of
-    per-vertex attributes: for each, the place of its six words, what it is
+def vertex_attrs(params, mode):
+    """The interpolated attributes that the mode has, from the parameter list
+    as primitive assembly leaves it: for each, the place of its six words, what it is
     at the top, the middle and the bottom vertex as a whole number of
     1/65536, and whether half a unit is added to where it starts (for depth
     and colour, of which the drawing uses the whole part: see
-    `attr_setup_words`). `persp_color`: the colours are those of an indexed
-    triangle with colour in perspective, 32 bits at each vertex."""
+    `attr_setup_words`)."""
     out = [(P_Z, [word << 16 for word in params[P_Z:P_Z + 3]], True)]
     whole = lambda place: [params[at] | params[at + 1] << 16 for at in range(place, place + 6, 2)]  # noqa: E731
-    if persp_color:
+    if persp_color_on(mode):              # (32 bits at each vertex)
         for place in (P_R, P_G, P_B) + ((P_A,) if vertex_alpha_on(mode) else ()):
             out.append((place, [signed32(value) for value in whole(place)], False))
         if not mode & MODE_TEXTURE:
@@ -1060,8 +980,7 @@ def sort_by_y(xys):
     """Three vertex positions in the order they came in, sorted from top to
     bottom by their y, then from left to right by their x (both signed), two
     at the same place in the order they came in; and whether that changes
-    the winding (an odd number of pairs has changed places). It is the
-    order in which sw/host/raster.py sends a list's vertices."""
+    the winding (an odd number of pairs has changed places)."""
     keys = [(signed16(y), signed16(x)) for x, y in xys]
     order = sorted(range(3), key=lambda i: keys[i])
     swaps = sum(order.index(i) > order.index(j) for i in range(3) for j in range(i + 1, 3))
@@ -1069,19 +988,21 @@ def sort_by_y(xys):
 
 
 def scaled_q(ws):
-    """Q at three vertices from their 1/w: all three moved left by the same
-    number of bits, as far as the largest of them stays below 2**31 (and not
-    at all if one is 2**30 or more)."""
-    most, n = ws[0] | ws[1] | ws[2], 0
-    while n < 30 and not (most << n) & 0xC0000000:
-        n += 1
-    return [(w << n) & M32 for w in ws]
+    """Q at three vertices from their 1/w, each the 32 bits of a floating
+    point number: the 24 bits of its mantissa, with the first 1 at bit 30
+    where the exponent is the largest of the three, and moved to the right
+    by as much as it is less, for the others (31 times at most: then nothing is
+    left). The bits that are moved out are dropped. An exponent of 0 is a Q
+    of 0; the sign is not looked at."""
+    exponents = [w >> 23 & 0xFF for w in ws]
+    most = max(exponents)
+    return [(1 << 30 | (w & 0x7FFFFF) << 7) >> min(most - e, 31) if e else 0 for w, e in zip(ws, exponents)]
 
 
 def assemble(vertices, mode):
-    """Primitive assembly: the words of a list of per-vertex attributes,
-    made of three vertices from the vertex buffer (each its words, as many as
-    the mode has or more, in the order their indices came): {place: word}, and whether
+    """Primitive assembly: the parameter list as it is at first, from three
+    vertices of the vertex buffer (each its words, as many as the mode has
+    or more, in the order their indices came): {place: word}, and whether
     sorting them changed the winding."""
     order, swapped = sort_by_y([(vert[V_X], vert[V_Y]) for vert in vertices])
     vertices = [vertices[i] for i in order]
@@ -1355,7 +1276,7 @@ class RasterModel:
         self.persp_color = False         #   and has its colour (and that alpha) in perspective
         self.tex1, self.tex2 = TextureState(), TextureState()      # the texture, and the second one
         self.tex2_bits = 0               # TEX2_FILTER, TEX2_TRILINEAR, and the combine mode
-        self.second_lod = LOWEST_LOD     # the triangle LOD for the second texture (it is not in the list)
+        self.second_lod = 0              # the triangle LOD for the second texture (it is not in the list)
         self.tex_lod = 0                 # the LOD bias, or a fixed level
         self.mem = mem
         self.rejected = 0                 # triangles rejected by edge setup (no register: for the tests)
@@ -1378,7 +1299,6 @@ class RasterModel:
         self.dst_reads = []              # addresses read for blending, in order
         self.color = 0
         self.params = [0] * PLACES
-        self.count = 0                   # parameter words received
         self.counters = {TRIANGLES: 0, PIXELS: 0, WRITTEN: 0, FETCHED: 0}
         self.fog_color = 0
         self.fog_table = [0] * FOG_ENTRIES
@@ -1388,19 +1308,20 @@ class RasterModel:
         self.indices = []                # indices of the vertices that the next triangle is made with
         self.odd = False                 # a strip's every second triangle has the other winding
 
-    def _setup(self, odd=None):
-        """Triangle setup. The list has its vertex positions in places 0 to
-        5 and then the attributes as they are at the vertices: work out the
-        words that the drawing interpolates with, and draw.
-        `odd`: for an indexed triangle, whether its vertices have the other
-        winding than in the order their indices came."""
+    def _draw_indexed(self, indices, odd):
+        """A triangle: primitive assembly, triangle setup, and the drawing.
+        `odd`: it is a strip's every second one."""
+        self.indexed_count += 1
+        words, swapped = assemble([self.vertices[n] for n in indices], self.mode)
+        for place, word in words.items():
+            self.params[place] = word
         verts = self.params[:6]
         head = edge_setup_words(verts, self.dst_h)
         if head is None:
             self.rejected += 1
             return
-        if odd is not None and self.prim & PRIM_CULL:
-            others = bool(head[P_FLAGS] & FLAG_DIR) != odd        # in the order the indices came: not clockwise
+        if self.prim & PRIM_CULL:
+            others = bool(head[P_FLAGS] & FLAG_DIR) != (odd != swapped)       # in the order the indices came: not clockwise
             if others == bool(self.prim & PRIM_CULL_CCW):
                 self.culled += 1              # (none of words 0 to 18 is in the list, as in the hardware:
                 return                        #  edge setup stops when it knows the winding)
@@ -1412,26 +1333,17 @@ class RasterModel:
             if two_textures_on(self.mode):
                 self.second_lod = triangle_lod_word(verts, (both(P_U2), both(P_V2), q), not self.tex2_bits & TEX2_TRILINEAR,
                                                     self.tex_lod >> 16)
-        self.persp_color = odd is not None and persp_color_on(self.mode)         # (indexed triangles only)
-        for place, per_vertex, half in vertex_attrs(self.params, self.mode, self.persp_color):
+        self.persp_color = persp_color_on(self.mode)
+        for place, per_vertex, half in vertex_attrs(self.params, self.mode):
             self.params[place:place + 6] = attr_setup_words(verts, head, per_vertex, half)
         self.with_alpha = vertex_alpha_on(self.mode)
         self._triangle()
-
-    def _draw_indexed(self, indices, odd):
-        self.indexed_count += 1
-        words, swapped = assemble([self.vertices[n] for n in indices], self.mode)
-        for place, word in words.items():
-            self.params[place] = word
-        self.count = 0
-        self._setup(odd != swapped)
 
     # ---- registers ---------------------------------------------------------
     def write(self, addr, value):
         value &= M32
         size = lambda field: min(field & 0x7FF, MAX_SIZE)  # noqa: E731
         if addr == CTRL:
-            self.count = 0               # any write starts the parameter list afresh
             if value & CTRL_CLEAR_DEPTH:
                 self.depth = [self.depth_state & M16] * len(self.depth)
             if value & CTRL_ZERO:
@@ -1471,20 +1383,6 @@ class RasterModel:
             self.scissor_min = value & SCISSOR_MASK
         elif addr == SCISSOR_MAX:
             self.scissor_max = value & SCISSOR_MASK
-        elif addr == PARAM:
-            self.params[self.count] = value & M16
-            # (>= and not ==: the mode may have been changed within a list.)
-            if self.count >= last_word(self.mode):
-                self.count = 0
-                if self.mode & MODE_SETUP:
-                    self._setup()
-                else:
-                    self.second_lod = LOWEST_LOD          # (this list has no word for it,
-                    self.with_alpha = False               #  and none for alpha,
-                    self.persp_color = False              #  and its colours are linear)
-                    self._triangle()
-            else:
-                self.count = next_place(self.count, self.mode)
         elif addr == VTX_ADDR:
             self.vtx_addr, self.vtx_word = value % VTX_COUNT, 0
         elif addr == VTX_DATA:
@@ -1525,7 +1423,6 @@ class RasterModel:
             DST_BASE: self.dst_base,
             DST_SIZE: self.dst_h << 16 | self.dst_w,
             MODE: self.mode,
-            PARAM: self.count,
             VTX_ADDR: self.vtx_word << 8 | self.vtx_addr,
             PRIM: self.prim,
             DEPTH: self.depth_state,

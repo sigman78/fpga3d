@@ -121,9 +121,7 @@ def draw_corridor(r, scene, eye, bind, coordinates, clip=False, second=None):
         uvs = [coordinates(a, b, part) for _x, _y, _z, a, b in seen]
         uvs2 = [second(a, b, part) for _x, _y, _z, a, b in seen] if second else None
         ws = [p[2] for p in seen]
-        for n in range(1, len(seen) - 1):
-            r.triangle(at[0], at[n], at[n + 1], uvs=[uvs[0], uvs[n], uvs[n + 1]], ws=[ws[0], ws[n], ws[n + 1]],
-                       uvs2=[uvs2[0], uvs2[n], uvs2[n + 1]] if second else None)
+        r.draw_batch(at, range(len(at)), "fan", uvs=uvs, ws=ws, uvs2=uvs2)
 
 
 def on_light_map(a, b, part):
@@ -257,11 +255,11 @@ class ModelLink:
         return [self.mem.get(addr + n, 0) for n in range(count)]
 
 
-def draw(link, show="both", eye=EYE, trilinear=False, clip=True, fmt="indexed", say=print, one_pass=False, dither=True):
+def draw(link, show="both", eye=EYE, trilinear=False, clip=True, say=print, one_pass=False, dither=True):
     """Draw the corridor into the first page and return its words. `show`:
     "walls", "lights" or "both"; with `one_pass` "both" is one pass with two
     textures on every pixel."""
-    g, r = Gfx(link, 0, W, H), raster.Raster(link, 0, W, H, fmt)
+    g, r = Gfx(link, 0, W, H), raster.Raster(link, 0, W, H)
     scene = by_kind(corridor(len(TEXTURES)))
     textures = raster.Textures(r, 2 * W * H)
     walls = [textures.add(make()) for make in TEXTURES]
@@ -338,10 +336,9 @@ def main():
                 sys.exit("the design on the board has no multiplying blend mode")
             if args.one_pass and not raster.has_two_textures(link):
                 sys.exit("the design on the board has one texture a pixel: leave --one-pass out, or add --model")
-            fmt = raster.format_of(link)
-            words = draw(link, *what, fmt=fmt, one_pass=args.one_pass)
+            words = draw(link, *what, one_pass=args.one_pass)
         if args.compare:
-            wrong = sum(a != b for a, b in zip(words, draw(ModelLink(), *what, fmt=fmt, one_pass=args.one_pass,
+            wrong = sum(a != b for a, b in zip(words, draw(ModelLink(), *what, one_pass=args.one_pass,
                                                           say=lambda _text: None)))
             print(f"{wrong} of {len(words)} pixels differ from the model's" if wrong else "the same as the model's, every pixel")
             if wrong:

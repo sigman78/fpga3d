@@ -33,7 +33,7 @@ def edges_meet(triangles):
 
 
 def quiet(name):
-    return workloads.WORKLOADS[name](Device(capture.Nowhere(), workloads.W, workloads.H, fmt="indexed"))
+    return workloads.WORKLOADS[name](Device(capture.Nowhere(), workloads.W, workloads.H))
 
 
 def test_grids():
@@ -72,7 +72,7 @@ def test_one_mesh_given_in_two_ways_is_one_picture(one, other):
     pictures = []
     for name in (one, other):
         link = ModelLink()
-        workloads.WORKLOADS[name](Device(link, W, H, fmt="indexed")).draw(2)
+        workloads.WORKLOADS[name](Device(link, W, H)).draw(2)
         words = np.array(link.mem_read(0, W * H))
         pictures.append(np.stack([words >> 11, words >> 5 & 63, words & 31]))
     apart = np.abs(pictures[0] - pictures[1]).max(axis=0)
@@ -89,7 +89,7 @@ def test_a_captured_frame_can_be_drawn_by_itself(tmp_path):
         data = data[4 + size:]
     assert len(frames) == len(sent) == workloads.STEPS
     link = ModelLink()
-    whole = workloads.Knot(Device(link, capture.W, capture.H, capture.PAGES, fmt="indexed"))
+    whole = workloads.Knot(Device(link, capture.W, capture.H, capture.PAGES))
     for n in (1, workloads.STEPS - 1):
         memory = {}
         model = raster_model.RasterModel(memory)

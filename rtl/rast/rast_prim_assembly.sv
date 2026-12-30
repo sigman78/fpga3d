@@ -1,7 +1,6 @@
-// Primitive assembly, a triangle's list from three vertices of the vertex
-// buffer: what the rasteriser's parameter list has for a triangle that is
-// sent as its three vertices (rtl/rast/rast_regs.sv, mode bit 11), made of
-// three vertices that are in the vertex buffer.
+// Primitive assembly: what the rasteriser's parameter list first has of a
+// triangle, made of three vertices that are in the vertex buffer. Triangle
+// setup goes on from there (rtl/rast/rast_regs.sv).
 //
 // What comes out is defined by `assemble` in sim/models/raster_model.py, word
 // for word; docs/vertex-buffer.md says what it is for. A vertex is 16 words
@@ -11,7 +10,8 @@
 //   2        depth
 //   3, 4     red and green; alpha (or anything) and blue
 //   5..8     u and v in texels, 32 bits each, low half first, signed, 16.16
-//   9, 10    1/w: 32 bits, not signed
+//   9, 10    1/w: a 32-bit floating point number, low half first: 23 bits of
+//            the mantissa, 8 of the exponent, the sign (not looked at)
 //   11..14   u2 and v2, the second texture's: 32 bits each, like u and v
 //
 // and the list's places are:
@@ -43,13 +43,15 @@
 //              the list. Without texture, or in perspective, none from 5 on;
 //              with colour in perspective not 3 and 4.
 //   in perspective only (and with texture, or colour in perspective):
-//   S_W        1/w of the three
-//   S_SCALE    all three moved left a bit at a time, as long as none has
-//              bit 30 or 31 set (30 times at most): they are Q now. The
-//              nearest vertex's Q is then between 2**30 and 2**31 wherever
-//              the triangle is, and what is interpolated across it keeps
-//              its bits (it is what a floating point number does with its
-//              exponent, once for the three)
+//   S_W        1/w of the three: each number's mantissa with its first 1 at
+//              bit 30, its exponent beside it (exponent 0: the number is
+//              0), and the largest exponent
+//   S_SCALE    each whose exponent is less than the largest is moved right a
+//              bit at a time, and its exponent goes up by one, until all
+//              three are the same (or 31 times: nothing is left then). They
+//              are Q now. The nearest vertex's Q is so between 2**30 and
+//              2**31 wherever the triangle is, and what is interpolated
+//              across it keeps its bits
 //   S_Q        Q's six words
 //   S_COLOR    with colour in perspective: for each vertex, red, green, blue
 //              and, with vertex alpha, alpha: the part, 0 to 255, moved left
@@ -110,9 +112,10 @@
 // comes after the last one, never with it. 24 clocks with depth only, 6
 // more with colours, 12 more with u and v, 12 more with u2 and v2; in
 // perspective 38 more than that (62 with two textures) and one for each bit
-// that 1/w is moved: 110 at most, 146 with two textures. Colour in
+// that a 1/w is moved, which is the difference of the largest exponent and the
+// smallest: most often 0 or 1, and 31 at the most. Colour in
 // perspective: 12 more, 18 with alpha, and without texture 29 or 35 more, and
-// one for each bit that 1/w is moved.
+// the bits that 1/w is moved.
 //
 // `indices` and the mode's six bits are held from `go` to `done`.
 module rast_prim_assembly #(
@@ -156,7 +159,7 @@ module rast_prim_assembly #(
     logic [1:0] k;        // which vertex, from the top (S_COPY, S_Q, S_COLOR, S_UV)
     logic [3:0] t;        // the step within a state; in S_COPY the word of the vertex
     logic [1:0] part;     // S_UV: which of the vertex's values: u, v, u2, v2
-    logic [4:0] n;        // S_SCALE: how many bits 1/w has been moved
+    logic [4:0] n;        // S_SCALE: how many bits a 1/w has been moved
 
     // A vertex's place in the order: y above x, both with their sign bit
     // turned over, so that comparing them as numbers without a sign gives
@@ -165,7 +168,10 @@ module rast_prim_assembly #(
     logic             lt10, lt20, lt21;     // the second is before the first, the third before the first, ...
     logic [2:0][1:0]  order;                // which of the three, as they came, is top, middle, bottom
 
-    logic [2:0][31:0]   q;                  // 1/w, then Q, top to bottom
+    logic [2:0][31:0]   q;                  // the mantissas of 1/w, then Q, top to bottom
+    logic [2:0][7:0]    exponent;           //   the exponents,
+    logic [7:0]         most;               //   and the largest
+    wire  [2:0]         smaller = {exponent[2] != most, exponent[1] != most, exponent[0] != most};
     logic signed [31:0] mu;                 // u, v, u2 or v2 of the vertex at hand, or a part of its colour
     logic        [31:0] colour;             // S_COLOR: the vertex's red, green, alpha, blue: 8 bits each
 
@@ -424,6 +430,7 @@ module rast_prim_assembly #(
                 swapped <= lt10 ^ lt20 ^ lt21;
                 k       <= 2'd0;
                 t       <= 4'd0;
+                most    <= 8'd0;
                 state   <= S_COPY;
             end
 
@@ -458,10 +465,13 @@ module rast_prim_assembly #(
             end
 
             S_SCALE: begin
-                if (n == 5'd30 || q[0][31:30] != 2'd0 || q[1][31:30] != 2'd0 || q[2][31:30] != 2'd0) begin
+                if (n == 5'd31 || smaller == 3'd0) begin
                     state <= S_Q;
                 end else begin
-                    for (int i = 0; i < 3; i++) q[i] <= {q[i][30:0], 1'b0};
+                    for (int i = 0; i < 3; i++) if (smaller[i]) begin
+                        q[i]        <= {1'b0, q[i][31:1]};
+                        exponent[i] <= exponent[i] + 8'd1;
+                    end
                     n <= n + 5'd1;
                 end
             end
@@ -538,8 +548,14 @@ module rast_prim_assembly #(
                 else         key[a3.k][15:0]  <= {!rd_q[15], rd_q[14:0]};
             end
             A_Q: begin
-                if (a3.high) q[a3.k][31:16] <= rd_q;
-                else         q[a3.k][15:0]  <= rd_q;
+                if (a3.high) begin
+                    if (rd_q[14:7] == 8'd0) q[a3.k] <= '0;
+                    else                    q[a3.k][31:23] <= {2'b01, rd_q[6:0]};
+                    exponent[a3.k] <= rd_q[14:7];
+                    if (rd_q[14:7] > most) most <= rd_q[14:7];
+                end else begin
+                    q[a3.k][22:0] <= {rd_q, 7'd0};
+                end
             end
             A_MU: begin
                 if (a3.high) mu[31:16] <= rd_q;

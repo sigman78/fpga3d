@@ -1,5 +1,7 @@
 # Mip levels for the second texture: design
 
+*Note of 2026-12-30: with version 3 of the registers every triangle comes from the vertex buffer, and `RAST_PARAM`, `RAST_MODE` bit 11 and the formats `pc_setup` and `unindexed` are gone (`draw-calls.md`, step 2). What the text says of them no longer matters.*
+
 *2026-12-22. TEX-36. Built, and on the board. Pictures and blocks are from the reference model
 (`sim/models/lod2_study.py`). What is marked "estimate" was read off the code before it was built; what came of it is at the end.*
 

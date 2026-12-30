@@ -22,8 +22,8 @@ of 8 blocks, the smallest there is, where a pixel at the corner of four
 blocks takes half of it.
 
 Most tests draw with one texture. Two on a pixel (docs/two-textures.md) have
-`two_textures`, `combined` and `lists_with_two_textures`, and are among what
-`any_parameters` and `speed` go through. Vertices have an alpha
+`two_textures`, `combined` and `the_parameter_list`, and are among what
+`any_words` and `speed` go through. Vertices have an alpha
 (docs/vertex-alpha.md) in `vertex_alpha`, and wherever `random_colours` are.
 """
 
@@ -43,32 +43,23 @@ from test_raster_model import (CountingMemory, ModelLink, put_levels, quad, rand
 from test_raster_model import random_colours as three_colours
 import raster
 import raster_model as rm
-from vertex_buffer import BufferRaster
+from vertex_buffer import BufferRaster, make_vertex, vertex_words
 
 ROOT = Path(__file__).resolve().parents[2]
 DEPTH_WORDS = 3000
 TEX_BITS = int(os.environ.get("RAST_TEX_BITS", "7"))       # the largest texture of the build under test,
 CACHE_SETS = int(os.environ.get("RAST_CACHE_SETS", "6"))   #   and its cache: 2**CACHE_SETS blocks
 BLOCK = rm.TEX_BLOCK
-# Every test's triangles are sent as edge parameters and gradients; or
-# (RAST_FORMAT=unindexed) as their three vertices, for
-# rtl/rast/rast_edge_setup.sv and rtl/rast/rast_attr_setup.sv to work those
-# out; or (RAST_FORMAT=indexed) as three vertices written into the vertex
-# buffer and drawn by their indices, for rtl/rast/rast_prim_assembly.sv to
-# make that list of. (A test that sends a list's words itself sends the list
-# of three vertices then.)
-FORMAT = os.environ.get("RAST_FORMAT", "pc_setup")
-FPGA_SETUP, INDEXED = FORMAT != "pc_setup", FORMAT == "indexed"
-SET_UP = {"pc_setup": 0, "unindexed": 160 + 70, "indexed": 120 + 160 + 70}[FORMAT]     # clocks a triangle's setup may take
+SET_UP = 120 + 160 + 70     # clocks that a triangle's assembly and setup may take, by and large
 
 
 def random_colours(rng):
-    """Any colours for three vertices; half of the time with an alpha each,
-    in the formats that have one. (By numbers of their own: what else a test
+    """Any colours for three vertices; half of the time with an alpha each.
+    (By numbers of their own: what else a test
     draws is as it was before there was vertex alpha.)"""
     colours = three_colours(rng)
     own = random.Random(repr(colours))
-    if not FPGA_SETUP or own.random() < 0.5:
+    if own.random() < 0.5:
         return colours
     return [[*colour, own.choice([0, 255, own.randrange(256)])] for colour in colours]
 
@@ -77,9 +68,32 @@ def setup(width, height, base):
     mem = CountingMemory()
     model = rm.CachedRasterModel(mem, DEPTH_WORDS, TEX_BITS, sets=CACHE_SETS)
     link = ModelLink(model)
-    r = BufferRaster(link, base, width, height)
-    r.send_as(FORMAT)
-    return mem, model, link, r
+    return mem, model, link, BufferRaster(link, base, width, height)
+
+
+def a_distance(rng):
+    """Any 1/w as a vertex has it, a floating point number: mostly ones that are near each other, or 0; else any 32 bits."""
+    kind = rng.random()
+    return rng.getrandbits(32) if kind < 0.2 else 0 if kind < 0.25 else rng.randint(118, 130) << 23 | rng.getrandbits(23)
+
+
+def places_in(mode):
+    """Which of a vertex's sixteen words are written in this mode, in their order."""
+    places = [0]
+    while places[-1] < rm.vtx_last_word(mode):      # (vtx_next_word itself has no end)
+        places.append(rm.vtx_next_word(places[-1], mode))
+    return places
+
+
+def draw_words(r, vertices):
+    """A triangle of three vertices whose words these are, in the mode as it is, past the library."""
+    for number, words in enumerate(vertices):
+        r.link.write(raster.RAST_VTX_ADDR, number)
+        r._block(raster.RAST_VTX_DATA, words)
+    r._set(raster.RAST_PRIM, 0)
+    for number in (raster.INDEX_RESTART, 1, 2):
+        r.link.write(raster.RAST_INDEX, number)
+    r._vtx_addr = None
 
 
 class Bench:
@@ -218,7 +232,7 @@ class Bench:
         dut.bus_valid.value = 1
         dut.bus_write.value = int(write)
         dut.bus_addr.value = addr
-        dut.bus_kind.value = 1 if addr in (rm.PARAM, rm.PRIM, rm.INDEX) else 2 if addr in (rm.VTX_ADDR, rm.VTX_DATA) else 0
+        dut.bus_kind.value = 1 if addr in (rm.PRIM, rm.INDEX) else 2 if addr in (rm.VTX_ADDR, rm.VTX_DATA) else 0
         dut.bus_wdata.value = data
         waited = 0
         while True:
@@ -362,10 +376,10 @@ async def registers(dut):
         assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after reset"
     assert await bench.read(rm.SCISSOR_MIN) == 0 and await bench.read(rm.SCISSOR_MAX) == 0x04000400   # everything
 
-    # What the design is and has: version 2, the fifteen capabilities, and the
+    # What the design is and has: version 3, the fifteen capabilities, and the
     # sizes that this build was given. Read only: a write changes nothing,
     # here or anywhere else.
-    constants = {rm.CAPS: 0x02007FFF, rm.LIMITS: TEX_BITS | CACHE_SETS << 4 | 8 << 8 | 6 << 12, rm.DEPTH_WORDS_REG: DEPTH_WORDS}
+    constants = {rm.CAPS: 0x03007FFF, rm.LIMITS: TEX_BITS | CACHE_SETS << 4 | 8 << 8 | 6 << 12, rm.DEPTH_WORDS_REG: DEPTH_WORDS}
     others = [*range(0, 0x34, 4), rm.FOG_COLOR, rm.DEPTH, rm.BLEND, rm.ALPHA_TEST, rm.SCISSOR_MIN, rm.SCISSOR_MAX, rm.PRIM,
               rm.VTX_ADDR, rm.TEX2_BASE, rm.TEX2_SIZE, rm.TEX_LOD, rm.COMBINE]
     before = [await bench.read(addr) for addr in others]
@@ -386,7 +400,7 @@ async def registers(dut):
     values = ([0, 0xFFFFFFFF, 0x04000400, 0x04010401, 0x03FF03FF, 2, 1, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 1 << 17]
               + [rng.getrandbits(32) for _ in range(6)])
     for value in values:
-        for addr in (rm.DST_BASE, rm.DST_SIZE, rm.MODE, rm.COLOR, rm.TEX_BASE, rm.TEX_SIZE, rm.FOG_COLOR, rm.FOG_TABLE, rm.DEPTH,
+        for addr in (rm.DST_BASE, rm.DST_SIZE, rm.MODE, 0x10, rm.COLOR, rm.TEX_BASE, rm.TEX_SIZE, rm.FOG_COLOR, rm.FOG_TABLE, rm.DEPTH,
                      rm.BLEND, rm.ALPHA_TEST, rm.SCISSOR_MIN, rm.SCISSOR_MAX, rm.TEX2_BASE, rm.TEX2_SIZE, rm.TEX_LOD, rm.COMBINE):
             word = {rm.FOG_COLOR: value ^ 0x5A5A, rm.BLEND: value ^ 0x33, rm.ALPHA_TEST: value ^ 0x2C6,
                     rm.SCISSOR_MIN: value ^ 0x01230456, rm.SCISSOR_MAX: value ^ 0x06540321, rm.TEX2_BASE: value ^ 0x00F1E2C0,
@@ -409,44 +423,7 @@ async def registers(dut):
         for addr in settings:
             assert await bench.read(addr) == model.read(addr), f"register {addr:#x} after {value:#x} and a reset"
 
-    # The parameter list: the place of the next word counts up, leaves out
-    # what the mode leaves out, and a write to CTRL starts it afresh.
-    lengths = {0: 25, rm.MODE_SHADE: 43, rm.MODE_TEXTURE: 37, rm.MODE_SHADE | rm.MODE_TEXTURE: 55,
-               rm.MODE_PERSP: 25, rm.MODE_PERSP | rm.MODE_SHADE: 43, rm.MODE_PERSP | rm.MODE_TEXTURE: 43,
-               rm.MODE_PERSP | rm.MODE_SHADE | rm.MODE_TEXTURE: 61,
-               rm.MODE_MIP: 25, rm.MODE_MIP | rm.MODE_PERSP | rm.MODE_SHADE: 43, rm.MODE_MIP | rm.MODE_TEXTURE: 38,
-               rm.MODE_MIP | rm.MODE_SHADE | rm.MODE_TEXTURE: 56, rm.MODE_MIP | rm.MODE_PERSP | rm.MODE_TEXTURE: 44,
-               rm.MODE_MIP | rm.MODE_PERSP | rm.MODE_SHADE | rm.MODE_TEXTURE: 62}
-    # With triangle setup: six words for the edges' nineteen, three for depth's six, six for
-    # the colours' eighteen; the texture's as many as before, and no triangle LOD.
-    lengths.update({rm.MODE_SETUP | mode: length - 13 - 3 - (12 if mode & rm.MODE_SHADE else 0)
-                    - (1 if mode & rm.MODE_MIP and mode & rm.MODE_TEXTURE else 0) for mode, length in lengths.items()})
-    lengths.update({rm.MODE_VERTEX_ALPHA | mode: length for mode, length in lengths.items()})      # not a word more
-    assert lengths[rm.MODE_SETUP] == 9 and max(lengths.values()) == 62 and len(lengths) == 56
-    assert lengths[rm.MODE_SETUP | rm.MODE_MIP | rm.MODE_PERSP | rm.MODE_SHADE | rm.MODE_TEXTURE] == 33
-    # 12 words more with bit 13, and only with texture.
-    lengths.update({rm.MODE_TWO_TEXTURES | mode: length + (12 if mode & rm.MODE_TEXTURE else 0) for mode, length in lengths.items()})
-    assert max(lengths.values()) == 74 and len(lengths) == 112
-    lengths.update({rm.MODE_PERSP_COLOR | mode: length for mode, length in lengths.items() if mode & rm.MODE_PERSP and mode & rm.MODE_SHADE})     # nothing to a list
-    for mode, length in lengths.items():
-        assert rm.list_length(mode) == length
-        for device in (bench, model):
-            res = device.write(rm.MODE, mode)
-            if device is bench:
-                await res
-        assert await bench.read(rm.MODE) == mode
-        for n in range(1, 8):
-            await bench.write(rm.PARAM, 0)      # zeros: a triangle of no rows, if it came to that
-            assert await bench.read(rm.PARAM) == (n + 13 if mode & rm.MODE_SETUP and n >= 6 else n)
-        await bench.write(rm.CTRL, 0)
-        assert await bench.read(rm.PARAM) == 0
-        for n in range(1, length):
-            await bench.write(rm.PARAM, 0)
-            model.write(rm.PARAM, 0)
-            assert await bench.read(rm.PARAM) == model.read(rm.PARAM) != 0
-        await bench.write(rm.PARAM, 0)          # the last word
-        model.write(rm.PARAM, 0)
-        assert await bench.read(rm.PARAM) == 0 == model.read(rm.PARAM)
+    # (0x10, where the parameter list was written in versions before 3, is no register: it reads 0.)
     await bench.wait()
     assert not bench.log and not bench.errors
 
@@ -511,26 +488,14 @@ async def colours(dut):
 
 @cocotb.test()
 @cocotb.parametrize(stall=[0.0, 0.5])
-async def any_parameters(dut, stall):
-    """Numbers no triangle gives: remainders and fractions at or above d,
-    rows above and below the surface, a short edge on the wrong side of the
-    long one, gradients, depths, colours and texture coordinates of any
-    size, and with perspective any S, T and Q: a Q of 0, one that changes
-    sign across the triangle, quotients that do not fit; with mip levels any
-    triangle LOD (sent, or made of any words at the vertices), LOD bias and fixed level, with textures that have their mip levels and ones that do not,
+async def any_words(dut, stall):
+    """Vertices of any words, which no triangle that is seen has: depths,
+    colours and texture coordinates of any size, distances of any size or none (then Q
+    is 0), vertices far outside the surface, in every state there is, with LOD bias and fixed level, with textures that have their mip levels and ones that do not,
     from one level or with trilinear filtering; with a second texture of any
     kind, combined in any way; on surfaces that are not
     square in Morton order; in fog of any colour and any amounts. The
-    hardware does what the model does.
-
-    One rule of the edges' stepper is broken here on purpose, and its check
-    is off meanwhile: at a step, n and the remainder are below d
-    (rtl/rast/rast_edge.sv). The PC keeps that for every triangle; these are
-    not triangles."""
-    rules = [edge.below_d_at_go.off for edge in (dut.u_engine.u_major, dut.u_engine.u_minor)]
-    for rule in rules:
-        rule.value = 1
-
+    hardware does what the model does."""
     def draw(r, rng):
         r.clear_depth()
         r.texture(TEX_A, 16)
@@ -538,7 +503,6 @@ async def any_parameters(dut, stall):
         r._set(raster.RAST_TEX2_BASE, TEX_A)        # (after a reset it is address 0, which one of the surfaces covers)
         word = lambda: rng.getrandbits(16)  # noqa: E731
         r.fog(False, word(), [rng.getrandbits(8) for _ in range(64)])
-        near = lambda limit: rng.randint(-8, limit + 8) & 0xFFFF  # noqa: E731
         third = random.Random(r.base + 1)   # (for vertex alpha, the same way)
         other = random.Random(r.base)       # (its own numbers: the rest of the drawing is as it was before the scissor)
         for n in range(100):
@@ -584,89 +548,30 @@ async def any_parameters(dut, stall):
                 r._set(raster.RAST_COMBINE, third.getrandbits(32))
             r._set(raster.RAST_COLOR, word())
 
-            def edge():
-                d = rng.choice([0, 1, 7, 100, word()])
-                return [near(r.width), rng.randint(-3, 3) & 0xFFFF,
-                        rng.choice([0, d, word()]), rng.choice([0, d, word(), max(d - 1, 0)]), d]
-
-            def value():
-                words = [word() for _ in range(6)]
-                if rng.random() < 0.5:
-                    words[5] = rng.choice([0, 0xFFFF])     # a gradient per pixel that is not wild
-                return words
-
-            y = rng.choice([near(r.height), near(r.height), 0xFFFF, 0x8000, 1023, 1024])
-            rows = [rng.choice([0, 1, rng.randint(0, r.height + 4)]) for _ in range(2)]
-            if FPGA_SETUP:     # any six words: mostly about the surface, top to bottom or not
-                about = lambda limit: rng.choice([rng.randint(-99, 16 * limit + 99), rng.randint(-99, 16 * limit + 99), word()]) & 0xFFFF  # noqa: E731
-                ys = [about(r.height) for _ in range(3)]
-                if rng.random() < 0.8:
-                    ys.sort(key=lambda y: y - 65536 if y & 0x8000 else y)
-                words = [part for y in ys for part in (about(r.width), y)]
-            else:
-                words = [word(), y] + rows + edge() + edge() + edge()
-            if FPGA_SETUP:      # any words at the vertices: depth, colours, texture coordinates
-                words += [word() for _ in range(3 + (6 if shade else 0) + (12 if texture else 0))]
-                if texture and persp:
-                    kind = rng.random()              # Q is 0 everywhere; or mostly not near 0; or anything
-                    words += [0] * 6 if kind < 0.3 else [word(), rng.getrandbits(15)] * 3 if kind < 0.65 else [word() for _ in range(6)]
-            else:
-                for _ in range(1 + (3 if shade else 0) + (2 if texture else 0)):
-                    words += value()
-                if texture and persp:
-                    q = value()
-                    if rng.random() < 0.3:
-                        q = [0] * 6                      # Q is 0 everywhere
-                    elif rng.random() < 0.5:
-                        q[1], q[5] = rng.getrandbits(15), rng.choice([0, 0xFFFF])    # mostly not near 0
-                    words += q
-            if texture and mip and not FPGA_SETUP:   # any triangle LOD, or one that gives levels of all kinds
-                words.append(rng.choice([word(), rng.randint(-700, 200) & 0xFFFF, rng.randint(-150, 60) & 0xFFFF]))
-            if texture and two:                      # S2 and T2: any, or gradients that are not wild
-                for _ in range(2):
-                    more = [other.getrandbits(16) for _ in range(6)]
-                    if not FPGA_SETUP and other.random() < 0.5:
-                        more[3], more[5] = (other.choice([0, 0xFFFF]) for _ in range(2))
-                    words += more
+            # Positions: mostly about the surface. The words that are the same at all three vertices make gradients that are not wild.
+            about = lambda limit: rng.choice([rng.randint(-99, 16 * limit + 99), rng.randint(-99, 16 * limit + 99), word()]) & 0xFFFF  # noqa: E731
+            same = [word() for _ in range(16)]
+            level = {at for at in range(2, 16) if rng.random() < 0.4}
+            vertices = [[same[at] if at in level else word() for at in range(16)] for _ in range(3)]
+            for words in vertices:
+                words[:2] = about(r.width), about(r.height)
+                distance = a_distance(rng)
+                words[rm.V_W:rm.V_W + 2] = [distance & 0xFFFF, distance >> 16]
+            if rng.random() < 0.1:
+                for words in vertices:
+                    words[rm.V_W:rm.V_W + 2] = [word(), 0]                       # Q is 0 everywhere
             if texture and mip:                      # the LOD bias, or a fixed level
                 r._set(raster.RAST_TEX_LOD, other.choice([0, other.randint(-60, 60) & 0xFFF, other.getrandbits(32), (other.randint(-60, 60) & 0xFFF) << 16,
                                                           rm.LOD_FIXED | other.randrange(160)]))
-            assert len(words) == rm.list_length(r._mode)
-            r.send(words)
+            draw_words(r, [[words[at] for at in places_in(r._mode)] for words in vertices])
 
     bench = Bench(dut, stall=stall, seed=2)
     await bench.start()
-    try:
-        for seed, (base, width, height) in enumerate(SURFACES):
-            await compare(bench, draw, base, width, height, seed=seed + 10, textures=some_textures(random.Random(seed)))
-    finally:
-        for rule in rules:
-            rule.value = 0
-
-
-@cocotb.test()
-async def shading_turned_off_within_a_list(dut):
-    """The list ends with the word that makes it long enough for the mode of
-    the moment. With 30 words of a shaded triangle there and shading then
-    turned off, the next word ends it, and the triangle is drawn in one
-    colour from what is there."""
-    def draw(r, rng):
-        r.depth(test=False, write=False)
-        words = raster.triangle_words((0, 0, 5), (16 * 12, 0, 5), (0, 16 * 12, 5), colors=[(255, 0, 0)] * 3, fpga_setup=FPGA_SETUP)
-        # (With triangle setup the list has 15 words, and the last goes to place 30 all the same.)
-        there = 14 if FPGA_SETUP else 30
-        r._set_mode((raster.MODE_SHADE,), (True,))
-        for word in words[:there]:
-            r.link.write(raster.RAST_PARAM, word)
-        r._set_mode((raster.MODE_SHADE,), (False,))
-        r._set(raster.RAST_COLOR, 0x1234)
-        r.link.write(raster.RAST_PARAM, words[there])
-        r.triangle((8, 8, 0), (16, 8, 0), (16, 16, 0), color=0x4321)   # and the next list starts at its start
-
-    bench = Bench(dut)
-    await bench.start()
-    assert await compare(bench, draw, 0x900, 16, 16) == 66 + 36
-    assert [data for _addr, data in bench.log] == [0x1234] * 66 + [0x4321] * 36
+    drawn = 0
+    for seed, (base, width, height) in enumerate(SURFACES):
+        await compare(bench, draw, base, width, height, seed=seed + 10, textures=some_textures(random.Random(seed)))
+        drawn += bench.model.counters[rm.TRIANGLES]
+    assert drawn > 200, drawn
 
 
 @cocotb.test()
@@ -1004,9 +909,7 @@ async def two_textures_with_levels(dut, stall):
     shows if the other gets it: size and shape, how small they are drawn,
     LOD bias, fixed level or not, trilinear filtering of the one, the
     other, both or neither, mip levels the same. Large triangles: many
-    pixels in a row whose visits end two in a clock. With the FPGA's
-    triangle setup, edge parameters and gradients in between: the second
-    texture is then at level 0, whatever the triangle before had."""
+    pixels in a row whose visits end two in a clock."""
     seen, two_ended = set(), 0
 
     def draw(r, rng):
@@ -1027,22 +930,18 @@ async def two_textures_with_levels(dut, stall):
         ways = [(levels, levels2, trilinear, trilinear2) for levels in (True, False) for levels2 in (True, False)
                 for trilinear in (False, True) for trilinear2 in (False, True) if levels or levels2]
         rng.shuffle(ways)
-        turn = 0
         for n, (levels, levels2, trilinear, trilinear2) in enumerate(ways):
             (one, size), (two, size2) = shapes[n % 4]
             r.texture(one, size, filter=rng.random() < 0.5, levels=levels)
             r.texture2(two, size2, filter=rng.random() < 0.5, levels=levels2, trilinear=trilinear2,
                        combine=rng.choice(["add", "add_signed", "modulate"]))
             r.trilinear(trilinear)
-            turn += levels2 and not trilinear2
             r.mip(bias=rng.choice([0, 1.5, -1]), bias2=rng.choice([0.25, -1.75, 2]), level=rng.choice([None, None, 1.3125]),
-                  level2=rng.choice([None, None, None, 2.6875]) if FPGA_SETUP
-                  else [None, 1.25, 2.6875, 0.5][turn % 4] if not trilinear2 else rng.choice([0.5, 0.5, 1.25]))
+                  level2=rng.choice([None, None, None, 2.6875]))
             if n % 6 == 5:         # both have mip levels or one has, and the mode is without them
                 r.mip(False)
                 r._set(raster.RAST_TEX_LOD, 0x00380024)     # (biases, not looked at)
-            for way in (FORMAT, "pc_setup", FORMAT) if FPGA_SETUP and n % 3 == 0 else (FORMAT,):
-                r.send_as(way)
+            for _ in range(3 if n % 3 == 0 else 1):
                 small, small2 = rng.choice([(1, 6), (6, 1), (0.5, 3), (4, 12)])     # texels a pixel, about
                 w, h = r.width, r.height
                 corners = [(0, 0), (w, rng.randrange(h // 3)), (rng.randrange(w // 2), h)]
@@ -1051,8 +950,6 @@ async def two_textures_with_levels(dut, stall):
                 chosen.clear()
                 r.triangle(*[(x, y, 500) for x, y in corners], uvs=at[0], uvs2=at[1], **more)
                 assert chosen
-                if way == "pc_setup" and r._level2 is None:
-                    assert {level for second, out in chosen if second for level in out} <= {0, 1 if trilinear2 else 0}
                 seen.update((second, len(out), level) for second, out in chosen for level in out)
                 two_ended += len(chosen) // 2 if trilinear2 and levels2 and r._mip is not None else 0
 
@@ -1062,8 +959,7 @@ async def two_textures_with_levels(dut, stall):
         await compare(bench, draw, base, width, height, seed=270 + seed, textures=some_textures(random.Random(seed)))
     dut._log.info(f"{two_ended} pixels with trilinear filtering of the second texture; levels {sorted(seen)}")
     assert two_ended > 2000
-    # (Without triangle setup the second one's are the fixed levels above, and 0.)
-    assert all({level for which, visits, level in seen if (which, visits) == (second, n)} >= ({0, 1, 2} if FPGA_SETUP or not second else {0, 1})
+    assert all({level for which, visits, level in seen if (which, visits) == (second, n)} >= {0, 1, 2}
                for second in (False, True) for n in (1, 2)), sorted(seen)
 
 
@@ -1127,7 +1023,7 @@ async def mixed(dut):
             corners = [(0, 0), (16, 0), (0, 16), (16, 16)]
             uvs, uvs2 = ([corner[::-1] for corner in corners], corners) if turned else (corners, [corner[::-1] for corner in corners])
             alphas = rng.choice([(0, 255, 0, 255), (0, 0, 255, 255), (255, 0, 0, 255), [rng.randrange(256) for _ in range(4)]])
-            colours = [(255, 255, 255, alpha) if FPGA_SETUP else (255, 255, 255) for alpha in alphas]
+            colours = [(255, 255, 255, alpha) for alpha in alphas]
             for three in ((0, 1, 2), (1, 3, 2)):
                 r.triangle(*[(*corners[n], 30000) for n in three], colors=[colours[n] for n in three], uvs=[uvs[n] for n in three],
                            uvs2=[uvs2[n] for n in three])
@@ -1495,28 +1391,20 @@ async def rejected_triangles(dut):
 
 
 @cocotb.test()
-async def lists_of_vertices(dut):
-    """The list that has the three vertices (whichever submission format the
-    rest of this file sends its triangles in): triangles of every shape, and
-    with every set of attributes; rejected lists, which draw nothing and are
-    not counted; the height that counts is the surface's when the list is
-    complete; the mode's bit 11 turned on and off within a list; bit 12,
-    which does nothing, with it and without; and lists of the other format
-    after it. Then how long a write behind such a list waits, and a reset in
-    the middle of either setup. That part writes bit 11 alone, where the
-    library writes bit 12 too."""
-    nothing = [[16, 16 * 9, 16 * 30, 16 * 2, 16 * 3, 16 * 20],                      # the first is below the second
-               [0, 0, 160, 160, 320, 320],                                          # on one line
-               [0, 9, 160, 12, 320, 23],                                            # between two rows' centres
-               [77, 77, 77, 77, 77, 77],                                            # one point
-               [0, -300 & 0xFFFF, 300, -200 & 0xFFFF, 100, -100 & 0xFFFF],          # above the surface
-               [0, 16 * 30, 300, 16 * 40, 100, 16 * 50]]                            # below it
+async def triangles_of_every_shape(dut):
+    """With every set of attributes; as far out as vertices go; rejected
+    ones, which draw nothing and are not counted; and the height that counts
+    is the surface's when the third index comes."""
+    nothing = [[(0, 0), (160, 160), (320, 320)],                                    # on one line
+               [(0, 9), (160, 12), (320, 23)],                                      # between two rows' centres
+               [(77, 77), (77, 77), (77, 77)],                                      # one point
+               [(0, -300), (300, -200), (100, -100)],                               # above the surface
+               [(0, 16 * 30), (300, 16 * 40), (100, 16 * 50)]]                      # below it
     colors, uvs = [(255, 0, 0), (0, 255, 0), (0, 0, 255)], [(0, 0), (16, 0), (0, 16)]
 
     def draw(r, rng):
         r.clear_depth()
         r.texture(TEX_A, 16)
-        r.send_as("unindexed")
         model = r.link.model
         r.triangle((1, 1, 100), (30, 4, 100), (8, 25, 100), color=0x1111)                                  # depth only; the bend on the right
         r.triangle((30, 2, 50), (2, 12, 60), (25, 28, 70), colors=colors)                                   # colour; on the left
@@ -1535,155 +1423,38 @@ async def lists_of_vertices(dut):
         assert drawn == 9
 
         # Rejected: not drawn, not counted. With depth only, and with colours.
-        for more in ({}, {"colors": colors}):
-            values = raster.triangle_words((16, 16, 3), (16 * 30, 16 * 2, 3), (16 * 3, 16 * 20, 3), **more, fpga_setup=True)[6:]
-            assert len(values) == (9 if more else 3)
+        for more in ([], [0xFFFF, 0xFF]):
             r._set_mode((raster.MODE_SHADE, raster.MODE_TEXTURE, raster.MODE_PERSP), (bool(more), False, False))
             before = model.rejected
-            for verts in nothing:
-                r.send(verts + values)
+            for corners in nothing:
+                draw_words(r, [[x & 0xFFFF, y & 0xFFFF, 3, *more] for x, y in corners])
             assert model.read(rm.TRIANGLES) == drawn and model.rejected == before + len(nothing)
-        # One row more by the time the last word comes, and the last of these has a row.
+        # One row more by the time the last index comes, and the last of these has a row.
         r._set_mode((raster.MODE_SHADE,), (False,))
         r._set(raster.RAST_COLOR, 0x5555)
-        for word in (nothing[-1] + [3, 3, 3])[:-1]:
-            r.link.write(raster.RAST_PARAM, word)
+        for number in (raster.INDEX_RESTART, 1):                          # (its vertices are there, with two words that do not count here)
+            r.link.write(raster.RAST_INDEX, number)
         r._set(raster.RAST_DST_SIZE, 31 << 16 | r.width)
-        r.link.write(raster.RAST_PARAM, 3)
+        r.link.write(raster.RAST_INDEX, 2)
         r._set(raster.RAST_DST_SIZE, r.height << 16 | r.width)
         assert model.read(rm.TRIANGLES) == drawn + 1
-
-        # Triangle setup turned on after three words: the next three are vertex positions all the
-        # same, then the depths.
-        r.send_as("pc_setup")
-        tri = ((16 * 4, 16 * 2, 2), (16 * 36, 16 * 9, 2), (16 * 12, 16 * 27, 2))
-        words = raster.triangle_words(*tri, fpga_setup=True)
-        for word in words[:3]:
-            r.link.write(raster.RAST_PARAM, word)
-        r.send_as("unindexed")
-        r._set(raster.RAST_COLOR, 0x6666)
-        for word in words[3:]:
-            r.link.write(raster.RAST_PARAM, word)
-        # Turned off after eight words (places 0 to 5, and two of the depths): the list goes on at
-        # word 21 as one of the other format, and words 6 to 18 are still the ones that edge setup
-        # made for the triangle before. With that triangle's words 0 to 5 in their places (the
-        # model's: edge setup's were there until this list began), it is that one again, nearer
-        # and in another colour.
-        head = rm.edge_setup_words(words[:6], r.height)[:6]
-        for word in head + [0x8000, 1]:
-            r.link.write(raster.RAST_PARAM, word)
-        r.send_as("pc_setup")
-        r._set(raster.RAST_COLOR, 0x7777)
-        for word in [0, 0, 0, 0]:
-            r.link.write(raster.RAST_PARAM, word)
-        assert model.read(rm.TRIANGLES) == drawn + 3
-        # Turned off after nine, with shading on: after the three depths the list has gone on to word
-        # 25, and takes the colours' 18 words from there. The same triangle again, in colours. (The
-        # three depths are taken for the first three of a depth's six words: so without the test.)
-        r.send_as("unindexed")
-        r._set_mode((raster.MODE_SHADE,), (True,))
-        r.depth(test=False, write=False)
-        for word in head + [2, 2, 2]:
-            r.link.write(raster.RAST_PARAM, word)
-        r.send_as("pc_setup")
-        assert model.read(rm.PARAM) == 25
-        for word in raster.triangle_words(*tri, colors=colors)[25:]:
-            r.link.write(raster.RAST_PARAM, word)
-        assert model.read(rm.PARAM) == 0 and model.read(rm.TRIANGLES) == drawn + 4
-        r.depth()
-
-        # Bit 11 alone is all of the triangle setup, and bit 12 (with an alpha of 0 here) shows in no colour.
-        z = 1
-        for bits in (rm.MODE_VERTEX_ALPHA, 0, rm.MODE_SETUP, rm.MODE_SETUP | rm.MODE_VERTEX_ALPHA):
-            r.link.write(raster.RAST_MODE, bits | rm.MODE_SHADE | rm.MODE_DEPTH_TEST | rm.MODE_DEPTH_WRITE)
-            r.clear_depth()
-            words = raster.triangle_words((16 * 2, 16 * 20, z), (16 * 12, 16 * 20, z), (16 * 2, 16 * 29, z), colors=[(0, 0, 255)] * 3,
-                                          fpga_setup=bool(bits & rm.MODE_SETUP))
-            r.send(words)
-            r.send(raster.triangle_words((16 * 20, 16, z), (16 * 39, 16 * 11, 9), (16 * 18, 16 * 28, 7), colors=colors,
-                                         fpga_setup=bool(bits & rm.MODE_SETUP)))
-        assert model.read(rm.TRIANGLES) == drawn + 12
-        r._sent.pop(raster.RAST_MODE)
-        # And lists of both formats after that.
-        r.clear_depth()
-        for way, x, color in (("pc_setup", 2, 0x8888), ("unindexed", 28, 0xAAAA), ("pc_setup", 15, 0x9999)):
-            r.send_as(way)
-            r.triangle((x, 2, 1), (x + 10, 2, 1), (x, 11, 1), color=color)
 
     bench = Bench(dut, stall=0.3, seed=8)
     await bench.start()
     writes = await compare(bench, draw, 0x3000, 40, 30, textures=some_textures(random.Random(1)))
     colours = [data for _addr, data in bench.log]
-    assert writes > 1500 and all(colours.count(c) > 30 for c in (0x1111, 0x2222, 0x3333, 0x4444, 0x8888, 0x9999, 0xAAAA))
+    assert writes > 1500 and all(colours.count(c) > 30 for c in (0x1111, 0x2222, 0x3333, 0x4444))
     assert colours.count(0x5555) == 1                    # in the one row that the surface got for a moment
-    assert colours.count(0x6666) == colours.count(0x7777) > 200 and colours.count(0x001F) > 4 * 30
-
-    # A write behind a list waits for edge setup and attribute setup: a few
-    # clocks if edge setup rejects the triangle (attribute setup does not
-    # run then), about 150 and 28 and the drawing if there is depth only,
-    # 6 more for each colour. Reads show `busy`.
-    six_pixels = [16 * 2, 16 * 2, 16 * 6, 16 * 2, 16 * 2, 16 * 6]
-    await bench.wait()
-    assert await bench.write(rm.MODE, rm.MODE_SETUP) == 0
-    for word in nothing[2] + [0] * 3:
-        assert await bench.write(rm.PARAM, word) == 0
-    assert await bench.read(rm.CTRL) == 1 and await bench.read(rm.PARAM) == 0
-    waited = await bench.write(rm.COLOR, 0xAAAA)
-    assert 2 <= waited <= 12, waited
-    assert await bench.read(rm.CTRL) == 0
-    waits = []
-    for mode, more in ((rm.MODE_SETUP, 0), (rm.MODE_SETUP | rm.MODE_SHADE, 6)):
-        assert await bench.write(rm.MODE, mode) == 0
-        before = len(bench.log)
-        for word in six_pixels + [0] * (3 + more):
-            assert await bench.write(rm.PARAM, word) == 0
-        assert await bench.read(rm.CTRL) == 1
-        waits.append(await bench.write(rm.COLOR, 0xBBBB))
-        await bench.wait()
-        assert len(bench.log) - before == 6 and not bench.errors
-    dut._log.info(f"a write behind a triangle of six pixels sent in the unindexed format waited {waits[0]} clocks, "
-                  f"with colour {waits[1]}")
-    # (The memory here answers late now and then: the drawing's clocks are not the same twice.)
-    assert 148 + 28 < waits[0] < 148 + 28 + 120 and abs(waits[1] - waits[0] - 3 * 6) < 20, waits
-
-    # A reset in the middle of either setup: not busy after it, the bit is
-    # off again, and the next list is taken and drawn.
-    for after in (1, 20, 50, 100, 115, 125, 140, 155):       # (the setups are about 160 clocks here: edge setup 111, as below)
-        assert await bench.write(rm.MODE, rm.MODE_SETUP | rm.MODE_SHADE) == 0
-        for word in six_pixels + [0] * 9:
-            assert await bench.write(rm.PARAM, word) == 0
-        await ClockCycles(dut.clk, after)
-        await FallingEdge(dut.clk)
-        assert int(dut.busy.value)
-        dut.rst.value = 1
-        await ClockCycles(dut.clk, 2)
-        await FallingEdge(dut.clk)
-        dut.rst.value = 0
-        for _ in range(2**CACHE_SETS + 20):          # (after a reset the texture cache empties itself: busy for that long)
-            await FallingEdge(dut.clk)
-        assert not int(dut.busy.value), f"still busy after a reset {after} clocks into the setups"
-        assert await bench.read(rm.MODE) == rm.MODE_DEPTH_TEST | rm.MODE_DEPTH_WRITE and await bench.read(rm.PARAM) == 0
-        for addr, value in ((rm.DST_BASE, 0x3000), (rm.DST_SIZE, 30 << 16 | 40), (rm.MODE, rm.MODE_SETUP), (rm.COLOR, 0xCCCC)):
-            assert await bench.write(addr, value) == 0
-        before = len(bench.log)
-        for word in six_pixels + [0] * 3:
-            assert await bench.write(rm.PARAM, word) == 0
-        await bench.wait()
-        assert [data for _addr, data in bench.log[before:]] == [0xCCCC] * 6 and not bench.errors
 
 
-@cocotb.test(skip=not INDEXED)
-async def lists_with_two_textures(dut):
+@cocotb.test()
+async def the_parameter_list(dut):
     """The whole parameter list, all 80 places, against the model's after
-    every triangle: sent in every format or made of three vertices in the
-    vertex buffer, in every mode, with two textures and with one; the place
-    of the next word after every word of a list, and of a vertex, also when
+    every triangle, in every mode, with two textures and with one; the place
+    of the next word after every word of a vertex, also when
     the mode changes within one. The scissor rectangle is empty: this is about
     the lists, and with nothing to draw there can be many. Then how much
     longer the setup for two takes."""
-    rules = [edge.below_d_at_go.off for edge in (dut.u_engine.u_major, dut.u_engine.u_minor)]     # (as in any_parameters)
-    for rule in rules:
-        rule.value = 1
     bench = Bench(dut, seed=9)
     await bench.start()
     model = rm.RasterModel({}, DEPTH_WORDS, TEX_BITS)
@@ -1701,7 +1472,7 @@ async def lists_with_two_textures(dut):
             await FallingEdge(dut.clk)
         got = int(dut.u_regs.params.value)
         have = [(got >> 16 * place) & 0xFFFF for place in range(rm.PLACES)]
-        wrong = [place for place in range(known) if have[place] != model.params[place]]
+        wrong = [place for place in range(rm.PLACES) if have[place] != model.params[place]]
         assert not wrong, (f"{what}, mode {model.mode:#06x}: places {wrong}\n  hardware {[have[p] for p in wrong]}\n"
                            f"  model    {[model.params[p] for p in wrong]}")
 
@@ -1714,34 +1485,20 @@ async def lists_with_two_textures(dut):
         return [part for y in ys for part in (about(width), y)]
 
     def random_mode(two=None):
-        bits = [rm.MODE_SHADE, rm.MODE_TEXTURE, rm.MODE_TEXTURE, rm.MODE_PERSP, rm.MODE_MIP, rm.MODE_SETUP, rm.MODE_VERTEX_ALPHA,
-                rm.MODE_PERSP_COLOR]
+        bits = [rm.MODE_SHADE, rm.MODE_TEXTURE, rm.MODE_TEXTURE, rm.MODE_PERSP, rm.MODE_MIP, rm.MODE_VERTEX_ALPHA, rm.MODE_PERSP_COLOR]
         mode = sum({bit for bit in bits if rng.random() < 0.6})
         return mode | (rm.MODE_TWO_TEXTURES if (rng.random() < 0.7 if two is None else two) else 0)
 
-    async def send_list(changes=0.0):
-        """A list of any words, the first of them as the format wants them;
-        `changes`: how often the mode changes before a word."""
-        head = positions() if model.mode & rm.MODE_SETUP else [word(), rng.randrange(height), rng.randrange(9), rng.randrange(9)]
-        sent = 0
-        while True:
-            if rng.random() < changes:
-                await write(rm.MODE, random_mode())
-            await write(rm.PARAM, head[sent] if sent < len(head) else word())
-            sent += 1
-            place = model.read(rm.PARAM)
-            assert await bench.read(rm.PARAM) == place, f"after {sent} words, mode {model.mode:#06x}"
-            if place == 0:
-                return sent
-
     async def load_vertex(number, changes=0.0):
         await write(rm.VTX_ADDR, number)
-        about = positions()[:2]
-        at = 0
+        words, at = [word() for _ in range(16)], 0
+        words[:2] = positions()[:2]
+        distance = a_distance(rng)
+        words[rm.V_W:rm.V_W + 2] = [distance & 0xFFFF, distance >> 16]
         while True:
             if rng.random() < changes:
                 await write(rm.MODE, random_mode())
-            await write(rm.VTX_DATA, about[at] if at < 2 else word())
+            await write(rm.VTX_DATA, words[at])
             at = model.vtx_word
             assert await bench.read(rm.VTX_ADDR) == model.read(rm.VTX_ADDR), f"mode {model.mode:#06x}"
             if at == 0:
@@ -1753,45 +1510,34 @@ async def lists_with_two_textures(dut):
     await write(rm.SCISSOR_MIN, 0)
     await write(rm.SCISSOR_MAX, 0)
     everything = rm.MODE_SHADE | rm.MODE_TEXTURE | rm.MODE_PERSP | rm.MODE_MIP | rm.MODE_TWO_TEXTURES
-    await write(rm.MODE, everything)
-    known = rm.PARAMS_TWO
-    assert await send_list() == rm.PARAMS_TWO == 74
-    await same_list("the first list")
+    all_places = everything | rm.MODE_VERTEX_ALPHA | rm.MODE_PERSP_COLOR
+    await write(rm.MODE, all_places)
     vertices = [0, 1, 2, 3, 128, 254, 255]
     for number in vertices:
         await load_vertex(number)
-    # (Alpha's six are never sent: a triangle that has alpha fills them.)
-    await write(rm.MODE, rm.MODE_SETUP | rm.MODE_SHADE | rm.MODE_VERTEX_ALPHA)
     before = model.read(rm.TRIANGLES)
     while model.read(rm.TRIANGLES) == before:
-        await send_list()
-    known = rm.PLACES
-    await same_list("the first with alpha")
+        await write(rm.INDEX, rng.choice(vertices))
+        await bench.wait()
+    await same_list("the first")
 
     seen = collections.Counter()
-    for n in range(700):
+    for n in range(900):
         await write(rm.MODE, random_mode())
         await write(rm.TEX_LOD, rng.choice([0, word()]))
         changes = 0.04 if rng.random() < 0.3 else 0.0
-        mode = model.mode
         if rng.random() < 0.5:
-            sent = await send_list(changes)
-            assert changes or sent == rm.list_length(mode)
-            what = "a list"
-        else:
-            if rng.random() < 0.5:
-                await load_vertex(rng.choice(vertices), changes)
-            if rng.random() < 0.3:
-                await write(rm.MODE, random_mode())
-            mode, before = model.mode, model.indexed_count
-            await write(rm.PRIM, rng.randrange(16))
-            while model.indexed_count == before:
-                await write(rm.INDEX, rng.choice(vertices))
-            what = "an indexed triangle"
-        await same_list(f"{n}: {what}")
-        seen[what, rm.two_textures_on(mode), bool(mode & rm.MODE_PERSP)] += 1
+            await load_vertex(rng.choice(vertices), changes)
+        if rng.random() < 0.3:
+            await write(rm.MODE, random_mode())
+        mode, before = model.mode, model.indexed_count
+        await write(rm.PRIM, rng.randrange(16))
+        while model.indexed_count == before:
+            await write(rm.INDEX, rng.choice(vertices))
+        await same_list(f"triangle {n}")
+        seen[rm.two_textures_on(mode), bool(mode & rm.MODE_PERSP)] += 1
         assert await bench.read(rm.TRIANGLES) == model.read(rm.TRIANGLES)
-    assert len(seen) == 8 and min(seen.values()) > 20, seen
+    assert len(seen) == 4 and min(seen.values()) > 40, seen
     assert model.rejected > 50 and model.culled > 20 and model.read(rm.TRIANGLES) > 300, (model.rejected, model.culled)
     assert not bench.log and not bench.reads and not bench.errors
 
@@ -1825,19 +1571,15 @@ async def lists_with_two_textures(dut):
         waits.append(await bench.write(rm.COLOR, 0))
         await same_list("timed, colours")
     assert waits[1] - waits[0] == 6, waits
-    for rule in rules:
-        rule.value = 0
 
 
 @cocotb.test()
 async def indexed_triangles(dut):
     """Vertices loaded into the vertex buffer and drawn by their indices
-    (whichever submission format the rest of this file sends its triangles
-    in): a grid whose vertices are loaded once, as strips, as a list and as
+    more than once: a grid whose vertices are loaded once, as strips, as a list and as
     fans; with colours, with a texture, in perspective with mip levels; triangles culled by their winding;
     primitive restarts; rejected triangles; vertices of any words drawn in
-    any mode; and lists of the other formats in between. Then how long
-    writes wait, and a reset in the middle."""
+    any mode. Then how long writes wait, and a reset in the middle."""
     across, down = 5, 4
     at = lambda i, j: j * (across + 1) + i  # noqa: E731
     squares = [(i, j) for j in range(down) for i in range(across)]
@@ -1876,7 +1618,6 @@ async def indexed_triangles(dut):
         all_topologies(40)
         r.load_vertices(230, points, colors, uvs)                         # (the indices wrap past 255)
         all_topologies(230)
-        r.near_plane(2)
         r.load_vertices(100, points, colors, uvs, ws)
         all_topologies(100)
         r.texture(TEX_A, 16, levels=True)
@@ -1946,7 +1687,7 @@ async def indexed_triangles(dut):
             r.link.write(raster.RAST_VTX_ADDR, number)
             r._set_mode((raster.MODE_SHADE, raster.MODE_TEXTURE, raster.MODE_PERSP), (True, True, True))
             words = [about(r.width), about(r.height)] + [word() for _ in range(7)]
-            w = rng.getrandbits(rng.randint(1, 32))
+            w = a_distance(rng)
             r._block(raster.RAST_VTX_DATA, words + [w & 0xFFFF, w >> 16])
         for _ in range(60):
             shade, texture, persp, mip = (rng.random() < 0.5 for _ in range(4))
@@ -1970,53 +1711,17 @@ async def indexed_triangles(dut):
         r.mip()
         r._vtx_addr = None
 
-        # And lists of the other formats afterwards, and indexed again.
+        # And an ordinary triangle afterwards.
         r._set_mode((raster.MODE_SHADE, raster.MODE_TEXTURE, raster.MODE_PERSP, raster.MODE_MIP), (False,) * 4)
         r.depth(test=False)
-        for way, colour in (("pc_setup", 0x8888), ("unindexed", 0xAAAA), ("indexed", 0xBBBB)):
-            r.send_as(way)
-            r.triangle((2, 2, 1), (38, 2, 1), (2, 28, 1), color=colour)
-        # An indexed triangle is set up from its vertices whatever mode bit
-        # 11 says; and a list that was begun is at its first word again
-        # afterwards.
-        r.send_as("pc_setup")
-        r.load_vertices(60, [(2, 2, 1), (38, 2, 1), (2, 28, 1)])
-        r.link.write(raster.RAST_PARAM, 0x1111)
-        r.link.write(raster.RAST_PARAM, 0x2222)
-        assert model.read(rm.PARAM) == 2 and not model.read(rm.MODE) & rm.MODE_SETUP
-        r.draw_indexed([60, 61, 62], color=0xCCCC)
-        assert model.read(rm.PARAM) == 0
-        r.triangle((38, 28, 1), (38, 2, 1), (2, 28, 1), color=0xEEEE)
-        # Back-face culling is for indexed triangles: a list is drawn whatever its winding.
-        before = model.read(rm.TRIANGLES)
-        for kind in (rm.PRIM_CULL, rm.PRIM_CULL | rm.PRIM_CULL_CCW):
-            r.link.write(raster.RAST_PRIM, kind)
-            for way in ("pc_setup", "unindexed"):
-                r.send_as(way)
-                r.triangle((2, 2, 1), (38, 2, 1), (2, 28, 1), color=0xFFFF)
-                r.triangle((2, 2, 1), (2, 28, 1), (38, 2, 1), color=0xFFFF)
-        r._sent.pop(raster.RAST_PRIM, None)
-        assert model.read(rm.TRIANGLES) == before + 8
-        # The same with mip levels, where a list has its triangle LOD.
-        r.send_as("pc_setup")
-        r.texture(TEX_A, 16, levels=True)
-        verts = [(2, 2, 1), (38, 2, 1), (2, 28, 1), (38, 28, 1)]
-        uvs = [(0, 0), (16, 0), (0, 16), (16, 16)]
-        r.load_vertices(64, verts, uvs=uvs)
-        r.triangle(*verts[:3], uvs=uvs[:3])
-        r.link.write(raster.RAST_PARAM, 0x3333)
-        before = model.read(rm.TRIANGLES)
-        assert r.draw_indexed([64, 65, 66]) == 1 and model.read(rm.PARAM) == 0 and model.read(rm.TRIANGLES) == before + 1
-        r.triangle(*verts[1:], uvs=uvs[1:])
-        assert r.draw_indexed([65, 67, 66]) == 1 and model.read(rm.TRIANGLES) == before + 3
-        r.texture(TEX_A, 16)
+        r.triangle((2, 2, 1), (38, 2, 1), (2, 28, 1), color=0xBBBB)
         r.depth()
 
     bench = Bench(dut, stall=0.3, seed=9)
     await bench.start()
     writes = await compare(bench, draw, 0x3000, 40, 30, textures=some_textures(random.Random(1)))
     colours = [data for _addr, data in bench.log]
-    assert writes > 8000 and all(colours.count(c) > 100 for c in (0x1234, 0x8888, 0xAAAA, 0xBBBB, 0xCCCC, 0xEEEE))
+    assert writes > 8000 and all(colours.count(c) > 100 for c in (0x1234, 0xBBBB))
 
     # The registers: what is kept of a write, and after a reset.
     await bench.wait()
@@ -2054,9 +1759,8 @@ async def indexed_triangles(dut):
         assert await bench.read(rm.VTX_ADDR) == 31
 
     # A write behind the index that completes a triangle waits for
-    # primitive assembly, edge setup, attribute setup and the drawing: 25
-    # clocks more than behind the same triangle sent as a list of three
-    # vertices. A vertex's word waits like any other write. Behind a
+    # primitive assembly, edge setup, attribute setup and the drawing: about
+    # 25, 150 and 28 clocks and the drawing if there is depth only. A vertex's word waits like any other write. Behind a
     # triangle that is rejected, or one that is culled: primitive assembly
     # and the first clocks of edge setup only: until the direction's sum is
     # there, which says that this rejected one's vertices are on one line,
@@ -2102,13 +1806,11 @@ async def indexed_triangles(dut):
     # the drawing: not busy after it, the registers are 0 again, the
     # vertices are still there (a memory is not cleared), and the next
     # triangle is taken and drawn.
-    # After it a shaded triangle sent as a list of three vertices is set up
-    # from that list.
+    # After it a shaded triangle, with new vertices, is as ever.
     mem, _model, link, r = setup(40, 30, 0x3000)
-    r.send_as("unindexed")
     r.depth(test=False)
     r.triangle((20, 3, 1), (33, 9, 1), (22, 14, 1), colors=[(255, 0, 0), (0, 255, 0), (0, 0, 255)])
-    a_list, its_writes = list(link.sent), list(mem.log)
+    its_orders, its_writes = list(link.sent), list(mem.log)
     assert len(its_writes) > 40
     await verts(24, [(2, 2), (12, 2), (2, 4)])                      # nine pixels: not the six of the other
     for after in (1, 5, 12, 22, 24, 30, 60, 100, 140, 150, 165, 180):       # (busy for about 200 clocks here)
@@ -2128,12 +1830,12 @@ async def indexed_triangles(dut):
         for _ in range(2**CACHE_SETS + 20):          # (after a reset the texture cache empties itself: busy for that long)
             await FallingEdge(dut.clk)
         assert not int(dut.busy.value), f"still busy after a reset {after} clocks in"
-        assert await bench.read(rm.PRIM) == await bench.read(rm.TEX_LOD) == 0 and await bench.read(rm.VTX_ADDR) == 0 and await bench.read(rm.PARAM) == 0
+        assert await bench.read(rm.PRIM) == await bench.read(rm.TEX_LOD) == 0 and await bench.read(rm.VTX_ADDR) == 0
         before = len(bench.log)
-        for addr, value in a_list:
+        for addr, value in its_orders:
             await bench.write(addr, value)
         await bench.wait()
-        assert bench.log[before:] == its_writes, f"a list of three vertices after a reset {after} clocks in"
+        assert bench.log[before:] == its_writes, f"a triangle after a reset {after} clocks in"
         for addr, value in ((rm.DST_BASE, 0x3000), (rm.DST_SIZE, 30 << 16 | 40), (rm.MODE, 0), (rm.COLOR, 0xDDDD)):
             assert await bench.write(addr, value) == 0
         before = len(bench.log)
@@ -2293,7 +1995,7 @@ async def colour_combine(dut):
             r.texture(TEX_A, 16, filter=more == "trilinear", levels=more == "trilinear", format=rng.choice(("argb4444", "argb4444", "rgb565")))
             r.texture2(None) if combine in (None, "none") else r.texture2(TEX_A, 16, filter=False, combine=combine, format="argb4444")
             low, high = rng.choice([(0, 255), (0, 255), (100, 160), (255, 255), (0, 0), (128, 128)])
-            alphas = [rng.randrange(256) for _ in range(4)] if FPGA_SETUP and rng.random() < 0.5 else None
+            alphas = [rng.randrange(256) for _ in range(4)] if rng.random() < 0.5 else None
             corners = [(0, 0), (16, 0), (0, 16), (16, 16)]
             colours = [(low, high, low), (low, low, high), (high, low, low), (high, high, high)]
             if alphas:
@@ -2309,13 +2011,12 @@ async def colour_combine(dut):
     assert len(seen) == 40, seen
 
 
-@cocotb.test(skip=not FPGA_SETUP)
+@cocotb.test()
 @cocotb.parametrize(stall=[0.0, 0.4])
 async def vertex_alpha(dut, stall):
     """An alpha at each vertex, with no, one and two textures in every combine
     mode, any constant alpha, the alpha test, blended in every mode or not;
-    triangles without it in between, in every format: also edge parameters and gradients with the
-    mode's bit on, which have none. The hardware does what the model does."""
+    triangles without it in between. The hardware does what the model does."""
     seen = collections.Counter()
 
     def draw(r, rng):
@@ -2339,7 +2040,7 @@ async def vertex_alpha(dut, stall):
             r.alpha_test(rng.choice(("always", "gequal", "less", "greater", "equal")), rng.choice([0, 1, 128, 254, 255, rng.randrange(256)]))
             r.blend(rng.random() < 0.6, rng.choice([255, 255, 254, 128, 1, 0, rng.randrange(256)]), mode=rng.choice(raster.BLEND_MODES))
             r.color_combine(rng.choice(raster.COLOR_COMBINES), rng.choice([None, True, False]), rng.random() < 0.7)
-            kind = rng.choice(["alpha"] * 4 + ["none", "colour", "gradients"])
+            kind = rng.choice(["alpha"] * 4 + ["none", "colour"])
             tri, colours = random_triangle(rng, r.width, r.height), three_colours(rng)
             more = {}
             if textured:
@@ -2351,20 +2052,9 @@ async def vertex_alpha(dut, stall):
                 more["colors"] = [(*colour, alpha) for colour, alpha in zip(colours, alphas)]
             elif kind != "none":
                 more["colors"] = colours
-            if kind != "gradients":
-                before = model.counters[rm.PIXELS]
-                r.triangle(*tri, **more)
-                seen[kind, textured] += model.counters[rm.PIXELS] - before
-            else:
-                words = raster.triangle_words(*[tuple(round(16 * part) if k < 2 else part for k, part in enumerate(vertex)) for vertex in tri],
-                                              colors=colours, height=r.height)
-                if words:
-                    before = model.counters[rm.PIXELS]
-                    r._set_mode((raster.MODE_TEXTURE, raster.MODE_TWO_TEXTURES, raster.MODE_SETUP, raster.MODE_SHADE, raster.MODE_VERTEX_ALPHA),
-                                (False, False, False, True, True))
-                    r.send(words)
-                    r.send_as(FORMAT)
-                    seen[kind, 0] += model.counters[rm.PIXELS] - before
+            before = model.counters[rm.PIXELS]
+            r.triangle(*tri, **more)
+            seen[kind, textured] += model.counters[rm.PIXELS] - before
 
     bench = Bench(dut, stall=stall, seed=14)
     await bench.start()
@@ -2376,7 +2066,7 @@ async def vertex_alpha(dut, stall):
         pixels += bench.model.counters[rm.PIXELS]
         written += bench.model.counters[rm.WRITTEN]
         blended_pixels += bench.blended
-    assert all(seen["alpha", textured] > 1000 for textured in range(3)) and seen["gradients", 0] > 300, seen
+    assert all(seen["alpha", textured] > 1000 for textured in range(3)), seen
     assert written > 3000 and pixels - written > 3000 and blended_pixels > 1000, (pixels, written, blended_pixels)
 
 
@@ -2385,9 +2075,8 @@ async def vertex_alpha(dut, stall):
 async def colour_in_perspective(dut, stall):
     """Indexed triangles with their colours in perspective (docs/perspective-colour.md): without
     texture, with one and with two, with and without an alpha, in random states, near and far
-    vertices, some so far that a colour is stopped at 255; between triangles with linear colour, in one
-    colour, and sent on RAST_PARAM while the mode's bit is on, to which it does nothing. Two
-    triangles of a floor too. The hardware does what the model does."""
+    vertices, some so far that a colour is stopped at 255; between triangles with linear colour and in one
+    colour. Two triangles of a floor too. The hardware does what the model does."""
     seen, stopped = collections.Counter(), []
     divided = rm.perspective_colour
 
@@ -2401,7 +2090,7 @@ async def colour_in_perspective(dut, stall):
         model = r.link.model
         r.clear_depth()
         textures = textures_for(r)
-        ways = [(textured, kind) for textured in (0, 1, 2) for kind in ("alpha", "colour", "linear", "far", "floor", "list", "none")] * 2
+        ways = [(textured, kind) for textured in (0, 1, 2) for kind in ("alpha", "colour", "linear", "far", "floor", "none")] * 2
         rng.shuffle(ways)
         for textured, kind in ways:
             at, at2 = rng.choice(textures), rng.choice(textures)
@@ -2432,21 +2121,10 @@ async def colour_in_perspective(dut, stall):
                 colours = [[*colour, rng.choice([0, 255, rng.randrange(256)])] for colour in colours]
             uvs, uvs2 = ([(rng.uniform(-60, 60), rng.uniform(-60, 60)) for _ in points] for _ in range(2))
             before = model.counters[rm.PIXELS]
-            if kind == "list":
-                words = raster.triangle_words(*[tuple(round(16 * part) if k < 2 else part for k, part in enumerate(vertex)) for vertex in points],
-                                              colors=[colour[:3] for colour in colours], uvs=uvs if textured else None, height=r.height,
-                                              ws=[1, 2, 3] if textured else None, fpga_setup=FPGA_SETUP)
-                if not words:
-                    continue
-                r._set_mode((raster.MODE_TEXTURE, raster.MODE_TWO_TEXTURES, raster.MODE_SHADE, raster.MODE_VERTEX_ALPHA, raster.MODE_PERSP,
-                             raster.MODE_MIP, raster.MODE_PERSP_COLOR), (textured, False, True, False, True, False, True))
-                r.send(words)
-                assert not model.persp_color
-            else:
-                r.load_vertices(40, points, colors=colours if kind != "none" else None, uvs=uvs if textured else None,
-                                uvs2=uvs2 if textured == 2 else None, ws=ws)
-                r.draw_indexed(indices, "strip", color=0x5A5A)
-                assert model.persp_color == (kind not in ("linear", "none")) or model.counters[rm.PIXELS] == before
+            r.load_vertices(40, points, colors=colours if kind != "none" else None, uvs=uvs if textured else None,
+                            uvs2=uvs2 if textured == 2 else None, ws=ws)
+            r.draw_indexed(indices, "strip", color=0x5A5A)
+            assert model.persp_color == (kind not in ("linear", "none")) or model.counters[rm.PIXELS] == before
             seen[kind, textured] += model.counters[rm.PIXELS] - before
 
     bench = Bench(dut, stall=stall, seed=16)
@@ -2460,40 +2138,9 @@ async def colour_in_perspective(dut, stall):
             written += await compare(bench, draw, base, width, height, seed=90 + seed, textures=some_textures(random.Random(seed)), words=there)
         finally:
             rm.perspective_colour = divided
-    assert len(seen) == 21 and min(seen.values()) > 200 and written > 5000, (written, seen)
+    assert len(seen) == 18 and min(seen.values()) > 200 and written > 5000, (written, seen)
     dut._log.info(f"colours stopped at 255: {len(stopped)}")
     assert len(stopped) > 10, len(stopped)
-
-
-@cocotb.test()
-async def indexed_whatever_mode_bit_11_says(dut):
-    """An indexed triangle goes through triangle setup also with mode bit 11
-    off, as a program has it that sends its other triangles as gradients: the second texture is then
-    drawn from its own mip level, not from level 0 (DEF-12), and the vertices' alpha counts."""
-    levels_seen = set()
-
-    def draw(r, rng):
-        model = r.link.model
-        points = model.texture_points
-        model.texture_points = lambda here, second=False: [
-            out := points(here, second), second and levels_seen.update(level for _u, _v, level in out[0])][0]
-        r.clear_depth()
-        r.depth(test=False, write=False)
-        r.send_as("pc_setup")
-        r.texture(TEX_A, 16)
-        r.texture2(TEX_B, 128, levels=True)
-        r.alpha_test("gequal", 90)
-        for reach in (20, 100, 300, 700):
-            corners = [(0, 0, 9), (r.width, 0, 9), (0, r.height, 9)]
-            r.load_vertices(9, corners, colors=[(250, 255, 9, 255), (9, 80, 255, 0), (90, 255, 200, 255)],
-                            uvs=[(0, 0), (16, 0), (0, 16)], uvs2=[(0, 0), (reach, 0), (0, reach)])
-            assert r.draw_indexed([9, 10, 11]) and not model.mode & rm.MODE_SETUP and model.mode & rm.MODE_VERTEX_ALPHA
-            r.triangle(*[(r.width - x, r.height - y, z) for x, y, z in corners], color=0x1234)       # and one as gradients behind it
-
-    bench = Bench(dut, seed=15)
-    await bench.start()
-    assert await compare(bench, draw, 0x1000, 40, 30, textures=some_textures(random.Random(3))) > 1500
-    assert len(levels_seen) >= 3, levels_seen
 
 
 @cocotb.test()
@@ -2747,27 +2394,28 @@ async def commands_wait_for_each_other(dut):
 
     # Two rectangles one behind the other: 8 x 4 pixels, then the same place
     # in another colour and further away, which must find the first one's
-    # depths there and draw nothing. (As parameters a rectangle is a triangle
-    # with upright edges: the long edge at x = 2, the first short one at 10
-    # for 4 rows, and no rows for the second.)
-    def square(z):
-        return [0, 1, 4, 0] + [2, 0, 0, 0, 1] + [10, 0, 0, 0, 1] + [0] * 5 + [0, z, 0, 0, 0, 0]
+    # depths there and draw nothing. Two triangles each, a fan.
+    async def square(z):
+        for n, (x, y) in enumerate(((2, 1), (10, 1), (10, 5), (2, 5))):
+            await bench.write(rm.VTX_ADDR, n)
+            for word in (16 * x, 16 * y, z):
+                await bench.write(rm.VTX_DATA, word)
+        for index in (rm.INDEX_RESTART, 1, 2, 3):
+            await bench.write(rm.INDEX, index)
 
+    assert await bench.write(rm.PRIM, rm.PRIM_FAN) == 0
     assert await bench.write(rm.COLOR, 0xAAAA) == 0
-    for word in square(100):
-        assert await bench.write(rm.PARAM, word) == 0
+    await square(100)
     assert await bench.read(rm.CTRL) == 1
     assert await bench.write(rm.COLOR, 0x5555) > 30        # waited for the drawing: the colour was in use
-    for word in square(200):
-        assert await bench.write(rm.PARAM, word) == 0
+    await square(200)
     await bench.wait()
     assert not bench.errors, bench.errors[:3]
-    assert bench.log == [(0x100 + y * 16 + x, 0xAAAA) for y in range(1, 5) for x in range(2, 10)]
+    assert sorted(bench.log) == [(0x100 + y * 16 + x, 0xAAAA) for y in range(1, 5) for x in range(2, 10)]
 
     # A mode written behind a triangle does not change that triangle.
     await bench.write(rm.COLOR, 0x7777)
-    for word in square(300):                               # further away still: nothing
-        await bench.write(rm.PARAM, word)
+    await square(300)                                      # further away still: nothing
     await bench.write(rm.MODE, 0)                          # depth test off, but only from here on
     await bench.wait()
     assert len(bench.log) == 32
@@ -2778,21 +2426,18 @@ async def commands_wait_for_each_other(dut):
 async def overlapped(dut, stall, gaps):
     """Triangles set up while the one before is drawn: large ones and ones of
     a few pixels in any order, so that now the drawing ends first and now the
-    setup, over each other; indexed ones and lists, mixed, with no state written in
-    between; culled and rejected ones among them. The indexed ones use the
+    setup, over each other, with no state written in
+    between; culled and rejected ones among them. They use the
     same few vertices, which are written again as soon as the bus lets them be. What a
-    triangle has beside the list (the second texture's triangle LOD, whether there is vertex alpha,
-    colour in perspective) is another for the one drawn and the one set up."""
+    triangle has beside the list, the second texture's triangle LOD, is another for the one drawn and the one set up."""
     def draw(r, rng):
         r.clear_depth()
         r.texture(TEX_A, 16, filter=True, levels=True)
         for _ in range(8):
-            r.send_as(rng.choice(["pc_setup", "unindexed"]))           # what a list is, that is not indexed
             textured, two, shade = rng.random() < 0.7, rng.random() < 0.5, rng.random() < 0.7
             r.texture2(*((TEX_B, 32) if two else (None,)), **({"levels": True} if two else {}))
             r.perspective_color(rng.random() < 0.5)
             colour, persp, alpha = rng.getrandbits(16), textured and rng.random() < 0.6, rng.random() < 0.5
-            mode_is_set = False
             r.alpha_test(*rng.choice([("always", 0), ("gequal", 128)]))        # (what alpha a pixel has shows in this only)
             for _ in range(9):
                 reach = rng.choice([1, 2, 5, 60])
@@ -2808,33 +2453,11 @@ async def overlapped(dut, stall, gaps):
                     more["uvs2"] = [(rng.uniform(0, 32) * scale, rng.uniform(0, 32) * scale) for _ in range(3)]
                 if persp:
                     more["ws"] = [rng.uniform(1, 20) for _ in range(3)]
-                if rng.random() < 0.65:
-                    first = rng.randrange(3)
-                    if shade and alpha:
-                        more["colors"] = [[*three, rng.randrange(256)] for three in more["colors"]]
-                    r.load_vertices(first, corners, **more)
-                    r.draw_indexed([first + n for n in rng.sample(range(3), 3)], cull=rng.choice([None, None, "cw", "ccw"]), color=colour)
-                    mode_is_set = True
-                else:
-                    # In the mode that the indexed ones have, with its bits for vertex alpha and colour in perspective, which
-                    # do not count for a list (and the library would take them away: a write that waits).
-                    set_mode = r._set_mode
-                    if mode_is_set:
-                        r._set_mode = lambda *_bits: None
-                    r.triangle(*corners, color=colour, **more)
-                    r._set_mode = set_mode
-        # A large list of gradients, which has no alpha, between two indexed triangles that have one, of 0, with the alpha test on: all
-        # of the large one is drawn, also while the next one is set up.
-        r.send_as("pc_setup")
-        r.texture2(None)
-        r.depth(test=False)
-        r.alpha_test("gequal", 128)
-        r.load_vertices(0, [(0, 0, 9), (3, 0, 9), (0, 3, 9)], colors=[(255, 0, 0, 0)] * 3)
-        r.draw_indexed([0, 1, 2])
-        set_mode, r._set_mode = r._set_mode, lambda *_bits: None
-        r.triangle((0, 0, 5), (r.width, 0, 5), (0, r.height, 5), colors=[(1, 2, 250)] * 3)
-        r._set_mode = set_mode
-        r.draw_indexed([0, 1, 2])
+                first = rng.randrange(3)
+                if shade and alpha:
+                    more["colors"] = [[*three, rng.randrange(256)] for three in more["colors"]]
+                r.load_vertices(first, corners, **more)
+                r.draw_indexed([first + n for n in rng.sample(range(3), 3)], cull=rng.choice([None, None, "cw", "ccw"]), color=colour)
 
     bench = Bench(dut, stall, seed=61)
     await bench.start()
@@ -2939,13 +2562,11 @@ async def speed(dut):
 
     def set_up_of(colours, numbers):
         """The clocks that the first of two triangles' attribute setup takes for
-        attributes on top of the depth, where the FPGA works them out: 6
+        attributes on top of the depth: 6
         for each (rtl/rast/rast_attr_setup.sv). The second one's costs
         nothing: it is done while the first is drawn."""
-        clocks = 6 * (colours + numbers) if FPGA_SETUP else 0
-        if INDEXED:     # and primitive assembly: 6 for the colours, 13 for u and v, 46 for S, T and Q
-            clocks += 6 * (colours > 0) + 13 * (numbers > 0) + 46 * (numbers == 3)
-        return clocks
+        # and primitive assembly: 6 for the colours, 13 for u and v, 46 for S, T and Q
+        return 6 * (colours + numbers) + 6 * (colours > 0) + 13 * (numbers > 0) + 46 * (numbers == 3)
 
     # The same with a colour per vertex and dithering: not a clock more
     # for the drawing.
@@ -3068,12 +2689,11 @@ async def speed(dut):
                     if texture:
                         uvs = [(x, y) for x, y, _z in verts]
                         r.triangle(*verts, uvs=uvs, colors=colors, **({"uvs2": uvs} if second else {}))
-                    else:   # no texture, and the mode's bit for the mip levels set all the same
-                        words = raster.triangle_words(*[(16 * x, 16 * y, z) for x, y, z in verts], colors, None, r.height,
-                                                      fpga_setup=FPGA_SETUP)
+                    else:   # no texture, and the mode's bits for the mip levels and the second one set all the same
+                        # (past the library, which would write the mode for each triangle, and that waits for the drawing)
                         r._set_mode((raster.MODE_SHADE, raster.MODE_TEXTURE, raster.MODE_PERSP, raster.MODE_MIP,
                                      raster.MODE_TWO_TEXTURES), (True, False, False, True, second))
-                        r.send(words)
+                        draw_words(r, [vertex_words(make_vertex((16 * x, 16 * y, z), colour)) for (x, y, z), colour in zip(verts, colors)])
                 r._tex_levels = levels
         return draw
 
@@ -3119,8 +2739,8 @@ async def speed(dut):
     assert await clocks_for(trilinear=True, texture=False, second=True) == plain
 
 
-def run(tex_bits, cache_sets, only=None, way="pc_setup", blend_fifo=64):
-    name = f"rasteriser_tex{tex_bits}_cache{cache_sets}{'' if way == 'pc_setup' else '_' + way}"
+def run(tex_bits, cache_sets, only=None, blend_fifo=64):
+    name = f"rasteriser_tex{tex_bits}_cache{cache_sets}"
     build_dir = ROOT / "build" / "cocotb" / name
     rtl = ROOT / "rtl"
     runner = get_runner("verilator")
@@ -3165,7 +2785,7 @@ def run(tex_bits, cache_sets, only=None, way="pc_setup", blend_fifo=64):
         test_module="test_rasteriser",
         build_dir=build_dir,
         test_dir=build_dir,
-        extra_env={"RAST_TEX_BITS": str(tex_bits), "RAST_CACHE_SETS": str(cache_sets), "RAST_FORMAT": way},
+        extra_env={"RAST_TEX_BITS": str(tex_bits), "RAST_CACHE_SETS": str(cache_sets)},
         test_filter=only,
     )
 
@@ -3174,21 +2794,10 @@ def test_rasteriser():
     run(7, 6)
 
 
-def test_rasteriser_unindexed():
-    """All of it again with every triangle sent as its three vertices."""
-    run(7, 6, way="unindexed")
-
-
-def test_rasteriser_indexed():
-    """And with every triangle as three vertices in the FPGA's vertex buffer
-    and their three indices."""
-    run(7, 6, way="indexed")
-
-
 def test_rasteriser_smallest_cache():
     """Also with the smallest FIFOs in rast_blend: blended pixels are then
     read and written in batches of 8, and the unit is full most of the time."""
-    run(5, 3, blend_fifo=16, only="textured_triangles|clamped_textures|texture_sizes|texture_levels|any_parameters|what_is_cached|flushing|drawn_textures|fog|two_levels|[.]two_textures|combined|mixed|colour_combine|colour_in_perspective|not_square|blended|pixel_alpha|cut_out")
+    run(5, 3, blend_fifo=16, only="textured_triangles|clamped_textures|texture_sizes|texture_levels|any_words|what_is_cached|flushing|drawn_textures|fog|two_levels|[.]two_textures|combined|mixed|colour_combine|colour_in_perspective|not_square|blended|pixel_alpha|cut_out")
 
 
 def test_rasteriser_as_on_the_board():

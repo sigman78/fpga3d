@@ -1,5 +1,7 @@
 # Perspective-correct colour and alpha: design
 
+*Note of 2026-12-30: with version 3 of the registers every triangle comes from the vertex buffer, and `RAST_PARAM`, `RAST_MODE` bit 11 and the formats `pc_setup` and `unindexed` are gone (`draw-calls.md`, step 2). What the text says of them no longer matters.*
+
 *2026-12-22. ATT-07. Agreed with the user the same day. In the reference model and the library since then
 (`hist/2026-12-22-colour-in-perspective-model.md`), and in the FPGA and on the board (`hist/2026-12-22-colour-in-perspective-in-the-fpga.md`).
 The text is the design as it was agreed: its counts of clocks and of hardware are estimates, and "As built" below has the measured ones.

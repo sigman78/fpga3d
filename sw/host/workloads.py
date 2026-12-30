@@ -213,7 +213,7 @@ def main():
     args = parser.parse_args()
     from corridor import ModelLink
     link = ModelLink()
-    workload = WORKLOADS[args.name](Device(link, W, H, fmt="indexed"))
+    workload = WORKLOADS[args.name](Device(link, W, H))
     stats = workload.draw(args.step)
     print(f"{args.name}, view {args.step}: {workload.triangles} triangles, {stats.triangles} drawn from {stats.vertices} vertices, {2 * stats.words / 1000:.0f} kB; {stats.clipped} clipped, {stats.culled} culled")
     if args.out:

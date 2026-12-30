@@ -12,8 +12,8 @@ test is "the hardware is the model", for
   - vertices of any sixteen words, and vertices as a picture has them;
   - every mode (shading, texture, perspective, two textures, vertex alpha, colour in perspective);
   - vertices in one row, at one place, one vertex twice or three times;
-  - 1/w of every size: 0, one bit, next to 2**30, 2**31 and above, the three
-    far apart or equal;
+  - 1/w, a floating point number, of every size: 0, exponent 1, 254 and 255, with
+    a sign, the three equal, near each other or as far apart as they go;
   - u, v, u2 and v2 at the ends of what 32 bits hold;
   - a vertex written in the clock before `go`;
   - one triangle started in the clock the one before is done;
@@ -38,7 +38,7 @@ sys.path.insert(0, str(ROOT / "sim" / "models"))
 import raster_model as rm  # noqa: E402
 
 M16, M32 = 0xFFFF, 0xFFFFFFFF
-MOST_CLOCKS = 164                  # a triangle does not take longer: see the_model_s_words
+MOST_CLOCKS = 165                  # a triangle does not take longer: see the_model_s_words
 ENDS_16 = [0, 1, M16, 0x7FFF, 0x8000, 0x8001, 0x7FFE]
 ENDS_32 = [0, 1, M32, 0x7FFFFFFF, 0x80000000, 0x80000001, 0x7FFFFFFE, 0x00010000, 0xFFFF0000, 0x3FFFFFFF, 0x40000000]
 MODES = list(itertools.product((0, 1), repeat=6))      # shade, texture, persp, two, with_alpha, persp_color
@@ -127,6 +127,11 @@ class Bench:
         return clocks
 
 
+def a_float(rng, exponent):
+    """The bits of a floating point number with this exponent."""
+    return exponent << 23 | rng.choice([0, 1, 0x7FFFFF, rng.getrandbits(23), rng.getrandbits(23)])
+
+
 def a_vertex(rng, kind):
     """Sixteen words for a vertex in the vertex buffer."""
     words = [rng.getrandbits(16) for _ in range(16)]
@@ -140,11 +145,13 @@ def a_vertex(rng, kind):
         return words
     # As a picture has them: on or around a surface, u, v, u2 and v2 within 2,048
     # texels, 1/w of any size.
+    # (Mostly the exponents are near each other: any two of 256 are 85 apart.)
     words[0], words[1] = (rng.randint(-200, 16 * 340) & M16, rng.randint(-200, 16 * 260) & M16)
     for at in (rm.V_U, rm.V_V, rm.V_U2, rm.V_V2):
         value = rng.randint(-(2048 << 16), 2048 << 16) & M32
         words[at:at + 2] = [value & M16, value >> 16]
-    w = rng.getrandbits(rng.randint(1, 32)) if kind == "picture" else rng.choice(ENDS_32)
+    w = (a_float(rng, rng.randint(120, 130)) if kind == "picture" else
+         rng.choice(ENDS_32) if rng.random() < 0.3 else a_float(rng, rng.choice([0, 1, 2, 30, 31, 32, 33, 127, 254, 255])))
     words[rm.V_W:rm.V_W + 2] = [w & M16, w >> 16]
     return words
 
@@ -168,10 +175,10 @@ async def triangles(bench, rng, count):
         if row < 0.08:                                             # and at one place
             for index in indices[:rng.choice([2, 3])]:
                 verts[index][0] = verts[indices[0]][0]
-        if kind != "ends" and rng.random() < 0.3:                  # 1/w near each other: within two bits
+        if kind != "ends" and rng.random() < 0.3:                  # 1/w near each other: exponents at most one apart
             w = verts[indices[0]][rm.V_W] | verts[indices[0]][rm.V_W + 1] << 16
             for index in indices[1:]:
-                near = min(max(w + rng.randint(-w // 2, w), 0), M32)
+                near = a_float(rng, min(max((w >> 23 & 255) + rng.randint(-1, 1), 0), 255))
                 verts[index][rm.V_W:rm.V_W + 2] = [near & M16, near >> 16]
         this = (indices, rng.choice(MODES), [rng.getrandbits(16) for _ in range(rm.PLACES)])
         for index in set(indices):
@@ -195,8 +202,8 @@ async def the_model_s_words(dut):
         dut._log.info(f"shade/texture/perspective/two/alpha/colour in perspective {flags}: {len(clocks)} triangles, {min(clocks)} to {max(clocks)} clocks")
     # Without perspective always the same: 24 clocks with depth only, 6 more for
     # the colours, 12 more for u and v, 12 more for u2 and v2. In perspective 38
-    # more than that, with two textures 62, and a clock for each bit that 1/w is
-    # moved: none and all 30 were among them. The second texture's bit counts
+    # more than that, with two textures 62, and a clock for each bit that a 1/w is
+    # moved: none and all 31 were among them. The second texture's bit counts
     # only with texture. Colour in perspective (which counts only with shading and
     # perspective): 6 clocks for each part at each vertex, less the 6 of the
     # copy, and without texture the 1/w and Q for it.
@@ -205,8 +212,7 @@ async def the_model_s_words(dut):
         color = color and shade and persp
         least = 24 + 6 * shade + (12 + 12 * two + (38 + 24 * two) * persp) * texture + (12 + 6 * alpha + 17 * (not texture)) * color
         scaled = persp and (texture or color)
-        assert least <= min(clocks) <= least + (2 if scaled else 0) and max(clocks) <= least + (30 if scaled else 0), (flags, least, min(clocks), max(clocks))
-        assert not scaled or max(clocks) > least + 25
+        assert least <= min(clocks) <= least + (2 if scaled else 0) and max(clocks) == least + (31 if scaled else 0), (flags, least, min(clocks), max(clocks))
 
 
 @cocotb.test()
@@ -243,7 +249,8 @@ async def reset_in_the_middle(dut):
     rng = random.Random(83)
     for index in range(6):
         words = a_vertex(rng, "picture")
-        words[rm.V_W:rm.V_W + 2] = [rng.getrandbits(16) | 1, 0]    # 1/w small: moved far
+        w = a_float(rng, 127 - 15 * (index % 3 == 1))
+        words[rm.V_W:rm.V_W + 2] = [w & M16, w >> 16]              # one of them 15 bits to move
         await bench.load(index, words)
     flags = (1, 1, 1, 1, 1, 1)
     first = [rng.getrandbits(16) for _ in range(rm.PLACES)]
