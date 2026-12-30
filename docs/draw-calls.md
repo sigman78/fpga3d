@@ -210,7 +210,7 @@ A frame from the first draw call until the FPGA has drawn it, with nothing overl
 | quake, the heaviest frame | 42.1 | 37.8 | 8.6 | 7.9 | 18.9 |
 
 - **Busy is what the replay said**, within half a millisecond.
-- **The whole route,** 69 s, where sending and drawing overlap: 57.1 frames a second instead of 56.5, 92.9% of them on time instead of 91.7%, 99% of the frames within 25 ms instead of 28. The PC takes 4.7 ms a frame at the median and took 4.0: walls share few vertices, and cutting and packing costs something.
+- **The whole route,** 69 s, where sending and drawing overlap: 57.1 frames a second instead of 56.5, in two pairs of rides, 92.9% of them on time instead of 91.7 and 92.4%, 99% of the frames within 25 ms instead of 27 and 28. The 7% that are late are not new: `hist/2026-12-30-late-frames.md`. The PC takes 4.7 ms a frame at the median and took 4.0: walls share few vertices, and cutting and packing costs something.
 - **`shuffled` is slower than before,** as expected: nothing to share, and the search for it costs 3 ms. `mesh.optimize` at loading is for such meshes.
 
 ## Workloads, and where they stand before step 1

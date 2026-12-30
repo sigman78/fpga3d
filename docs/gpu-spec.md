@@ -39,7 +39,7 @@ the code and the tests, and in talk.
 | `BLD` | Tests and blending | 9 |
 | `BLT` | 2D unit | 10 |
 | `CMD` | Commands, state and status | 11 |
-| `SPD` | Speed: measured figures and speed goals | 12 |
+| `SPD` | Speed: measured figures and speed goals | 13 |
 | `DEF` | Known defects and rough edges | 14 |
 
 The rules, so that a reference written down today still means the same thing later:
@@ -336,6 +336,7 @@ alpha test and depth test; depth write; blend; dither; write.
 | SPD-11 | A culled triangle dropped as soon as its winding is known | **Done** | Ten clocks into edge setup: 39 clocks a culled triangle with depth only, measured on the board (about 180 before) |
 | SPD-14 | Triangle setup in two stages | **Planned** | Added 2026-12-30. A triangle's vertices are assembled while the one before it is in edge and attribute setup (`draw-calls.md`, step 3) |
 | SPD-13 | Depth test before the texture | **Done** | Added 2026-12-29, on the board the same day. A hidden pixel costs one clock at most and fetches no texels, whatever the pixel would have taken; also with the alpha test, since the depth is still written at the end. `hist/2026-12-29-depth-test-first.md` |
+| SPD-15 | The PC prepares the next frame while the FPGA draws this one | **Planned** | Proposed 2026-12-30, in the library only. Today `Device.present` waits until the FPGA has drawn, so the two take turns: on the Quake ride 7% of the frames miss a refresh. `hist/2026-12-30-late-frames.md` |
 | SPD-12 | A culled triangle found before primitive assembly's perspective work | **Planned** | Part of the same proposal. A culled triangle in perspective still pays primitive assembly's products: 98 clocks with everything on |
 
 ## 13. The checklist in short
@@ -349,7 +350,7 @@ alpha test; a second texture with mip levels of its own, multiplied with the fir
 scissor rectangle; the depth test before the texture; clamp addressing for each of u and v; a capability and version register; a link of 14.8 MB/s beside the serial line.
 
 **Planned:** 640x480 with its depth buffer (TGT-04, DEP-07); 10,000 triangles a
-frame (SPD-08, SPD-12); more pixels a clock (SPD-10); triangle setup in two stages (SPD-14, `draw-calls.md`).
+frame (SPD-08, SPD-12); more pixels a clock (SPD-10); triangle setup in two stages (SPD-14, `draw-calls.md`); the PC's work on a frame while the one before is drawn (SPD-15).
 
 **Missing**, in the order proposed for the plan:
 

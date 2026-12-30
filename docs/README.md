@@ -8,6 +8,7 @@
 | `gpu-spec.md` | The graphics unit's specification as a checklist: limits, and every capability (target, depth, geometry, vertex attributes, texturing, fog, tests, blending, 2D, commands) marked done, planned, missing or not to be added, and known defects. Every item has a reference (`TEX-12`, `DEF-03`) to name it by elsewhere |
 | `graphics-api.md` | The graphics interface on the PC (`sw/host/gpu.py`): resources, pipelines, passes; what the FPGA does of it, what the PC does, what is only near, and what is missing |
 | `draw-calls.md` | Design and plan, in work: triangle lists, strips and indexed meshes of any size in the graphics interface, cut into meshlets of 256 vertices that share them; 1/w as a value of the vertex; then the old triangle formats go and setup gets two stages. What is decided, what was measured for it, the order of the work |
+| `hist/2026-12-30-late-frames.md` | Why 7% of the frames of the Quake ride miss a refresh, and what would help: the PC and the FPGA take turns (SPD-15, not built) |
 | `hist/2026-12-30-old-calls-removed.md` | The level and the demos draw with indexed faces, the old calls are gone, and the block diagrams show the design as it is |
 | `hist/2026-12-30-shared-vertices.md` | Vertices are shared: one way from a draw call to batches, what it brought, and what looked like a fault and was none |
 | `hist/2026-12-30-draw-calls-design.md` | How that design came about: vertices that were never shared, 1/w that depended on the neighbours, and three bottlenecks close to each other |
