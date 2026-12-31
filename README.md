@@ -1,6 +1,6 @@
-# Fpga3D
+# vgafpga
 
-A 3D graphics card on an FPGA (working name `vgafpga`), of about the class of the first Voodoo cards: a triangle rasteriser with textures, depth, fog and blending, written in SystemVerilog for the
+A 3D graphics card on an FPGA, of about the class of the first Voodoo cards: a triangle rasteriser with textures, depth, fog and blending, written in SystemVerilog for the
 [ULX3S](https://radiona.org/ulx3s/) board (Lattice ECP5-85F) and built with open-source tools only. The PC transforms vertices and sends them over USB; the FPGA does the rest, from triangle
 setup to the DVI signal. Every picture is defined bit for bit by a reference model in Python, and the hardware is tested against it.
 
