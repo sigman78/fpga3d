@@ -1,7 +1,7 @@
 # Glossary
 
 The terms this project uses, with the names they have in the code. A thing that has a term of art is called by it; plain English is for the sentences around it. Registers and word layouts are in
-[command-stream.md](command-stream.md).
+[command-stream.md](command-stream.md); names that are only in the history are in [archive/README.md](archive/README.md#old-names).
 
 ## Geometry
 
@@ -23,6 +23,7 @@ The terms this project uses, with the names they have in the code. A thing that 
 | gradient, interpolant | An attribute's change per pixel or per row; and the attribute as the inner loop carries it |
 | winding, back-face culling | Clockwise or counter-clockwise on the screen, in index order; dropping triangles by it (`RAST_PRIM` bits 3:2; the library culls on the PC) |
 | degenerate, rejected | Zero area, or no pixel row of the target between top and bottom: not drawn and not counted |
+| immediate mode | The kind of renderer this is: each triangle is drawn when it arrives and then forgotten, and the depth buffer decides. Not the kind of API: that collects draw calls in passes |
 | fill rule | A pixel is drawn if its centre is inside; on a shared edge exactly one triangle draws it |
 
 ## Draw calls, on the PC
@@ -91,24 +92,6 @@ The terms this project uses, with the names they have in the code. A thing that 
 | missed vsync | A frame not ready for its refresh, so the one before is shown again |
 | seed, placement | One run of nextpnr from one random start ([timing-notes.md](timing-notes.md)) |
 | TEX-12, DEF-03 and such | Items of the checklist in [gpu-spec.md](gpu-spec.md) |
-
-## Old names in hist/ and archive/
-
-| Old | Now |
-|---|---|
-| corner; kept corners, memory of corners | vertex; vertex buffer |
-| values, values at the corners, stepped values | vertex attributes, interpolants |
-| values' set-up, `rast_values`; `rast_setup` | attribute setup; edge setup |
-| gathering, `rast_gather` | primitive assembly |
-| by numbers, the kept way; kind; leave out | indexed; primitive topology; culling |
-| `RAST_CORNER_AT`, `RAST_CORNER`, `RAST_KIND`, `RAST_DRAW` | `RAST_VTX_ADDR`, `RAST_VTX_DATA`, `RAST_PRIM`, `RAST_INDEX` |
-| LOD base, level word | triangle LOD |
-| `gradients`, `pc_setup` (all setup on the PC); `vertices`, `unindexed` (three vertices, no indices); `positions` | removed formats; vertices and indices are the only one |
-| `RAST_PARAM`, `send_as`, mode bit 11 | removed with those formats |
-| `load_vertices`, `draw_indexed` (of `Raster`), `keep`, `draw` | `Raster.draw_batch`, `send_batch` |
-| `near_plane`, `nearest` | gone: 1/w is the vertex's own |
-| `TEX_LOAD`, texture store | gone: the texture cache |
-| `edges-in-fpga`, `values-in-fpga`, `corners-kept` (document names) | the designs of edge setup, attribute setup and the vertex buffer, now in `archive/` |
 
 ## Where it came from
 

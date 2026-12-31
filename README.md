@@ -107,7 +107,7 @@ with HostLink() as link:                          # HostLink(link="ft245"): over
 | `sw/host/` | the PC's side: link, drawing libraries, demos |
 | `sim/` | tests in Python (cocotb), the reference models, programs around the simulated design |
 | `formal/` | proofs (SymbiYosys) |
-| `docs/` | [index](docs/README.md); start with [design.md](docs/design.md) for the block diagrams |
+| `docs/` | [index](docs/README.md); start with [design.md](docs/design.md): goals, building blocks, limits |
 
 ## Licence
 

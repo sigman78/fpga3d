@@ -30,15 +30,16 @@ On top come 4 clocks of preparation a row (less where the pixels before them are
 texture visits takes 4.8 clocks with everything around it, a hidden one 1.1 to 1.2 (RTL, 2026-12-29). A texture cache miss fetches a block of 64 words in 92 clocks (board; `make replay` is set
 to this).
 
-With the SDRAM in the way, full screens, **board** (before the depth test moved in front of the texture):
+With the SDRAM in the way, **board, 2026-12-30**, `scripts/bench_fill.py`, two triangles that fill 320x240, ten times over:
 
-| Drawing | Clocks a pixel | Million pixels a second | Date |
-| --- | --- | --- | --- |
-| Opaque | 1.11 | 75 | 2026-12-20 |
-| Blended (over or additive) | 2.59 | 32 | 2026-12-20 |
-| Textured, opaque (RGB565) | 1.12 | | 2026-12-21 |
-| Cut-out (ARGB1555) with alpha test | 1.06 | | 2026-12-21 |
-| Blended by the texture's alpha with alpha test "greater than 0" | 1.67 | | 2026-12-21 |
+| Drawing | Clocks a pixel | Million pixels a second |
+| --- | --- | --- |
+| Opaque; one colour, or shaded and dithered | 1.11 to 1.12 | 75 |
+| Textured, bilinear; in perspective too | 1.11 | 75 |
+| Textured, trilinear | 2.06 | 41 |
+| Cut-out with alpha test, 57% of the pixels drawn | 1.06 | 79 |
+| Blended, over or additive | 2.59 | 32 |
+| Hidden by the depth test | 1.03 | 81 |
 
 A blended pixel is a read and a write of the SDRAM, in batches of 56 pixels (`BLEND_FIFO` 64). A blended triangle's pixels are in the memory before the next one starts, so small blended
 triangles pay about 50 clocks each.
@@ -124,16 +125,7 @@ heaviest one on it.
 | Frame | 14.9 | 28.7 | 12.7 | 19.4 | 20.0 | 23.5 | 14.5 | 33.4 |
 | FPGA busy | 6.3 | 6.4 | 6.3 | 13.1 | 13.1 | 6.1 | 6.7 | 15.2 |
 
-**How far meshes share vertices**, vertices a triangle before culling and clipping, 2026-12-30 (counted on the PC):
-
-| Mesh | At best | Cut at 256, order as given | 256, after `optimize` | 512, after `optimize` |
-| --- | --- | --- | --- | --- |
-| Terrain of 64 x 64 cells, row by row | 0.52 | 0.68 | 0.58 | 0.58 |
-| The same in random order | 0.52 | 2.92 | 0.59 | 0.56 |
-| 400 boxes with sharp edges | 2.00 | 2.00 | | |
-| All models of the Quake 2 demo | 0.84 | 0.89 | 0.85 | |
-
-A larger vertex buffer than 256 would bring next to nothing on these.
+A vertex buffer larger than 256 would bring next to nothing: a mesh in a good order is within a few hundredths of a vertex a triangle of the best there is ([archive/draw-calls.md](archive/draw-calls.md)).
 
 ## Where a frame's time goes
 
@@ -187,6 +179,7 @@ the textures' words are made up, and the memory answers every read after the sam
 | `cache_clocks` | of those, waiting for texture words |
 
 ```bash
+python scripts/bench_fill.py --link ft245                           # pixels a second, nine kinds of drawing
 python scripts/bench_grid.py --link ft245                           # triangles a second, four kinds of drawing, list and strips
 python sw/host/raster.py --link ft245 demo --frames 600             # busy ms a frame, clocks a pixel all told, cache waits
 python sw/host/walk.py PAK --link ft245 --route sw/host/routes/demo1.txt   # the ride: frames a second, on time, busy, input latency

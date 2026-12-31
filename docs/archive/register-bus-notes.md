@@ -191,3 +191,22 @@ What it would be:
    packing is worth for real scenes, as against the bench's grid.
 3. The FPGA's busy time split into assembly and setup against pixels (two more counters). It
    says what two parameter lists would give, and where the limit is once the wire is faster.
+
+## How other machines do it
+
+*(From [command-stream.md](../command-stream.md), 2026-12-30.)*
+
+| System | Command model | Vertices |
+| --- | --- | --- |
+| This design | Register writes; a block of words to one register | 256-entry post-transform vertex buffer, 8-bit indices, list/strip/fan |
+| 3dfx Voodoo 1 | Registers: start values and gradients, `triangleCMD` draws. PC does setup | none |
+| 3dfx Voodoo 2, Banshee | The same registers plus a setup engine (`sVx`, `sARGB`, ..., `sDrawTriCMD`) and a command FIFO of packets: a header with a register mask or vertex layout, then the data | per-packet vertex stream with strips and fans; no indices |
+| N64 | Display lists of 64-bit commands. The RSP microcode's `G_VTX` loads vertices into a buffer of 16 or 32 (more in some microcodes), `G_TRI1` draws by index; the RDP's triangle commands carry edge and gradient coefficients | closest to ours: small indexed vertex buffer, setup before the rasteriser |
+| PlayStation | `GP0` packets: the opcode byte says primitive type and which attributes follow | in the packet, no sharing |
+| Direct3D 7 and later | Draw calls on vertex buffers with a declared vertex format and 16-bit index buffers; state set separately | buffers in memory, any size |
+
+Possible directions, none decided: (a) keep the register model and regularise it: a vertex format
+register, a draw-range register; (b) put a packet layer on the byte stream (a
+header with an opcode and a count; state, vertex and index packets), decoded once in front of the
+units, as the Voodoo 2's command FIFO does; (c) display lists in the SDRAM that the FPGA runs by
+itself, which takes the link out of the frame loop for anything that does not change. What each would take is thought through above.

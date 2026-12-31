@@ -2,6 +2,7 @@
 
 One entry for each change or decision: what was built, what was found on the way, and why it went the way it did. An entry says what was so on its day, with the names of that day; what is so now
 is in the documents one level up. A new entry is `YYYY-MM-DD-topic.md` and gets a line here. The short log of all steps is `../worklog.md`.
+Old names of things are in [../archive/README.md](../archive/README.md#old-names).
 
 ## Pixels: textures and filtering
 
@@ -148,3 +149,22 @@ is in the documents one level up. A new entry is `YYYY-MM-DD-topic.md` and gets 
 | 12-21 | [The design says what it has (CMD-05)](2026-12-21-capability-register.md) |
 | 12-30 | [The documents, by subject and not by plan](2026-12-30-docs-by-subject.md) |
 | 12-30 | [One kind of design](2026-12-30-no-designs-without.md) |
+| 12-30 | [The design document begins with what it is for](2026-12-30-design-from-the-top.md) |
+
+## The phases, in short
+
+| Phase | What | When (2026-12) |
+|---|---|---|
+| 0 | Toolchain, first bitstream on the board | 18 |
+| 1 | DVI output, test pattern | 18 |
+| 2 | Serial host link and register bus, first proofs | 18 |
+| 3 | SDRAM controller, self-test, framebuffer | 19 |
+| 4 | 2D accelerator | 19 |
+| 5 | Triangles with a depth buffer | 19 |
+| 6 | Shading, textures, perspective, mip levels, trilinear, fog, texture cache, alpha blending | 19, 20 |
+| 7, in part | SDRAM textures behind a cache; the FT232H link | 19, 28 |
+| | Triangle setup and the vertex buffer in the FPGA | 20, 21 |
+| | Depth state, blend modes, scissor, clamp, capability register | 20, 21 |
+| | Two textures, vertex alpha, colour combine, colour in perspective | 22 |
+| | Graphics interface, the Quake 2 level, depth test before texturing | 29 |
+| | Shared vertices, one triangle format, setup in two stages, start screen | 30 |

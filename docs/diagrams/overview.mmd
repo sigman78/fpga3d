@@ -1,0 +1,28 @@
+---
+config:
+  flowchart:
+    nodeSpacing: 30
+    rankSpacing: 45
+---
+flowchart LR
+    lib["PC<br/>program,<br/>library"]
+    regs["link and<br/>registers"]
+    rast["rasteriser<br/>with vertex buffer,<br/>depth buffer,<br/>texture cache"]
+    blit["2D unit<br/>fill, copy"]
+    arb["memory<br/>arbiter"]
+    sdram[("SDRAM<br/>pictures,<br/>textures")]
+    disp["display<br/>DVI to the<br/>monitor"]
+
+    lib --> regs
+    regs --> rast
+    regs --> blit
+    regs --> arb
+    rast <--> arb
+    blit <--> arb
+    arb <--> sdram
+    arb --> disp
+
+    classDef sys fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
+    classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
+    class regs,rast,blit,arb,disp sys
+    class lib,sdram ext

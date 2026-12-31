@@ -4,9 +4,11 @@ What is so now:
 
 | Document | What is in it |
 | --- | --- |
-| [design.md](design.md) | **Start here.** The blocks, the clocks, the way from the PC to the memory, a triangle's and a pixel's way through the rasteriser, with diagrams |
+| [design.md](design.md) | **Start here.** Goals, approach, building blocks, the immediate-mode rasteriser, the API, and the design's limits |
 | [gpu-spec.md](gpu-spec.md) | The specification as a checklist: limits, every capability with its state, known defects. Each item has a name (`TEX-12`, `DEF-03`) that code and documents use |
 | [command-stream.md](command-stream.md) | What goes over the link: wire format, address map, registers and commands |
+| [gateware.md](gateware.md) | How the FPGA's design is put together: blocks, clocks and crossings, who uses the SDRAM, the 2D unit, tests and proofs, with diagrams |
+| [rasteriser.md](rasteriser.md) | Which pixels a triangle has, and the pipeline that they go through |
 | [triangle-setup.md](triangle-setup.md) | From three vertices to edges and gradients: vertex buffer, culling, precision, the mip level of a triangle |
 | [texturing.md](texturing.md) | Formats, filtering, mip levels, perspective, the texture cache, two textures on a pixel |
 | [colour-and-alpha.md](colour-and-alpha.md) | Colour and alpha from the vertex to the memory: combining, alpha test, fog, blending, dithering |
@@ -14,15 +16,15 @@ What is so now:
 | [performance.md](performance.md) | Clocks, frames, limits, and how to measure them |
 | [ft232h-link.md](ft232h-link.md) | The fast link: wiring, setting it up, timing |
 | [timing-notes.md](timing-notes.md) | Meeting the clock: finding slow paths, what helped and what did not, running place and route |
-| [plan.md](plan.md) | Scope, principles, and what is open |
-| [glossary.md](glossary.md) | The terms, and old names that are still in the history |
+| [plan.md](plan.md) | What is open |
+| [glossary.md](glossary.md) | The terms |
 
 How it came about:
 
 | Place | What is in it |
 | --- | --- |
-| [hist/](hist/README.md) | An entry for each change or decision, by subject |
-| [archive/](archive/README.md) | The designs and plans of what is built, as they were written |
+| [hist/](hist/README.md) | An entry for each change or decision, by subject, and the phases in short |
+| [archive/](archive/README.md) | The designs and plans of what is built, as they were written, and what old names mean |
 | [worklog.md](worklog.md) | One line for each step, in order |
 
 `diagrams/` has the diagrams' sources (Mermaid) and the pictures made of them (`make diagrams`), `pictures/` the pictures of the main README. `python scripts/check_refs.py` lists references to files
@@ -37,15 +39,15 @@ that do not exist.
 | `board/ECP5U85-pinout.csv` | Ball-by-ball pin functions of the 85F in CABGA381 |
 | `../boards/ulx3s/ulx3s_v20.lpf` | Pin constraints used by the build; the authoritative list of port names |
 | `vendor/ecp5-family-datasheet-FPGA-DS-02012.pdf` | Device resources, timing, electrical limits |
-| `vendor/ecp5-sysclock-pll-FPGA-TN-02200.pdf` | `EHXPLLL` PLL (Phase 1) |
-| `vendor/ecp5-high-speed-io-FPGA-TN-02035.pdf` | `ODDRX1F` and other DDR primitives (Phase 1) |
+| `vendor/ecp5-sysclock-pll-FPGA-TN-02200.pdf` | `EHXPLLL` PLL |
+| `vendor/ecp5-high-speed-io-FPGA-TN-02035.pdf` | `ODDRX1F` and other DDR primitives |
 | `vendor/ecp5-sysio-FPGA-TN-02032.pdf` | I/O standards, including the `LVCMOS33D` pseudo-differential outputs used for GPDI |
-| `vendor/ecp5-memory-FPGA-TN-02204.pdf` | Block RAM (`DP16KD`) modes and inference (Phase 3 on) |
-| `vendor/ecp5-sysdsp-FPGA-TN-02205.pdf` | 18×18 multipliers (Phase 4 on) |
+| `vendor/ecp5-memory-FPGA-TN-02204.pdf` | Block RAM (`DP16KD`) modes and inference |
+| `vendor/ecp5-sysdsp-FPGA-TN-02205.pdf` | 18×18 multipliers |
 | `vendor/ecp5-sysconfig-FPGA-TN-02039.pdf` | Configuration and SPI flash boot |
 | `vendor/ecp5-power-FPGA-TN-02210.pdf` | Power estimates |
-| `vendor/dvi-1.0-spec.pdf` | TMDS encoding algorithm and video timing (Phase 1) |
-| `vendor/sdram-micron-256mb-sdr-MT48LC16M16A2.pdf` | SDR SDRAM commands and timing (Phase 3) |
+| `vendor/dvi-1.0-spec.pdf` | TMDS encoding algorithm and video timing |
+| `vendor/sdram-micron-256mb-sdr-MT48LC16M16A2.pdf` | SDR SDRAM commands and timing |
 | `vendor/sdram-45S83200G-16160G.pdf` | ISSI IS42S16160G, the SDRAM on this board (Rev. F, Dec 2013). Not fetched by the script: ISSI blocks scripted downloads, so save it here by hand |
 | `vendor/sdram-issi-IS42S16160J.pdf` | Successor revision of the same part, fetched by the script; its -7 timing column is identical to the G's |
 | `vendor/flash-winbond-W25Q128JV.pdf` | Config flash |

@@ -2,7 +2,7 @@
 
 What the graphics unit can do, item by item, the way a graphics API's capability list says it, with
 a status and a reference for each item. It is the place to decide what comes next from, in place of
-adding features one at a time, and it is kept up to date with every change.
+adding features one at a time. Every change of a capability is entered here, and gets a bit in `RAST_CAPS` where a program can tell (CMD-05).
 
 ## How to read it
 
@@ -37,7 +37,7 @@ the code and the tests, and in talk.
 | `BLD` | Tests and blending | 9 |
 | `BLT` | 2D unit | 10 |
 | `CMD` | Commands, state and status | 11 |
-| `SPD` | Speed: measured figures and speed goals | 13 |
+| `SPD` | Speed: measured figures and speed goals | 12 |
 | `DEF` | Known defects and rough edges | 14 |
 
 The rules, so that a reference written down today still means the same thing later:
@@ -63,7 +63,7 @@ does triangle setup itself and has a small vertex buffer with indexed lists, str
 | --- | --- |
 | Device | ULX3S, Lattice ECP5 LFE5U-85F; 32 MB SDRAM (16 M words of 16 bits) |
 | System clock | 83.33 MHz |
-| Size | 29,631 LUT4 as placed (35%), 19,347 of them logic, 19,463 flip-flops, 175 of 208 block RAMs, 45 of 156 multipliers (2026-12-30) |
+| Size | `performance.md` |
 | Host interface | registers over USB serial at 3 Mbaud, or over the FT232H link at 14.8 MB/s (`command-stream.md`, `ft232h-link.md`) |
 | Display | 640x480 at 60 Hz, DVI |
 
@@ -94,8 +94,8 @@ does triangle setup itself and has a small vertex buffer with indexed lists, str
 | TGT-01 | Colour format RGB565 | **Done** | The only one. A memory word is a pixel |
 | TGT-02 | Target of any size up to 1024x1024, at any address | **Done** | `RAST_DST_BASE`, `RAST_DST_SIZE` |
 | TGT-03 | Display of a 320x240 surface, pixel-doubled to 640x480 | **Done** | |
-| TGT-21 | A picture in the framebuffer after a reset, before any program has drawn | **Done** | Since 2026-12-30. The project's name, written from address 0 on in the first millisecond; `FB_CTRL` is 1 then, unless the PC has written it before. `hist/2026-12-30-start-screen.md` |
-| TGT-04 | Display of a 640x480 surface | **Planned** | `plan.md` phase 7. Needs the depth buffer to grow with it (DEP-07) |
+| TGT-21 | A picture in the framebuffer after a reset, before any program has drawn | **Done** | The project's name, written from address 0 on in the first millisecond; `FB_CTRL` is 1 then, unless the PC has written it before. `hist/2026-12-30-start-screen.md` |
+| TGT-04 | Display of a 640x480 surface | **Planned** | `plan.md`. Needs the depth buffer to grow with it (DEP-07) |
 | TGT-05 | Double buffering, page flip at vertical blank | **Done** | `FB_BASE` takes effect at the next frame; which surfaces there are is the program's choice |
 | TGT-06 | Frame counter for pacing | **Done** | system registers |
 | TGT-07 | Colour clear | **Done** | by the 2D unit's FILL, not by the rasteriser |
@@ -123,11 +123,11 @@ does triangle setup itself and has a small vertex buffer with indexed lists, str
 | DEP-04 | Eight depth compare functions, never to always | **Done** | `RAST_DEPTH` bits 18:16 |
 | DEP-05 | Depth clear value | **Done** | `RAST_DEPTH` bits 15:0 |
 | DEP-06 | Fast clear | **Done** | 1,024 clocks for the whole buffer |
-| DEP-07 | Depth for a 640x480 target | **Planned** | With phase 7. The buffer is 75 block RAMs now; four times that does not fit, so it moves to the SDRAM or drawing goes in bands |
+| DEP-07 | Depth for a 640x480 target | **Planned** | With TGT-04. The buffer is 75 block RAMs now; four times that does not fit, so it moves to the SDRAM or drawing goes in bands |
 | DEP-08 | Depth bias (polygon offset), constant term: a signed number of depth steps added to a triangle's depth | **Missing** | For decals and coplanar surfaces. The PC can move z per vertex meanwhile. The choices are below the table |
-| DEP-12 | Depth bias, slope-scaled term: more bias the more steeply a triangle's depth changes across the screen | **Missing** | Added 2026-12-21. The larger of the two depth gradients, times a power of two: a shift, no multiplier |
-| DEP-13 | Depth bias limits: a clamp on the total bias, and a stop at the ends of the depth range | **No?** | Added 2026-12-21. The clamp is Direct3D's alone. A stop at 0 and 65535 would be a compare a pixel on an interpolant made wider for it |
-| DEP-14 | Depth bias switched separately for filled triangles, lines and points | **No?** | Added 2026-12-21. OpenGL's three enables. Only filled triangles are drawn, and a bias of 0 is "off" |
+| DEP-12 | Depth bias, slope-scaled term: more bias the more steeply a triangle's depth changes across the screen | **Missing** | The larger of the two depth gradients, times a power of two: a shift, no multiplier |
+| DEP-13 | Depth bias limits: a clamp on the total bias, and a stop at the ends of the depth range | **No?** | The clamp is Direct3D's alone. A stop at 0 and 65535 would be a compare a pixel on an interpolant made wider for it |
+| DEP-14 | Depth bias switched separately for filled triangles, lines and points | **No?** | OpenGL's three enables. Only filled triangles are drawn, and a bias of 0 is "off" |
 | DEP-09 | W buffer | **No?** | |
 | DEP-10 | 24- or 32-bit depth | **No?** | |
 | DEP-11 | A depth buffer for each target | **No?** | There is one; a program that draws into a texture clears it in between |
@@ -170,9 +170,9 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | GEO-16 | Degenerate and empty triangles rejected | **Done** | on one line, or covering no row's centre: nothing drawn, not counted |
 | GEO-17 | Triangle setup in the FPGA: edges and attribute gradients | **Done** | For every triangle. `triangle-setup.md`; the clocks are SPD-04 |
 | GEO-18 | Mip level selection entirely in the FPGA | **Done** | Triangle setup works out the triangle LOD from the texture coordinates at the vertices (`rtl/rast/rast_triangle_lod.sv`, 114 clocks beside edge setup), and the FPGA adjusts it for each pixel's distance. Same as the PC's word for 97 % of triangles, never more than 2/16 of a level off in about 33,000. `RAST_TEX_LOD`: LOD bias, fixed level. For both textures. `triangle-setup.md` |
-| GEO-19 | Clipping against the near plane and the view volume | **No** | The PC's, as on every unit of this class (`plan.md`). `raster.py` does not do it either: the program keeps triangles beyond the near plane. `sw/host/gpu.py` on top of it does (2026-12-29, `graphics-api.md`), for all polygons of a pass at once |
+| GEO-19 | Clipping against the near plane and the view volume | **No** | The PC's, as on every unit of this class (`design.md`). `raster.py` does not do it either: the program keeps triangles beyond the near plane. `sw/host/gpu.py` on top of it does, for all polygons of a pass at once |
 | GEO-20 | Viewport transform | **No** | Vertices arrive in pixels |
-| GEO-21 | Transform and lighting | **No** | `plan.md`: setup class, not a T&L unit |
+| GEO-21 | Transform and lighting | **No** | `design.md`: setup class, not a T&L unit |
 
 ## 6. Vertex attributes
 
@@ -183,11 +183,11 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | ATT-03 | Colour red, green, blue | 8 bits each | linear on the screen (as on the Voodoo), or in perspective: ATT-07 | **Done** |
 | ATT-04 | Texture coordinates u, v | signed 16.16 texels | perspective correct with 1/w, else linear on the screen | **Done** |
 | ATT-05 | 1/w | 32-bit floating point | linear on the screen; divides u and v per pixel | **Done** |
-| ATT-06 | Alpha | | | **Done**, on the board 2026-12-22. `RAST_MODE` bit 12. 8 bits, linear on the screen, with shading only; no word more in a vertex. `colour-and-alpha.md` |
-| ATT-07 | Perspective-correct colour and alpha | 8 bits each | through the per-pixel division like u and v | **Done**, on the board 2026-12-22. An option, off at first: `RAST_MODE` bit 14, with shading and perspective, with or without texture (VTX-11). No clock a pixel more; 12 clocks of setup a triangle more, 18 with alpha, and without texture 35 or 41 and one for each bit that 1/w is moved. `colour-and-alpha.md` |
+| ATT-06 | Alpha | | | **Done**. `RAST_MODE` bit 12. 8 bits, linear on the screen, with shading only; no word more in a vertex. `colour-and-alpha.md` |
+| ATT-07 | Perspective-correct colour and alpha | 8 bits each | through the per-pixel division like u and v | **Done**. An option, off at first: `RAST_MODE` bit 14, with shading and perspective, with or without texture (VTX-11). No clock a pixel more; 12 clocks of setup a triangle more, 18 with alpha, and without texture 35 or 41 and one for each bit that 1/w is moved. `colour-and-alpha.md` |
 | ATT-08 | Specular colour (added after the texture) | | | **No?** |
 | ATT-09 | Fog amount per vertex | | | **No?** Fog is by depth, per pixel |
-| ATT-10 | Second set of texture coordinates u2, v2 | signed 16.16 texels | as u and v, with the same 1/w | **Done** (2026-12-22): for light maps and other mixes, `texturing.md` |
+| ATT-10 | Second set of texture coordinates u2, v2 | signed 16.16 texels | as u and v, with the same 1/w | **Done**: for light maps and other mixes, `texturing.md` |
 
 **Vertex combinations.** Which attributes a vertex has follows from the render state, not from
 a vertex format of its own:
@@ -222,7 +222,7 @@ Perspective has an effect only with texture, but for VTX-11.
 | --- | --- | --- | --- |
 | TEX-01 | One texture unit | **Done** | |
 | TEX-02 | Two textures a pixel, through the one texture unit | **Done** | For light maps, glows, detail: `texturing.md`. A pixel visits the unit twice; mip levels for the second texture are TEX-36. Without it a light map would be a second pass with the multiplying blend mode (BLD-10) |
-| TEX-33 | A second texture unit, working in the same clock | **No?** | Added 2026-12-21, split off from TEX-02. One clock a pixel in place of two; clocks are not what is short. It could follow TEX-02 with the same registers and vertices |
+| TEX-33 | A second texture unit, working in the same clock | **No?** | One clock a pixel in place of two; clocks are not what is short. It could follow TEX-02 with the same registers and vertices |
 | TEX-03 | Sizes 1 to 256 a side, powers of two, not only square | **Done** | `RAST_TEX_SIZE` |
 | TEX-04 | Sizes above 256 | **No?** | The per-pixel division gives 8 bits of texel |
 | TEX-05 | Sizes that are not powers of two | **No?** | `sw/host/gpu.py` resizes such a texture, and one above 256 (TEX-04): 1 to 5 of 130 to 190 in a level of Quake 2 |
@@ -246,16 +246,16 @@ Perspective has an effect only with texture, but for VTX-11.
 | TEX-23 | Perspective correction per pixel | **Done** | `RAST_MODE` bit 6; one division a pixel, within 1/16 texel up to about 256 texels from 0, within 2/16 up to 2,048 |
 | TEX-24 | Colour combine: texture times colour (modulate) | **Done** | What it is after a reset. With a white colour it is "replace". The others: TEX-26 |
 | TEX-25 | Alpha combine: constant alpha times the texture's | **Done** | |
-| TEX-26 | Other combines of the texture with the colour: modulate 2x, add, add signed, decal by the texture's alpha | **Done** | On the board 2026-12-22: the colour combine mode, `RAST_COMBINE`. `colour-and-alpha.md` |
+| TEX-26 | Other combines of the texture with the colour: modulate 2x, add, add signed, decal by the texture's alpha | **Done** | the colour combine mode, `RAST_COMBINE`. `colour-and-alpha.md` |
 | TEX-27 | Colour key on a texture | **No?** | ARGB1555 with the alpha test does it |
 | TEX-28 | Textures in the SDRAM, in Morton order, mip levels behind | **Done** | |
 | TEX-29 | Upload | **Done** | Block write to `MEM_DATA`: 12.9 MB/s over the FT232H link, 150,000 words a second over the serial line |
 | TEX-30 | Mip levels made | **Done** | By the library on the PC; of a texture that the FPGA has drawn, by the FPGA (`Raster.make_levels`) |
 | TEX-31 | Texture cache, flushed by command after a change | **Done** | `RAST_CTRL` bit 1 |
-| TEX-34 | Texture cache split in two halves, one for each texture, while two are on | **Done** | Added 2026-12-21, with TEX-02; on the board 2026-12-22. No block RAM more; one texture still has all of it. `texturing.md` |
-| TEX-35 | Two textures combined: modulate, modulate 2x, add, add signed | **Done** | Added 2026-12-21, with TEX-02; the two sums the same day; on the board 2026-12-22. A mix by an alpha is not in it: TEX-37 |
-| TEX-37 | Two textures mixed by an alpha: the vertices' or the second texture's | **Done** | Added 2026-12-22, on the board the same day. `texturing.md`. For one ground turning into another, and decals. Needs ATT-06 |
-| TEX-36 | Mip levels for the second texture | **Done** | Added 2026-12-22, on the board the same day. For detail textures, which are drawn small nearly everywhere; light maps do not need them. Its own triangle LOD (a second unit), LOD bias, fixed level and trilinear filtering. `texturing.md` |
+| TEX-34 | Texture cache split in two halves, one for each texture, while two are on | **Done** | No block RAM more; one texture still has all of it. `texturing.md` |
+| TEX-35 | Two textures combined: modulate, modulate 2x, add, add signed | **Done** | A mix by an alpha is not in it: TEX-37 |
+| TEX-37 | Two textures mixed by an alpha: the vertices' or the second texture's | **Done** | `texturing.md`. For one ground turning into another, and decals. Needs ATT-06 |
+| TEX-36 | Mip levels for the second texture | **Done** | For detail textures, which are drawn small nearly everywhere; light maps do not need them. Its own triangle LOD (a second unit), LOD bias, fixed level and trilinear filtering. `texturing.md` |
 | TEX-32 | Cube maps, 3D textures, projected textures, bump maps | **No?** | |
 
 ## 8. Fog
@@ -283,7 +283,7 @@ fog; alpha test; depth write; blend; dither; write.
 | BLD-06 | Additive blending: the pixel's alpha of it added | **Done** | `RAST_BLEND` bits 10:9 = 1; stops at white |
 | BLD-07 | Alpha from: a constant | **Done** | `RAST_BLEND` bits 7:0 |
 | BLD-08 | Alpha from: the texture | **Done** | A texel format with alpha (TEX-07, TEX-08); TEX-25 |
-| BLD-09 | Alpha from: the vertices | **Done** | ATT-06, on the board 2026-12-22. A factor beside the constant alpha and the texture's |
+| BLD-09 | Alpha from: the vertices | **Done** | ATT-06. A factor beside the constant alpha and the texture's |
 | BLD-10 | Blend mode: multiplying (what is there times the pixel) | **Done** | `RAST_BLEND` bits 10:9 = 2. For light maps and shadows; the alpha is not used. In fog the second pass wants a white fog colour |
 | BLD-16 | Blend mode: premultiplied alpha (the pixel, plus what is there times the rest of its alpha) | **Done** | `RAST_BLEND` bits 10:9 = 3. The library multiplies a texture's colours by their alpha (`Textures.add(premultiplied=True)`). A pixel drawn in this mode is not put in fog (decided 2026-12-21) |
 | BLD-11 | Configurable blend factors: a source factor and a destination factor, each chosen from a list | **Missing** | The general form (`glBlendFunc`). It needs two multipliers a colour part where the four blend modes need one. Only if something wants a combination that no blend mode gives |
@@ -313,7 +313,7 @@ fog; alpha test; depth write; blend; dither; write.
 | CMD-06 | Several state items in one command | **Missing** | 7 bytes an item (`command-stream.md`, rough edge 5) |
 | CMD-07 | Packets, a command FIFO, display lists in the SDRAM | **Missing** | The link and the drawing overlap without it since 2026-12-29, for up to 34 KB behind the FT232H (`rtl/common/fifo_deep.sv`, `hist/2026-12-29-sky-and-input-buffer.md`). Notes in `archive/register-bus-notes.md`; nothing decided |
 | CMD-08 | A faster link than 3 Mbaud | **Done** | `ft232h-link.md`: an FT232H breakout in synchronous FIFO mode, beside the serial line, `--link ft245`. 12.9 MB/s into the SDRAM; SPD-05 and SPD-06 compare the two. System register `LINKS` says whether a design has it |
-| CMD-09 | Compatibility with Glide's registers | **No** | `plan.md`: a possible later project, not a goal |
+| CMD-09 | Compatibility with Glide's registers | **No** | `design.md`: a possible later project, not a goal |
 
 ## 12. Speed, as measured on the board
 
@@ -321,9 +321,9 @@ More of it, and how it is measured: `performance.md`.
 
 | ID | | |
 | --- | --- | --- |
-| SPD-01 | Pixels, opaque | 1.11 clocks a pixel: 75 million a second. 2026-12-20 |
-| SPD-02 | Pixels, blended | 2.59 clocks a pixel: 32 million a second. 2026-12-20 |
-| SPD-03 | Pixels, trilinear | 2 clocks a pixel before blending |
+| SPD-01 | Pixels, opaque | 1.11 clocks a pixel: 75 million a second. 2026-12-30 |
+| SPD-02 | Pixels, blended | 2.59 clocks a pixel: 32 million a second. 2026-12-30 |
+| SPD-03 | Pixels, trilinear | 2.06 clocks a pixel: 41 million a second. 2026-12-30 |
 | SPD-04 | Setup of an indexed triangle, depth only / everything on | 143 / 196 clocks for each further small triangle, in simulation, 2026-12-30. Alone, a triangle goes through all of setup in turn: `triangle-setup.md` |
 | SPD-05 | Triangles a second over the link, indexed strips, depth only | 471,000 over the FT232H link (the FPGA busy 96 % of the time), as lists too; 50,000 over the serial line (busy 19 %). 2026-12-30 |
 | SPD-06 | The same with shading, texture, perspective, mip levels | 351,000 over the FT232H link (busy 87 %), as lists too; 19,500 over the serial line (busy 10 %). 2026-12-30 |
@@ -333,40 +333,16 @@ More of it, and how it is measured: `performance.md`.
 | --- | --- | --- | --- |
 | SPD-08 | 10,000 triangles a frame | **Planned** | Open: 60 or 30 frames a second. `plan.md`, `archive/goal-10k-tris.md` |
 | SPD-09 | Setup that overlaps drawing | **Done** | Since 2026-12-29: the next triangle's vertices are taken and it is set up while one is drawn. A change of state still waits for everything before it. `hist/2026-12-29-setup-overlaps-drawing.md` |
-| SPD-10 | More than one pixel a clock | **Planned** | `plan.md` phase 7 |
+| SPD-10 | More than one pixel a clock | **Planned** | `plan.md` |
 | SPD-11 | A culled triangle dropped as soon as its winding is known | **Done** | Ten clocks into edge setup |
 | SPD-14 | Triangle setup in two stages | **Done** | Since 2026-12-30: a triangle's vertices are assembled while the one before it is in edge and attribute setup. Small triangles in a row take 143 clocks each with depth only and 196 with everything on (173 and 336 before). `hist/2026-12-30-setup-in-two-stages.md` |
-| SPD-13 | Depth test before the texture | **Done** | Added 2026-12-29, on the board the same day. A hidden pixel costs one clock at most and fetches no texels, whatever the pixel would have taken; also with the alpha test, since the depth is still written at the end. `hist/2026-12-29-depth-test-first.md` |
+| SPD-13 | Depth test before the texture | **Done** | A hidden pixel costs one clock at most and fetches no texels, whatever the pixel would have taken; also with the alpha test, since the depth is still written at the end. `hist/2026-12-29-depth-test-first.md` |
 | SPD-15 | The PC prepares the next frame while the FPGA draws this one | **Done** | Since 2026-12-30, in the library only (`Device.present`), for frames that would otherwise be late. The Quake ride went from 57.1 to 59.3 frames a second, and is at 59.6, 98% on time, since SPD-14; the lag is no longer. `hist/2026-12-30-frames-side-by-side.md` |
 | SPD-12 | A culled triangle found before primitive assembly's perspective work | **Planned** | Part of the same proposal. A culled triangle in perspective still pays primitive assembly's products: with three of four triangles culled and everything on, 155 clocks each. Postponed by the user, 2026-12-30: the library culls on the PC, so no workload has a triangle for it. Triangles that face the viewer and cover no pixel are the larger matter, 6 to 49% of those sent; whether the PC or the FPGA takes them out is open. `hist/2026-12-30-triangles-without-pixels.md` |
 
-## 13. The checklist in short
+## 13. What is not there
 
-**Done:** RGB565 targets up to 1024x1024, page flip, render to texture; 16-bit depth with
-eight functions, write switch, clear value, depth only; indexed lists, strips and fans with
-restart, culling by winding, setup in the FPGA, sub-pixel
-positions, guard band; Gouraud and constant colour, alpha at the vertices, both linear or in perspective; one texture of up to 256x256 in three
-formats, repeat, nearest, bilinear, mip levels, trilinear, perspective correction; table fog;
-alpha test; a second texture with mip levels of its own, multiplied with the first, added or mixed by an alpha; five ways to combine a texture with the vertex colour; four blend modes (alpha, additive, multiplying, premultiplied alpha); dithering; 2D fill, box and copy; counters; a
-scissor rectangle; the depth test before the texture; clamp addressing for each of u and v; a capability and version register; a link of 14.8 MB/s beside the serial line.
-
-**Planned:** 640x480 with its depth buffer (TGT-04, DEP-07); 10,000 triangles a
-frame (SPD-08); more pixels a clock (SPD-10).
-
-**Postponed:** culled and empty triangles taken out earlier (SPD-12).
-
-**Missing**, in the order proposed for the plan:
-
-1. BLD-11: configurable blend factors, only if something needs a combination that none of
-   the four blend modes gives.
-2. DEP-08, DEP-12: depth bias, its constant and its slope-scaled term (the choices are in
-   section 4).
-3. TEX-17: separate filters for enlarging and reducing.
-4. SHD-03, SHD-04, GEO-08: flat shading from the first vertex; a stated vertex format;
-   `draw(first, count)`.
-5. TGT-09, TGT-18: drawing into a texture with alpha; the stipple pattern.
-6. CMD-06, CMD-07: several state items in a command; packets
-   and a command FIFO.
+**Planned, postponed and missing:** the tables above say which; the order proposed for them is in `plan.md`.
 
 **No, decided:** transform and lighting (GEO-21), viewport transform (GEO-20), clipping to
 the view volume (GEO-19), sorting of translucent triangles (BLD-14), Glide register
