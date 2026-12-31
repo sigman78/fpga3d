@@ -1,7 +1,7 @@
 # Glossary
 
 The terms this project uses, with the names they have in the code. A thing that has a term of art is called by it; plain English is for the sentences around it. Registers and word layouts are in
-[command-stream.md](command-stream.md); names that are only in the history are in [archive/README.md](archive/README.md#old-names).
+[command-stream.md](command-stream.md); names of removed things are in [archive/README.md](archive/README.md#old-names).
 
 ## Geometry
 
@@ -92,6 +92,22 @@ The terms this project uses, with the names they have in the code. A thing that 
 | missed vsync | A frame not ready for its refresh, so the one before is shown again |
 | seed, placement | One run of nextpnr from one random start ([timing-notes.md](timing-notes.md)) |
 | TEX-12, DEF-03 and such | Items of the checklist in [gpu-spec.md](gpu-spec.md) |
+
+## Choice of terms
+
+Where there was a choice, the term of art was taken. The words on the right were used until 2026-12-20 or a little later, and are still in `hist/` and `archive/`; new text and code do not use them for these things. A corner is still the corner of a shape: of a rectangle, or of a polygon before it has vertices.
+
+| Say | Not |
+|---|---|
+| vertex; vertex buffer | corner; kept corners, memory of corners |
+| index | a vertex's number |
+| vertex attributes, interpolants | values, values at the corners, stepped values |
+| gradient | step |
+| edge setup; attribute setup | `rast_setup`; values' set-up, `rast_values` |
+| primitive assembly | gathering, `rast_gather` |
+| indexed; primitive topology; culling | by numbers, the kept way; kind; leave out |
+| mip levels | smaller copies |
+| triangle LOD | LOD base, level word |
 
 ## Where it came from
 

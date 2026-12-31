@@ -17,7 +17,7 @@ What is so now:
 | [ft232h-link.md](ft232h-link.md) | The fast link: wiring, setting it up, timing |
 | [timing-notes.md](timing-notes.md) | Meeting the clock: finding slow paths, what helped and what did not, running place and route |
 | [plan.md](plan.md) | What is open |
-| [glossary.md](glossary.md) | The terms |
+| [glossary.md](glossary.md) | The terms, and which word was chosen over which |
 
 How it came about:
 

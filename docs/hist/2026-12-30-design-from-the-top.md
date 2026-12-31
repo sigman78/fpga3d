@@ -21,7 +21,7 @@ details in documents of their own.*
 | Part | Was in | Now in |
 | --- | --- | --- |
 | The table of finished phases | `plan.md` | [README.md](README.md#the-phases-in-short) of the history |
-| Old names of things | `glossary.md` | [../archive/README.md](../archive/README.md#old-names) |
+| Names of removed things (the choice of terms stays in the glossary) | `glossary.md` | [../archive/README.md](../archive/README.md#old-names) |
 | How other machines take commands; possible directions for the register bus | `command-stream.md` | [../archive/register-bus-notes.md](../archive/register-bus-notes.md) |
 | The table of how far meshes share vertices | `performance.md` | was already in [../archive/draw-calls.md](../archive/draw-calls.md); one sentence stays |
 | The list of what is done, in prose, and the dates of when each item reached the board | `gpu-spec.md` | gone: the tables say it, and the dates are in this history |

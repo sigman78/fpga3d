@@ -25,17 +25,12 @@ kept up to date: registers, names and numbers in them may be of their day. What 
 
 ## Old names
 
-What things in here and in [../hist/](../hist/README.md) are called now:
+What things in here and in [../hist/](../hist/README.md) are called now. Words that were given up for a standard term (corner, values, gathering) are in the
+[glossary](../glossary.md#choice-of-terms).
 
 | Old | Now |
 |---|---|
-| corner; kept corners, memory of corners | vertex; vertex buffer |
-| values, values at the corners, stepped values | vertex attributes, interpolants |
-| values' set-up, `rast_values`; `rast_setup` | attribute setup; edge setup |
-| gathering, `rast_gather` | primitive assembly |
-| by numbers, the kept way; kind; leave out | indexed; primitive topology; culling |
 | `RAST_CORNER_AT`, `RAST_CORNER`, `RAST_KIND`, `RAST_DRAW` | `RAST_VTX_ADDR`, `RAST_VTX_DATA`, `RAST_PRIM`, `RAST_INDEX` |
-| LOD base, level word | triangle LOD |
 | `gradients`, `pc_setup` (all setup on the PC); `vertices`, `unindexed` (three vertices, no indices); `positions` | removed formats; vertices and indices are the only one |
 | `RAST_PARAM`, `send_as`, mode bit 11 | removed with those formats |
 | `load_vertices`, `draw_indexed` (of `Raster`), `keep`, `draw` | `Raster.draw_batch`, `send_batch` |
