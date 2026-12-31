@@ -134,7 +134,7 @@ the screen all the same, unless they are asked for in perspective too:
     r.perspective_color()
 
 It is a quality setting, off at first, for large triangles seen at an angle
-(has_perspective_color(link); docs/colour-and-alpha.md): it takes no clock
+(docs/colour-and-alpha.md): it takes no clock
 a pixel, and some clocks more for a triangle's setup. It is for
 triangles that have colours and ws, and those need no texture for it.
 
@@ -183,13 +183,11 @@ coordinates for it:
 
 `combine` says how the two are put together: "modulate" (their product),
 "modulate2x", "add", "add_signed"; or one turns into the other by an alpha,
-"mix_vertex_alpha" and "mix_texture_alpha" (has_texture_mix(link);
-docs/colour-and-alpha.md): grass that becomes sand, a poster on a wall. It takes a clock a pixel more, 8 bytes a
+"mix_vertex_alpha" and "mix_texture_alpha" (docs/colour-and-alpha.md): grass that becomes sand, a poster on a wall. It takes a clock a pixel more, 8 bytes a
 vertex more, and leaves each of the two textures half of the texture cache.
 A second texture that has its mip levels is drawn with them, chosen for its
 own size (a detail texture needs that: it is drawn small nearly everywhere),
 and has trilinear filtering of its own: docs/texturing.md.
-For a design that has it: has_two_textures(link). docs/texturing.md;
 sw/host/corridor.py draws a scene with light maps.
 
 How a texture and the vertices' colours are combined
@@ -202,7 +200,7 @@ There are other ways:
     r.color_combine("decal")               # a logo with alpha on coloured paint
     r.color_combine()                      # multiplied again
 
-For a design that has it: has_color_combine(link). docs/colour-and-alpha.md.
+See docs/colour-and-alpha.md.
 
 Fog
 ---
@@ -321,7 +319,7 @@ TEX2_TRILINEAR = 1 << 17  #   trilinear filtering of it
 TEX2_COMBINE_SHIFT = 14  #   and how the two are combined, [16:14]: the place in TEXTURE_COMBINES
 COMBINES = ("modulate", "modulate2x", "add", "add_signed")
 COLOR_COMBINES = COMBINES + ("decal",)     # RAST_COMBINE [2:0]
-TEXTURE_COMBINES = COMBINES + ("mix_vertex_alpha", "mix_texture_alpha")    # the first list, on a design that has_texture_mix
+TEXTURE_COMBINES = COMBINES + ("mix_vertex_alpha", "mix_texture_alpha")    # by an alpha: the vertices', or the second texture's
 
 SUB = 16             # vertex positions are in 1/SUB of a pixel
 MAX_COORD = 32767    # in sub-pixels: 2047 pixels either way
@@ -602,7 +600,7 @@ class Textures:
         return share(firsts, CACHE_BLOCKS // 2) or share(self.seconds, CACHE_BLOCKS // 2)
 
 
-# The capabilities that a design might not have: the name of RAST_CAPS bit n is CAPABILITIES[n].
+# The capabilities: the name of RAST_CAPS bit n is CAPABILITIES[n]. Every design of version 3 has these.
 CAPABILITIES = ("edge_setup", "attr_setup", "indexed", "depth_state", "blend", "alpha_test", "scissor", "clamp",
                 "blend_modes", "two_textures", "second_levels", "vertex_alpha", "color_combine", "texture_mix",
                 "perspective_color")
@@ -629,96 +627,29 @@ def capabilities(link):
 
 
 def wrong_version(caps):
-    """What to say if the design on the board has registers that mean
-    something else than this library takes them for, or None."""
-    if caps.version == VERSION:
+    """What to say if this library is not for the design on the board, or
+    None: its registers mean something else than the library takes them for,
+    or it lacks one of CAPABILITIES, all of which are used without asking."""
+    missing = [name for name in CAPABILITIES if name not in caps.has]
+    if caps.version != VERSION:
+        found = f"has version {caps.version} of the rasteriser's registers, and this library is for version {VERSION}"
+    elif missing:
+        found = f"is without {', '.join(missing)}, which this library needs"
+    else:
         return None
-    return (f"the design on the board has version {caps.version} of the rasteriser's registers, and this library is for "
-            f"version {VERSION}: load a bitstream of the same age")
+    return f"the design on the board {found}: load a bitstream of the same age"
 
 
 def check_version(link):
-    """RuntimeError if the design on the board has another version of the registers, and would take what is sent for something else."""
+    """RuntimeError if the design on the board is not one for this library (wrong_version), and would take what is sent for something else."""
     wrong = wrong_version(capabilities(link))
     if wrong:
         raise RuntimeError(wrong)
 
 
-def has_depth_state(link):
-    """Whether the design on the board has the register RAST_DEPTH: a depth
-    compare function, a depth clear value and depth-only drawing."""
-    return "depth_state" in capabilities(link).has
-
-
-def has_blend(link):
-    """Whether the design on the board has the register RAST_BLEND: alpha
-    blending."""
-    return "blend" in capabilities(link).has
-
-
-def has_alpha_test(link):
-    """Whether the design on the board has the register RAST_ALPHA_TEST: the
-    alpha test, and with it textures with alpha and an alpha for each pixel
-    in blending."""
-    return "alpha_test" in capabilities(link).has
-
-
-def has_scissor(link):
-    """Whether the design on the board has the scissor rectangle
-    (RAST_SCISSOR_MIN and RAST_SCISSOR_MAX)."""
-    return "scissor" in capabilities(link).has
-
-
-def has_clamp(link):
-    """Whether the design on the board can clamp texture coordinates
-    (RAST_TEX_SIZE bits 11 and 12)."""
-    return "clamp" in capabilities(link).has
-
-
-def has_blend_modes(link):
-    """Whether the design on the board has the multiplying and the
-    premultiplied blend modes (RAST_BLEND bit 10)."""
-    return "blend_modes" in capabilities(link).has
-
-
-def has_two_textures(link):
-    """Whether the design on the board can draw a second texture on every
-    pixel (Raster.texture2)."""
-    return "two_textures" in capabilities(link).has
-
-
-def has_second_levels(link):
-    """Whether the design on the board can draw the second texture with mip
-    levels, and with trilinear filtering."""
-    return "second_levels" in capabilities(link).has
-
-
-def has_vertex_alpha(link):
-    """Whether the design on the board takes an alpha at each vertex."""
-    return "vertex_alpha" in capabilities(link).has
-
-
-def has_color_combine(link):
-    """Whether the design on the board can combine a texture and the
-    triangle's colour in other ways than their product (Raster.color_combine)."""
-    return "color_combine" in capabilities(link).has
-
-
-def has_texture_mix(link):
-    """Whether the design on the board can mix two textures by an alpha
-    (Raster.texture2, the last two of TEXTURE_COMBINES)."""
-    return "texture_mix" in capabilities(link).has
-
-
-def has_perspective_color(link):
-    """Whether the design on the board can draw the vertices' colours and
-    alpha in perspective (Raster.perspective_color)."""
-    return "perspective_color" in capabilities(link).has
-
-
 def capabilities_text(caps):
     """A Capabilities, for reading."""
-    lines = [f"rasteriser: version {caps.version}" + (f": NOT this library's, which is {VERSION}" if wrong_version(caps) else "")]
+    lines = [f"rasteriser: version {caps.version}" + (f": NOT this library's, which is {VERSION}" if caps.version != VERSION else "")]
     lines += [f"  {'yes' if name in caps.has else 'no ':3}  {name}" for name in CAPABILITIES]
     lines.append(f"  textures up to {caps.max_texture} x {caps.max_texture}, at multiples of {caps.tex_block} words; "
                  f"the cache keeps {caps.cache_blocks} blocks")
@@ -731,7 +662,7 @@ class Raster:
         """Draws triangles into the surface of `width` x `height` pixels at
         memory word address `base`. `link` is anything with write(addr,
         value) and read(addr); write_block(addr, values) is used if there.
-        The design is asked first for its version (check_version)."""
+        The design is asked first whether it is one for this library (check_version)."""
         check_version(link)
         self.link = link
         self._sent = {}
@@ -747,7 +678,6 @@ class Raster:
         self._tex2_size = None            # the second texture's (width, height); None: there is none
         self._tex2_clamp = (False, False)
         self._tex2_levels = False
-        self._second_levels = None    # has_second_levels(link), once it has been asked
         self._mip2, self._level2 = 0, None    # as the next two, for the second texture
         self._mip = 0        # what is added to the LOD, or None for no mip levels
         self._level = None   # the mip level to draw from whatever the size, see mip()
@@ -756,11 +686,10 @@ class Raster:
         self._vtx_addr = None   # the index of the vertex that the FPGA writes next, if known
         self._next = 0       # the index of the next batch's first vertex
         self._persp_color = False    # see perspective_color()
-        self._has_persp_color = None  # has_perspective_color(link), once it has been asked
         self.triangles = 0   # sent so far
         self.width, self.height, self.morton = width, height, False
         self.target(base, width, height)
-        self._set_depth()    # (a design without the register takes no notice)
+        self._set_depth()
         self._set(RAST_BLEND, self._blend)
         self._set(RAST_ALPHA_TEST, self._alpha)
         self._set(RAST_COMBINE, self._combine)     # (nor one without that)
@@ -772,8 +701,7 @@ class Raster:
         columns `x0` to `x1` - 1 and rows `y0` to `y1` - 1 of the surface
         (0 to 1024 each). Without arguments: no rectangle, the whole surface
         again. It stays when the surface changes (target()), and the depth
-        buffer's clear takes no notice of it. (A design without the
-        registers draws everywhere: has_scissor(link) says whether.)"""
+        buffer's clear takes no notice of it."""
         if x0 is None:
             x0, y0, x1, y1 = 0, 0, 1024, 1024
         if not all(0 <= value <= 1024 for value in (x0, y0, x1, y1)):
@@ -829,9 +757,7 @@ class Raster:
         "equal", "greater", "gequal", "notequal", "always" or "never".
         `only`: pixels that pass put their depth into the buffer and leave
         the surface's colour as it is (a depth-only pass).
-        `func` and `only` stay as they were unless given. For a design that
-        has the register (has_depth_state(link) says whether): one
-        without it draws as if "less" and not `only`."""
+        `func` and `only` stay as they were unless given."""
         if func is not None:
             if func not in DEPTH_FUNCS:
                 raise ValueError(f"a depth compare function is one of {', '.join(DEPTH_FUNCS)}")
@@ -849,11 +775,8 @@ class Raster:
         distances (`ws`), with or without texture; the others are drawn as
         ever. No clock a pixel; a triangle's setup takes some more.
 
-        Returns whether it is on now: a design without it
-        (has_perspective_color(link)) goes on with linear colour."""
-        if on and self._has_persp_color is None:
-            self._has_persp_color = has_perspective_color(self.link)      # (once: a question waits for all the drawing before it)
-        self._persp_color = bool(on) and self._has_persp_color
+        Returns whether it is on now."""
+        self._persp_color = bool(on)
         return self._persp_color
 
     def _block(self, addr, words):
@@ -1000,8 +923,7 @@ class Raster:
           "mix_texture_alpha"  the same by this texture's alpha ("argb1555",
                         "argb4444"): a poster, moss or a bullet hole on a wall
 
-        The last two are for a design that has_texture_mix(link); another
-        takes them for "modulate" and "modulate2x". The vertices' alpha stays
+        In the last two the vertices' alpha stays
         a factor of the pixel's alpha too, which matters to blend() and
         alpha_test() only: color_combine(vertex_alpha=False) leaves it out there.
 
@@ -1013,15 +935,13 @@ class Raster:
         same, a clock a pixel more. Its alpha is used by "mix_texture_alpha"
         alone: the pixel's alpha is the first one's. It is drawn with its mip levels if
         it has them: by its own size on the screen, whatever the
-        first one's (mip() has a bias for it). On a design without
-        them (has_second_levels(link)) it is drawn from level 0. Light maps need none.
+        first one's (mip() has a bias for it). Light maps need none.
 
         None in the place of `base`: no second texture (as it is at first); `uvs2`
         are then not looked at. Triangles without `uvs2` are drawn as ever,
         and cost what they did.
 
-        For a design that has it: has_two_textures(link) says whether. When
-        several light maps are parts of one texture, give each its first
+        When several light maps are parts of one texture, give each its first
         texel again before the first, in both directions (docs/texturing.md):
         a coordinate can, rarely, come out a sixteenth of a texel too small."""
         if combine not in TEXTURE_COMBINES:
@@ -1034,9 +954,7 @@ class Raster:
         width, height = sides(size)
         if base % TEX_BLOCK:
             raise ValueError(f"a texture's address is a multiple of {TEX_BLOCK}")
-        if levels and self._second_levels is None:
-            self._second_levels = has_second_levels(self.link)
-        self._tex2_levels = bool(levels and self._second_levels)
+        self._tex2_levels = bool(levels)
         self._tex2_size, self._tex2_clamp = (width, height), self._both_ways(clamp)
         self._set(RAST_TEX2_BASE, base)
         self._set(RAST_TEX2_SIZE, width.bit_length() - 1 | (height.bit_length() - 1) << 4
@@ -1069,8 +987,7 @@ class Raster:
         `vertex_alpha`: the same for the alpha at the vertices.
 
         It stays until the next call. Triangles without texture take no notice
-        of the mode. For a design that has it: has_color_combine(link) says
-        whether; another multiplies."""
+        of the mode."""
         if mode not in COLOR_COMBINES:
             raise ValueError(f"a texture and a colour are combined by one of {', '.join(COLOR_COMBINES)}")
         if texture_alpha is None:
@@ -1108,10 +1025,7 @@ class Raster:
         that fails writes nothing, no depth either, so cut-outs are drawn
         like opaque things: in any order, with the depth buffer, and at an
         opaque pixel's cost. With blending on as well, the test keeps the
-        (nearly) transparent pixels from being read and written at all. For
-        a design that has the register (has_alpha_test(link) says whether):
-        one without it takes such a texture's words for RGB565 and draws every
-        pixel."""
+        (nearly) transparent pixels from being read and written at all."""
         if func is None or func is False:
             func = "always"
         if not 0 <= ref <= 255:
@@ -1287,8 +1201,7 @@ class Raster:
 
         `mode` is the blend mode by name, one of BLEND_MODES: "over" (the
         first above, and what it is if nothing is said), "add" (the same
-        as add=True), and for a design that has them (has_blend_modes(link)
-        says whether):
+        as add=True), and two more:
         "multiply": what is there times the pixel's colour, part by part:
         white leaves it, grey darkens it, black makes it black. The alpha
         is not used. For light maps (draw the wall, then draw it again
@@ -1314,8 +1227,7 @@ class Raster:
         alpha_test() too, also with blending off. And times the alpha at the
         vertices, if their colours have one, (red, green, blue, alpha): it
         changes evenly across the triangle, for smoke, trails, soft edges,
-        things that fade with the distance. That is for a design that has it
-        (has_vertex_alpha(link); another takes them for opaque). In the mode "premultiplied" the vertices'
+        things that fade with the distance. In the mode "premultiplied" the vertices'
         colours have to be darker by as much.
 
         The FPGA reads each such pixel's place before it writes it: a
@@ -1323,9 +1235,7 @@ class Raster:
         against 1.11, measured). What is seen through
         something must be drawn before it: draw what is opaque first, then
         the translucent things from far to near, with depth(write=False)
-        so that they do not hide each other. For a design that has the
-        register (has_blend(link) says whether): one without it draws such
-        pixels opaque."""
+        so that they do not hide each other."""
         if alpha is not None:
             if not 0 <= alpha <= 255:
                 raise ValueError("alpha is 0 to 255")
@@ -1340,8 +1250,7 @@ class Raster:
     def clear_depth(self, value=DEPTH_FAR):
         """Set the whole depth buffer to `value`: "far" unless given (0 is
         the nearest, and what to clear to for the compare function
-        "greater"). Another value than "far" needs a design that has the
-        register (has_depth_state(link))."""
+        "greater")."""
         if not 0 <= value <= DEPTH_FAR:
             raise ValueError("a depth is 0 to 65535")
         self._depth_clear = value
@@ -1421,8 +1330,8 @@ def ball(times=1):
     on 42 vertices for 1, 320 on 162 for 2. A vertex has the same texture
     coordinates in all its faces (the texture is laid flat across the
     ball, as a slide is shown on it, and is seen mirrored on its back): so
-    a vertex is the same vertex in every face that has it, and a design
-    that has a vertex buffer needs each only once."""
+    a vertex is the same vertex in every face that has it, and goes to the
+    vertex buffer only once."""
     def on_surface(point):
         length = math.hypot(*point)
         return tuple(part / length for part in point)
@@ -1507,20 +1416,6 @@ def texture_lattice(size=64):
             grain = ((x * 5 + y * 3) % 7) * 4
             level = 150 + grain if frame else 205 + grain
             row.append(argb1555(min(255, level), int(level * 0.74), int(level * 0.45), 255 if frame or slat else 0))
-        rows.append(row)
-    return rows
-
-
-def texture_glow(size=32):
-    """A round glow, bright in the middle and fading to nothing at the rim:
-    an "argb4444" texture, for blending by the texture's alpha."""
-    rows = []
-    for y in range(size):
-        row = []
-        for x in range(size):
-            far = math.hypot(x + 0.5 - size / 2, y + 0.5 - size / 2) / (size / 2)
-            alpha = max(0.0, 1.0 - far) ** 1.5
-            row.append(argb4444(255, min(255, int(150 + 105 * alpha)), int(70 + 150 * alpha), int(255 * alpha + 0.5)))
         rows.append(row)
     return rows
 
@@ -1895,14 +1790,13 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     not one of 20: a mesh whose vertices are each in five or six faces, and
     go once (docs/triangle-setup.md).
 
-    With `persp_color`, on a design that has it,
-    the light at the vertices is interpolated in perspective, as the
+    With `persp_color` the light at the vertices is interpolated in perspective, as the
     texture is, and not straight across the screen. It is easiest to see on
     the floor: warm light at its near left corner, cold at the near right
     one. The lamp that goes round lights the lattice as it passes. (With
     one colour a triangle, `smooth` off, neither is lit.)
 
-    With `glass`, on a design that has alpha blending, a ball of blue glass
+    With `glass` a ball of blue glass
     goes round the others: its pixels are blended with what is behind
     them, a little under half glass. It is drawn last, when everything
     that can be seen through it is there, the faces on its far side first
@@ -1910,39 +1804,30 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
     (so the others hide it where they are in front) and not written to
     it.
 
-    With `alpha`, on a design that has the alpha test and textures with
-    alpha, two more things. A wooden lattice stands at the right and turns:
+    With `alpha` two more things. A wooden lattice stands at the right and turns:
     one rectangle with a texture that has holes, drawn with the alpha test
     like any opaque thing, in no special order, with the depth buffer; what
     is behind shows through the holes, and what passes through it is cut by
-    it. And a glow goes round: one rectangle that faces the eye, with a
-    texture whose alpha fades from the middle to the rim, added to what is
-    there by that alpha (and not at all where the alpha is 0: the alpha
-    test keeps those pixels from being read and written).
+    it. And a lamp goes round: one rectangle that faces the eye, in the
+    premultiplied blend mode, whose texture has a bright ball that covers
+    what is behind it and, round that, light that is added.
 
-    With `shadows`, on a design that has the multiplying blend mode, the
-    solids have soft shadows on the floor: a square under each with a
+    With `shadows` the solids have soft shadows on the floor: a square under each with a
     texture that is white at its rim and darker in the middle, drawn over
     the floor with what is there multiplied by it (in a white fog, so that
-    a far shadow fades to nothing and not to the sky's colour). And on a
-    design that has the premultiplied blend mode the glow is a lamp: one
-    rectangle whose texture has a bright ball that covers what is behind
-    it and, round that, light that is added: both from one texture, in
-    one blend mode.
+    a far shadow fades to nothing and not to the sky's colour).
 
-    With `window`, on a design that has the scissor rectangle and clamped
-    textures, a window in the upper left shows both: see draw_window. It
-    is drawn last, over whatever of the scene is there."""
+    With `window` a window in the upper left shows the scissor rectangle
+    and clamped textures: see draw_window. It is drawn last, over whatever
+    of the scene is there."""
     from gfx import FRAMES, Gfx, rgb
 
     W, H = 320, 240
     pages = [0, W * H]
     g, r = Gfx(link, pages[0], W, H), Raster(link, pages[0], W, H)
-    glass = glass and has_blend(link)
-    alpha = alpha and textured and has_alpha_test(link)
-    window = window and textured and solids > 0 and has_scissor(link) and has_clamp(link)
-    blend_modes = has_blend_modes(link)             # multiplying, premultiplied alpha
-    shadows = shadows and textured and floor and blend_modes
+    alpha = alpha and textured
+    window = window and textured and solids > 0
+    shadows = shadows and textured and floor
     glass_ball = ball(1)                            # 80 faces: round enough at its size
     r.dither(smooth or textured)
     r.filter(filtered)
@@ -1971,8 +1856,7 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
         live_texture = textures.room(TEX) if live else None
     if alpha:
         lattice_texture = textures.add(texture_lattice(TEX), format="argb1555")
-        glow_texture = (textures.add(texture_lamp(32), format="argb4444", premultiplied="given") if blend_modes
-                        else textures.add(texture_glow(32), format="argb4444"))
+        lamp_texture = textures.add(texture_lamp(32), format="argb4444", premultiplied="given")
     if shadows:
         shadow_texture = textures.add(texture_shadow(32))
 
@@ -2069,20 +1953,15 @@ def demo(link, frames, solids=2, smooth=True, textured=True, filtered=True, pers
                 r.blend(False)
                 r.depth()
             if alpha:
-                # The glow: a rectangle that faces the eye, added to what is there by its texture's alpha.
+                # The lamp: a rectangle that faces the eye. Its ball covers, its light is added (and it is not put in fog).
                 x, y, z = lamp
-                r.texture(glow_texture._replace(levels=mip))
+                r.texture(lamp_texture._replace(levels=mip))
                 r.depth(write=False)
-                if blend_modes:     # the lamp: its ball covers, its light is added (and it is not put in fog)
-                    r.blend(True, 255, mode="premultiplied")
-                else:
-                    r.blend(True, 255, add=True)
-                    r.alpha_test("greater", 0)
+                r.blend(True, 255, mode="premultiplied")
                 r.fog(False)
                 triangles += draw_quad(r, [(x - 0.8, y + 0.8, z), (x + 0.8, y + 0.8, z), (x + 0.8, y - 0.8, z),
                                            (x - 0.8, y - 0.8, z)], [(0, 0), (32, 0), (32, 32), (0, 32)], perspective)
                 r.fog(fog)
-                r.alpha_test(False)
                 r.blend(False)
                 r.depth()
             if window:
@@ -2142,17 +2021,6 @@ def check(link, rounds, seed=1, screen=False, slow=None):
     import gfx
     import raster_model
     from vertex_buffer import BufferRaster
-
-    blending, depth_state = has_blend(link), has_depth_state(link)     # a design may have neither,
-    pixel_alpha = has_alpha_test(link)                                 #   nor an alpha for each pixel,
-    scissoring, clamping = has_scissor(link), has_clamp(link)          #   a scissor rectangle, clamped textures,
-    blend_modes = BLEND_MODES if has_blend_modes(link) else BLEND_MODES[:2]   #   more than two blend modes,
-    two_textures = has_two_textures(link)                                     #   a second texture on a pixel,
-    second_levels = has_second_levels(link)                                   #   or mip levels for that,
-    vertex_alpha = has_vertex_alpha(link)                                     #   or an alpha at each vertex,
-    color_combine = has_color_combine(link)                                   #   or ways to combine that with a texture,
-    combines = TEXTURE_COMBINES if has_texture_mix(link) else COMBINES        #   or two textures mixed by an alpha
-    persp_color = has_perspective_color(link)                                 #   or colour in perspective
 
     class Both:
         """Register writes go to the board and to the models, and memory
@@ -2225,10 +2093,9 @@ def check(link, rounds, seed=1, screen=False, slow=None):
                 across = rng.choice([1, 2, 4, 8, 16, 32, 64, 128, 256])
                 down = across if rng.random() < 0.4 else rng.choice([1, 2, 4, 8, 16, 32, 64, 128, 256])
                 r.texture(texture_at, (across, down), filter=rng.random() < 0.5, levels=rng.random() < 0.7,
-                          format=rng.choice(TEX_FORMATS) if pixel_alpha else "rgb565",
-                          clamp=(rng.random() < 0.4, rng.random() < 0.4) if clamping else False)
+                          format=rng.choice(TEX_FORMATS), clamp=(rng.random() < 0.4, rng.random() < 0.4))
                 r.mip(rng.random() < 0.9, bias=rng.choice([0, 0, 0, -1, 1.5]),
-                      **(dict(bias2=rng.choice([0, 0, -1.25, 2]), level2=rng.choice([None, None, None, 0.5, 3])) if second_levels else {}))
+                      bias2=rng.choice([0, 0, -1.25, 2]), level2=rng.choice([None, None, None, 0.5, 3]))
                 r.trilinear(rng.random() < 0.5)
             elif pick < 0.08:
                 r.depth(test=rng.random() < 0.7, write=rng.random() < 0.7)
@@ -2242,34 +2109,34 @@ def check(link, rounds, seed=1, screen=False, slow=None):
             elif pick < 0.28:
                 r.fog(rng.random() < 0.7, rng.getrandbits(16),
                       [rng.getrandbits(8) for _ in range(64)] if rng.random() < 0.3 else None)
-            elif pick < 0.32 and blending:
+            elif pick < 0.32:
                 r.blend(rng.random() < 0.7, rng.choice([255, 0, 128, rng.randrange(256)]),
-                        mode=rng.choice(blend_modes) if rng.random() < 0.5 else "over")
-            elif pick < 0.35 and depth_state:
+                        mode=rng.choice(BLEND_MODES) if rng.random() < 0.5 else "over")
+            elif pick < 0.35:
                 r.depth(test=rng.random() < 0.8, write=rng.random() < 0.7, func=rng.choice(DEPTH_FUNCS),
                         only=rng.random() < 0.1)
-            elif pick < 0.39 and pixel_alpha:
+            elif pick < 0.39:
                 r.alpha_test(rng.choice(DEPTH_FUNCS + ("gequal", "gequal", "greater", "always", "always")),
                              rng.choice([128, 128, 0, 255, rng.randrange(256)]))
-            elif pick < 0.44 and scissoring:
+            elif pick < 0.44:
                 # A scissor rectangle: none, or some of the surface (over its sides too; at times empty).
                 if rng.random() < 0.3:
                     r.scissor()
                 else:
                     xs, ys = (sorted(rng.randint(0, limit + 8) for _ in range(2)) for limit in (width, height))
                     r.scissor(xs[0], ys[0], xs[1], ys[1])
-            elif two_textures and pick < 0.50:
+            elif pick < 0.50:
                 # A second texture, or none: words of the same random ones.
                 if rng.random() < 0.2:
                     r.texture2(None)
                 else:
                     r.texture2(texture_at + TEX_BLOCK * rng.randrange(1024), (1 << rng.randrange(8), 1 << rng.randrange(8)),
-                                filter=rng.random() < 0.7, combine=rng.choice(combines), format=rng.choice(TEX_FORMATS),
+                                filter=rng.random() < 0.7, combine=rng.choice(TEXTURE_COMBINES), format=rng.choice(TEX_FORMATS),
                                 clamp=(rng.random() < 0.4, rng.random() < 0.4),
-                                **(dict(levels=rng.random() < 0.7, trilinear=rng.random() < 0.5) if second_levels else {}))
-            elif color_combine and pick < 0.54:
+                                levels=rng.random() < 0.7, trilinear=rng.random() < 0.5)
+            elif pick < 0.54:
                 r.color_combine(rng.choice(COLOR_COMBINES), rng.choice([None, True, False]), rng.random() < 0.8)
-            elif persp_color and pick < 0.58:
+            elif pick < 0.58:
                 r.perspective_color(rng.random() < 0.7)
             elif rng.random() < 0.25:
                 # A batch of vertices that triangles share, with any of
@@ -2278,14 +2145,14 @@ def check(link, rounds, seed=1, screen=False, slow=None):
                 # some with one winding culled.
                 count = rng.randint(3, 12)
                 has = rng.randrange(8)
-                parts = 4 if vertex_alpha and rng.random() < 0.5 else 3
+                parts = 4 if rng.random() < 0.5 else 3
                 r.draw_batch([(rng.uniform(-width / 4, 1.25 * width), rng.uniform(-height / 4, 1.25 * height), rng.randrange(65536)) for _ in range(count)],
                              [rng.randrange(count) for _ in range(rng.randint(3, 14))], rng.choice(["list", "strip", "fan"]),
                              colors=[[rng.randrange(256) for _ in range(parts)] for _ in range(count)] if has & 1 else None,
                              uvs=[(rng.uniform(-100, 100), rng.uniform(-100, 100)) for _ in range(count)] if has & 2 else None,
                              ws=[rng.uniform(1.0, 8.0) for _ in range(count)] if has & 4 else None,
                              uvs2=[(rng.uniform(-60, 60), rng.uniform(-60, 60)) for _ in range(count)]
-                             if two_textures and has & 2 and rng.random() < 0.6 else None,
+                             if has & 2 and rng.random() < 0.6 else None,
                              cull=rng.choice([None, None, "cw", "ccw"]), color=rng.getrandbits(16))
             else:
                 spread = rng.choice([1.0, 1.0, 3.0])   # some reach far outside the surface
@@ -2296,7 +2163,7 @@ def check(link, rounds, seed=1, screen=False, slow=None):
                 if rng.random() < 0.5:
                     reach = rng.choice([100, 100, 1500])     # the last: drawn small, from the smaller mip levels
                     more["uvs"] = [(rng.uniform(-reach, reach), rng.uniform(-reach, reach)) for _ in range(3)]
-                    if two_textures and rng.random() < 0.6:
+                    if rng.random() < 0.6:
                         more["uvs2"] = [(rng.uniform(-reach, reach), rng.uniform(-reach, reach)) for _ in range(3)]
                     if rng.random() < 0.6:     # in perspective: vertices near and far
                         far = rng.choice([1.0, 1.3, 8.0, 300.0])
@@ -2304,9 +2171,9 @@ def check(link, rounds, seed=1, screen=False, slow=None):
                 if rng.random() < 0.5:
                     more["color"] = rng.getrandbits(16)
                 else:
-                    parts = 4 if vertex_alpha and rng.random() < 0.5 else 3
+                    parts = 4 if rng.random() < 0.5 else 3
                     more["colors"] = [[rng.choice([0, 255, rng.randrange(256)]) for _ in range(parts)] for _ in range(3)]
-                    if persp_color and "uvs" not in more and rng.random() < 0.6:       # distances for the colours alone
+                    if "uvs" not in more and rng.random() < 0.6:       # distances for the colours alone
                         more["ws"] = [rng.uniform(1.0, rng.choice([1.3, 8.0, 300.0])) for _ in range(3)]
                 r.triangle(*tri, **more)
         if slow:
@@ -2402,7 +2269,7 @@ def main():
     p.add_argument("--no-fog", action="store_true", help="no fog: the floor ends at a hard edge")
     p.add_argument("--no-glass", action="store_true", help="without the ball of glass (alpha blending)")
     p.add_argument("--no-alpha", action="store_true",
-                   help="without the lattice (a texture with holes: the alpha test) and the glow (blended by its texture's alpha)")
+                   help="without the lattice (a texture with holes: the alpha test) and the lamp (blended by its texture's alpha)")
     p.add_argument("--no-shadows", action="store_true",
                    help="without the solids' shadows on the floor (the multiplying blend mode)")
     p.add_argument("--no-window", action="store_true",

@@ -81,7 +81,7 @@ The terms this project uses, with the names they have in the code. A thing that 
 |---|---|
 | register bus, host bridge | 16-bit addresses, 32-bit data; `host_bridge` turns the link's bytes into its reads and writes |
 | serial line, FT232H link | The two host ports ([ft232h-link.md](ft232h-link.md)); `--link uart` or `ft245` |
-| capability, version | A bit of `RAST_CAPS` for something a design may lack; its bits 31:24, which change when a register or command changes meaning |
+| capability, version | A bit of `RAST_CAPS` for something a design can do; its bits 31:24, which change when a register or command changes meaning |
 | reference model, exact setup | `sim/models/raster_model.py`, what is drawn; `sim/models/exact_setup.py`, the same setup in exact fractions |
 | `BufferRaster`, `primitives`, `make_vertex` | `sim/models/vertex_buffer.py`: for hardware tests, the vertex buffer by hand, one triangle at a time |
 | `assemble`, `edge_setup_words`, `attr_setup_words` | The model's primitive assembly, edge setup and attribute setup |

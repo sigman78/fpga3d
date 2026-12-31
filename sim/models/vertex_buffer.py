@@ -147,8 +147,7 @@ class BufferRaster(Raster):
         (red, green, blue, alpha), see blend(); the texture
         coordinates, (u, v) in texels; the distance from the eye. A vertex stays as it is until it is written
         again, and draw_indexed() draws triangles of them. `uvs2`, with
-        `uvs`: the texture coordinates in the second texture (see texture2()),
-        for a design that has two textures a pixel.
+        `uvs`: the texture coordinates in the second texture (see texture2()).
 
         With `ws` (perspective), u and v are within 2,048 texels of 0: they
         are not moved by whole textures here, as triangle() does it, since

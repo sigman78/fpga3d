@@ -147,3 +147,4 @@ is in the documents one level up. A new entry is `YYYY-MM-DD-topic.md` and gets 
 | 12-21 | [A specification as a checklist, and the first two gaps looked at](2026-12-21-specification-checklist.md) |
 | 12-21 | [The design says what it has (CMD-05)](2026-12-21-capability-register.md) |
 | 12-30 | [The documents, by subject and not by plan](2026-12-30-docs-by-subject.md) |
+| 12-30 | [One kind of design](2026-12-30-no-designs-without.md) |

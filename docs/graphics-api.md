@@ -81,7 +81,7 @@ A program asks for what it wants, not for what there is. Each thing gets one of 
 - `missing`: it cannot be done. The rest is drawn without it, or nothing is, where that would do harm. With `Device(strict=True)` this and `approximate` raise `Missing`.
 
 `Pipeline.notes` has a pipeline's answers. `Device.report()` says what was asked for and not to be had, with how many primitives, and the item's number in [gpu-spec.md](gpu-spec.md): the
-most wanted thing comes first. A capability that the design on the board lacks is `missing` there, whatever the table says. The table is `gpu.FEATURES`; a test compares it with this one
+most wanted thing comes first. The answers are the same for every board: a design without something that the library needs is refused when the `Device` is made. The table is `gpu.FEATURES`; a test compares it with this one
 (`print(*gpu.feature_table(), sep='\n')` writes it). What is near is the rows `approximate`, what is missing the rows `missing`.
 
 | Feature | Answer | Item | What is done |

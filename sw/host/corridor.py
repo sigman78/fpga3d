@@ -3,7 +3,7 @@
     python sw/host/corridor.py --out corridor.png           # on the board, and its picture read back
     python sw/host/corridor.py --model --out corridor.png   # on the reference model: no board
     python sw/host/corridor.py --compare                    # on both, and the pictures compared
-    python sw/host/corridor.py --one-pass                   # both textures on every pixel, where the design has that
+    python sw/host/corridor.py --one-pass                   # both textures on every pixel
     python sw/host/corridor.py --show walls                 # without the light maps; or `lights`, those alone
 
 Every surface has a texture of its own kind (brick, floor, ceiling, crate)
@@ -14,8 +14,8 @@ texture of 256 x 256.
 It is drawn in two passes: the walls, and then the same triangles again
 with their light maps in the multiplying blend mode (BLD-10), where the depth
 is equal. That is how a light map is drawn without a second texture on a
-pixel, and it is the picture to hold a design with one (TEX-02) against. With
---one-pass it is drawn that way: each pixel once, its texture times its light.
+pixel, and the picture to hold that (TEX-02) against. With
+--one-pass a pixel has both: each pixel once, its texture times its light.
 
 sim/models/cache_study.py uses the same corridor to count texture fetches.
 """
@@ -332,10 +332,6 @@ def main():
         words = draw(ModelLink(), *what, one_pass=args.one_pass)
     else:
         with open_link(args) as link:
-            if not raster.has_blend_modes(link) or not raster.has_depth_state(link):
-                sys.exit("the design on the board has no multiplying blend mode")
-            if args.one_pass and not raster.has_two_textures(link):
-                sys.exit("the design on the board has one texture a pixel: leave --one-pass out, or add --model")
             words = draw(link, *what, one_pass=args.one_pass)
         if args.compare:
             wrong = sum(a != b for a, b in zip(words, draw(ModelLink(), *what, one_pass=args.one_pass,

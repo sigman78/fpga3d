@@ -222,14 +222,9 @@ They are read only, and a write to one does nothing.
                  vertex's word or a command changes its meaning, so that
                  a program written for the version before would draw
                  something else; a new capability alone does not change it.
-                 [23:0] a bit for each capability that a design might not
-                 have (CAP_...): this model has all of them, unless it is
-                 made without the second texture (`two_textures`) or
-                 without vertex alpha (`vertex_alpha`) or without the colour
-                 combine mode (`color_combine`) or without the mix of two
-                 textures (`texture_mix`) or without colour in perspective
-                 (`perspective_color`). What
-                 every design with this register has is not listed.
+                 [23:0] a bit for each capability (CAP_...). Every design
+                 of version 3 has the fifteen that there are; one that is
+                 added later gets the next bit, by which a program can tell.
     LIMITS       sizes, each the power of two it is: [3:0] the largest
                  texture's side (8: 256 texels), [7:4] the blocks that the
                  texture cache keeps (10: 1024), [11:8] the vertices of the
@@ -239,8 +234,7 @@ They are read only, and a write to one does nothing.
 
 A second texture
 ----------------
-(docs/texturing.md. A model made with `two_textures` off is a design
-without all of it.)
+(docs/texturing.md.)
 
 With mode bit 13, and texture on, a pixel has a second texture: a light map,
 a detail texture, a glow. It has registers and texture coordinates of its
@@ -617,7 +611,7 @@ CAP_VERTEX_ALPHA = 1 << 11   # MODE bit 12: an alpha at each vertex
 CAP_COLOR_COMBINE = 1 << 12  # COMBINE: how the texture is combined with the pixel's own colour
 CAP_TEXTURE_MIX = 1 << 13    # TEX2_SIZE bit 16: two textures mixed by an alpha
 CAP_PERSP_COLOR = 1 << 14    # MODE bit 14: colour and alpha in perspective
-CAPS_ALL = 0x7FFF        # this model has all of them, unless it is made without some of the last six
+CAPS_ALL = 0x7FFF        # all fifteen: no design of version 3 is without one
 COMBINE = 0x84           # [2:0] the colour combine mode, COMBINE_MODULATE to COMBINE_DECAL
 COMBINE_NO_TEX_ALPHA = 1 << 4    #   the texture's alpha is left out of the pixel's
 COMBINE_NO_VTX_ALPHA = 1 << 5    #   the vertices' alpha is
@@ -1272,22 +1266,9 @@ class TextureState:
 
 
 class RasterModel:
-    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, two_textures=True, vertex_alpha=True, color_combine=True,
-                 texture_mix=True, perspective_color=True):
+    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS):
         """`mem` is indexed by word address, for writing pixels and for
-        reading textures (a word that is not there reads as 0).
-        `two_textures`: whether the design has a second texture on a pixel;
-        `vertex_alpha`: whether its vertices can have an alpha;
-        `color_combine`: whether it has the register COMBINE;
-        `texture_mix`: whether it can mix two textures by an alpha;
-        `perspective_color`: whether it has colour in perspective."""
-        self.has_two, self.has_combine = two_textures, color_combine
-        self.mode_mask = MODE_MASK & ~(0 if two_textures else MODE_TWO_TEXTURES) & ~(0 if vertex_alpha else MODE_VERTEX_ALPHA) \
-            & ~(0 if perspective_color else MODE_PERSP_COLOR)
-        self.caps = CAPS_ALL & ~(0 if two_textures else CAP_TWO_TEXTURES | CAP_SECOND_LEVELS) & ~(0 if vertex_alpha else CAP_VERTEX_ALPHA) \
-            & ~(0 if color_combine else CAP_COLOR_COMBINE) & ~(0 if texture_mix and two_textures else CAP_TEXTURE_MIX) \
-            & ~(0 if perspective_color else CAP_PERSP_COLOR)
-        self.tex2_kept = TEX2_FILTER | TEX2_TRILINEAR | (7 if texture_mix else 3) << TEX2_COMBINE_SHIFT
+        reading textures (a word that is not there reads as 0)."""
         self.combine = 0                 # COMBINE: modulate, and both alphas are factors of the pixel's
         self.with_alpha = False          # the triangle being drawn has an alpha interpolated from its vertices
         self.persp_color = False         #   and has its colour (and that alpha) in perspective
@@ -1370,7 +1351,7 @@ class RasterModel:
         elif addr == DST_SIZE:
             self.dst_w, self.dst_h = size(value), size(value >> 16)
         elif addr == MODE:
-            self.mode = value & self.mode_mask
+            self.mode = value & MODE_MASK
         elif addr == DEPTH:
             self.depth_state = value & DEPTH_MASK
         elif addr == BLEND:
@@ -1387,12 +1368,12 @@ class RasterModel:
             self.tex1.base = value & MASK & -TEX_BLOCK
         elif addr == TEX_SIZE:
             self.tex1.set_size(value, self.tex_bits)
-        elif addr == TEX2_BASE and self.has_two:
+        elif addr == TEX2_BASE:
             self.tex2.base = value & MASK & -TEX_BLOCK
-        elif addr == TEX2_SIZE and self.has_two:
+        elif addr == TEX2_SIZE:
             self.tex2.set_size(value, self.tex_bits)
-            self.tex2_bits = value & self.tex2_kept
-        elif addr == COMBINE and self.has_combine:
+            self.tex2_bits = value & (TEX2_FILTER | TEX2_TRILINEAR | 7 << TEX2_COMBINE_SHIFT)
+        elif addr == COMBINE:
             self.combine = value & COMBINE_MASK
         elif addr == TEX_LOD:
             self.tex_lod = value & TEX_LOD_MASK
@@ -1455,7 +1436,7 @@ class RasterModel:
             COMBINE: self.combine,
             SCISSOR_MIN: self.scissor_min,
             SCISSOR_MAX: self.scissor_max,
-            CAPS: VERSION << 24 | self.caps,
+            CAPS: VERSION << 24 | CAPS_ALL,
             LIMITS: self.tex_bits | self.cache_sets << 4 | (VTX_COUNT.bit_length() - 1) << 8
                     | (TEX_BLOCK.bit_length() - 1) << 12,
             DEPTH_WORDS_REG: len(self.depth),
@@ -1724,9 +1705,8 @@ class CachedRasterModel(RasterModel):
     cache looks for them in the order of their addresses' lowest two bits.
     With a second texture it asks for that one's after its own."""
 
-    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, sets=CACHE_SETS, ways=1, two_textures=True,
-                 vertex_alpha=True, color_combine=True, texture_mix=True, perspective_color=True):
-        super().__init__(mem, depth_words, tex_bits, two_textures, vertex_alpha, color_combine, texture_mix, perspective_color)
+    def __init__(self, mem, depth_words=DEPTH_WORDS, tex_bits=TEX_BITS, sets=CACHE_SETS, ways=1):
+        super().__init__(mem, depth_words, tex_bits)
         self.cache_sets = sets
         self.cache = BlockCache(sets, ways)
         self.fetched = []        # numbers of the blocks fetched, in order

@@ -342,7 +342,7 @@ def test_depth_state_stays_unless_given():
     assert model.read(rm.DEPTH) == rm.DEPTH_MASK
     raster.Raster(link, 0, 16, 12)
     assert model.read(rm.DEPTH) == rm.DEPTH_RESET
-    assert raster.has_depth_state(link) and model.read(rm.DEPTH) == rm.DEPTH_RESET
+    assert model.read(rm.DEPTH) == rm.DEPTH_RESET
 
 
 def test_depth_only():
@@ -1522,23 +1522,24 @@ def test_capabilities():
         assert model.read(addr) == before
     small = rm.CachedRasterModel({}, 3000, 5, 4)
     assert raster.capabilities(ModelLink(small))[2:] == (32, 16, 256, 64, 3000)
-    assert raster.VERSION == rm.VERSION == 3 and all(
-        ask(link) for ask in (raster.has_depth_state, raster.has_blend, raster.has_alpha_test,
-                              raster.has_scissor, raster.has_clamp, raster.has_blend_modes, raster.has_two_textures,
-                              raster.has_second_levels, raster.has_vertex_alpha, raster.has_color_combine,
-                              raster.has_texture_mix, raster.has_perspective_color))
+    assert raster.VERSION == rm.VERSION == 3 and rm.CAPS_ALL == (1 << len(raster.CAPABILITIES)) - 1
     text = raster.capabilities_text(caps)
     assert "version 3" in text and text.count("yes") == 15 and "76800 words" in text and "NOT" not in text
     assert all("NOT this library's" in raster.capabilities_text(caps._replace(version=other)) for other in (0, 1, 2, 4))
-    # A design of another version, or one from before the register: refused, and nothing is sent.
-    for other in (0, 0x02007FFF, 0x04007FFF):
+    # A design of another version, one from before the register, or one without something: refused, and nothing is sent.
+    lacks = {3 << 24 | rm.CAPS_ALL & ~(1 << bit): f"is without {name}, which" for bit, name in enumerate(raster.CAPABILITIES)}
+    for other, says in {0: "version 0 ", 0x02007FFF: "version 2 ", 0x04007FFF: "version 4 ", 0x03000000: "without edge_setup, attr_setup, ", **lacks}.items():
         class Other(ModelLink):
             def read(self, addr):
                 return other if addr == raster.RAST_CAPS else super().read(addr)
         link = Other(rm.RasterModel({}))
-        with pytest.raises(RuntimeError, match=f"version {other >> 24} "):
+        with pytest.raises(RuntimeError, match=says):
             raster.Raster(link, 0, 64, 48)
         assert link.sent == []
+    # A bit that this library does not know is no reason to refuse; and `raster.py caps` can say what an old design has.
+    assert raster.wrong_version(caps._replace(has=caps.has | {"something new"})) is None
+    text = raster.capabilities_text(caps._replace(has=caps.has - {"scissor"}))
+    assert text.count("yes") == 14 and "no   scissor" in text and "NOT" not in text
 
 
 def test_the_demo_window():
@@ -2807,9 +2808,9 @@ def test_not_square_drawn_and_placed():
 # (docs/triangle-setup.md. In the tests above each triangle has three vertices
 # of its own; these are about vertices that triangles share, strips and fans,
 # back-face culling.)
-def indexed_setup(width=64, height=48, **more):
+def indexed_setup(width=64, height=48):
     mem = CountingMemory()
-    model = rm.RasterModel(mem, **more)
+    model = rm.RasterModel(mem)
     return mem, model, BufferRaster(ModelLink(model), 0, width, height)
 
 
@@ -3435,7 +3436,7 @@ def test_blend():
     r.triangle((0, 0, 0), (8, 0, 0), (0, 8, 0), color=white)
     assert len(model.dst_reads) == before
     r.depth(only=False)
-    assert raster.has_blend(link) and model.read(rm.BLEND) == rm.BLEND_ON | rm.BLEND_ADD | 100
+    assert model.read(rm.BLEND) == rm.BLEND_ON | rm.BLEND_ADD | 100
 
 
 def test_a_translucent_solid_back_faces_first():
@@ -3887,16 +3888,12 @@ def test_a_vertexs_words_with_two_textures():
 
 
 def test_the_second_textures_registers():
-    """What they keep; and a design without a second texture, as the hardware
-    once was, has none of it."""
-    model, today = rm.CachedRasterModel({}), rm.CachedRasterModel({}, two_textures=False)
+    """What they keep."""
+    model = rm.CachedRasterModel({})
     for addr, value in ((rm.TEX2_BASE, 0xFFFFFFFF), (rm.TEX2_SIZE, 0xFFFFFFFF), (rm.MODE, 0xFFFFFFFF)):
         assert model.read(addr) == 0 or addr == rm.MODE
         model.write(addr, value)
-        today.write(addr, value)
     assert model.read(rm.TEX2_BASE) == 0xFFFFC0 and model.read(rm.TEX2_SIZE) == 0x3FF88 and model.read(rm.MODE) == 0x77FF
-    assert today.read(rm.TEX2_BASE) == today.read(rm.TEX2_SIZE) == 0 and today.read(rm.MODE) == 0x57FF
-    assert today.read(rm.CAPS) == 3 << 24 | 0x59FF and not {"two_textures", "second_levels", "texture_mix"} & raster.capabilities(ModelLink(today)).has
     assert model.read(rm.TEX_SIZE) == model.read(rm.TEX_BASE) == 0 and model.read(0x74) == 0
     model.write(rm.TEX_SIZE, 0x166)
     assert model.read(rm.TEX2_SIZE) == 0x3FF88
@@ -4023,18 +4020,6 @@ def test_a_fixed_level_is_not_left_over():
         assert seen == {level}, reach
 
 
-def test_a_design_without_the_second_textures_levels():
-    """The library asks once, and leaves the levels away."""
-    mem, model, link, r = setup()
-    asked, read = [], link.read
-    link.read = lambda addr: asked.append(addr) or (read(addr) & ~rm.CAP_SECOND_LEVELS if addr == raster.RAST_CAPS else read(addr))
-    r.texture2(0x4000, 64)
-    assert not asked and not model.read(rm.TEX2_SIZE) & rm.TEX_LEVELS          # (light maps: not even asked)
-    for _ in range(3):
-        r.texture2(0x4000, 64, levels=True, trilinear=True)
-    assert asked.count(raster.RAST_CAPS) == 1 and not model.read(rm.TEX2_SIZE) & (rm.TEX_LEVELS | rm.TEX2_TRILINEAR)
-
-
 def test_two_textures_and_the_library():
     """The library's side: levels of a texture are drawn without the
     second one; none given, none drawn; what is refused; and Textures
@@ -4126,9 +4111,9 @@ def test_the_corridor_in_one_pass(fetches):
 
 
 # ---- vertex alpha (docs/colour-and-alpha.md) ----------------------------------------
-def alpha_setup(width=48, height=40, **more):
+def alpha_setup(width=48, height=40):
     mem = CountingMemory()
-    model = rm.RasterModel(mem, **more)
+    model = rm.RasterModel(mem)
     link = ModelLink(model)
     r = BufferRaster(link, 0, width, height)
     r.depth(test=False, write=False)
@@ -4254,11 +4239,6 @@ def test_where_there_is_no_vertex_alpha():
         for index in (rm.INDEX_RESTART, 1, 2):
             link.write(raster.RAST_INDEX, index)
     assert pixels(unshaded) == whole
-    # A design from before it.
-    mem, model, link, r = alpha_setup(vertex_alpha=False, color_combine=False, texture_mix=False)
-    assert model.read(rm.CAPS) == 0x030047FF and not raster.has_vertex_alpha(link)
-    r.alpha_test("gequal", 255)
-    assert pixels(lambda: r.triangle(*tri, colors=clear)) == whole and not model.read(rm.MODE) & rm.MODE_VERTEX_ALPHA
 
 
 def test_vertex_alpha_and_the_library():
@@ -4451,14 +4431,12 @@ def test_the_pixels_alpha_with_each_alpha_left_out():
 
 
 def test_the_colour_combine_register():
-    """What it keeps, what 5 to 7 are, a design without it, what the library
+    """What it keeps, what 5 to 7 are, what the library
     writes and refuses; and mip levels are drawn as ever while a mode is on."""
-    model, before = rm.CachedRasterModel({}), rm.CachedRasterModel({}, color_combine=False, texture_mix=False)
-    for unit, kept in ((model, 0x37), (before, 0)):
-        assert unit.read(rm.COMBINE) == 0
-        unit.write(rm.COMBINE, 0xFFFFFFFF)
-        assert unit.read(rm.COMBINE) == kept and unit.read(rm.TEX_LOD) == unit.read(rm.TEX2_SIZE) == unit.read(rm.TEX_SIZE) == 0
-    assert before.read(rm.CAPS) == 0x03004FFF and not raster.has_color_combine(ModelLink(before))
+    model = rm.CachedRasterModel({})
+    assert model.read(rm.COMBINE) == 0
+    model.write(rm.COMBINE, 0xFFFFFFFF)
+    assert model.read(rm.COMBINE) == 0x37 and model.read(rm.TEX_LOD) == model.read(rm.TEX2_SIZE) == model.read(rm.TEX_SIZE) == 0
     model.write(rm.TEX_LOD, 0xFFFFFFFF)
     assert model.read(rm.COMBINE) == 0x37
 
@@ -4728,31 +4706,25 @@ def test_the_mix_goes_by_the_vertices_alpha_alone():
 
 
 def test_the_mixs_register():
-    """What is kept; what 6 and 7 are; a design without the mix, and one without a second
-    texture; what the library writes and refuses; and mip levels drawn while it is on."""
-    model, before, one = rm.CachedRasterModel({}), rm.CachedRasterModel({}, texture_mix=False), rm.CachedRasterModel({}, two_textures=False)
-    for unit, kept, caps in ((model, 0x3FF88, 0x03007FFF), (before, 0x2FF88, 0x03005FFF), (one, 0, 0x030059FF)):
-        unit.write(rm.TEX2_SIZE, 0xFFFFFFFF)
-        assert unit.read(rm.TEX2_SIZE) == kept and unit.read(rm.CAPS) == caps
-        assert raster.has_texture_mix(ModelLink(unit)) == (unit is model)
+    """What is kept; what 6 and 7 are; what the library writes and refuses; and mip levels drawn while it is on."""
+    model = rm.CachedRasterModel({})
+    model.write(rm.TEX2_SIZE, 0xFFFFFFFF)
+    assert model.read(rm.TEX2_SIZE) == 0x3FF88
 
-    seen = {}
-    for has in (True, False):
-        mem, model, link, r = alpha_setup(8, 8, texture_mix=has)
-        link.mem_write(0x4000, [0x7A53])
-        link.mem_write(0x8000, [0xB1C9])
-        r.texture(0x4000, 1, format="argb4444", filter=False)
-        for number, combine in enumerate(raster.TEXTURE_COMBINES):
-            r.texture2(0x8000, 1, format="argb4444", filter=False, combine=combine)
-            assert model.read(rm.TEX2_SIZE) >> 14 & 7 == number & (7 if has else 3)
-            assert raster.RAST_TEX2_SIZE - raster.RAST == rm.TEX2_SIZE and link.sent[-1][1] >> 14 & 7 == number
-        for number in range(8):
-            link.write(raster.RAST_TEX2_SIZE, 2 << 9 | number << 14)
-            r.triangle(*WHOLE, uvs=[(0, 0)] * 3, uvs2=[(0, 0)] * 3, colors=[(255, 255, 255, 60)] * 3)
-            seen[has, number] = mem[0]
-    assert len({seen[True, number] for number in range(6)}) == 6
-    assert seen[True, 6] == seen[True, 4] and seen[True, 7] == seen[True, 5]
-    assert all(seen[False, number] == seen[True, number & 3] for number in range(8))
+    seen = []
+    mem, model, link, r = alpha_setup(8, 8)
+    link.mem_write(0x4000, [0x7A53])
+    link.mem_write(0x8000, [0xB1C9])
+    r.texture(0x4000, 1, format="argb4444", filter=False)
+    for number, combine in enumerate(raster.TEXTURE_COMBINES):
+        r.texture2(0x8000, 1, format="argb4444", filter=False, combine=combine)
+        assert model.read(rm.TEX2_SIZE) >> 14 & 7 == number
+        assert raster.RAST_TEX2_SIZE - raster.RAST == rm.TEX2_SIZE and link.sent[-1][1] >> 14 & 7 == number
+    for number in range(8):
+        link.write(raster.RAST_TEX2_SIZE, 2 << 9 | number << 14)
+        r.triangle(*WHOLE, uvs=[(0, 0)] * 3, uvs2=[(0, 0)] * 3, colors=[(255, 255, 255, 60)] * 3)
+        seen.append(mem[0])
+    assert len(set(seen[:6])) == 6 and seen[6:] == seen[4:6]
     kept = model.read(rm.TEX2_SIZE)
     with pytest.raises(ValueError, match="combined by one of"):
         r.texture2(0x8000, 1, combine="decal")
@@ -4954,33 +4926,29 @@ def test_the_words_of_a_vertex_with_colour_in_perspective():
 
 
 def test_what_the_library_does_about_colour_in_perspective():
-    """Off at first: nothing that is written changes, and distances without texture are dropped as ever. A design without it
-    is sent what it takes. Vertices loaded while it was off, or without distances, are drawn linear."""
+    """Off at first: nothing that is written changes, and distances without texture are dropped as ever. Vertices loaded while it was off, or without distances, are drawn linear."""
     points, colours, ws = [(0, 0, 0), (40, 3, 0), (4, 35, 0)], [(255, 0, 9), (0, 255, 9), (3, 0, 255)], [1, 2, 9]
 
-    def draw(before, *more, on=None, has=True, uvs=None, ws=ws):
-        mem, model, link, r = alpha_setup(perspective_color=has)
+    def draw(on=None, uvs=None, ws=ws):
+        mem, model, link, r = alpha_setup()
         if on is not None:
-            assert r.perspective_color(on) == (on and has)
+            assert r.perspective_color(on) == on
         link.sent.clear()
         r.triangle(*points, colors=colours, ws=ws, uvs=uvs)
         r.load_vertices(60, points, colors=colours, ws=ws, uvs=uvs)
         r.draw_indexed([60, 61, 62])
         return list(link.sent), dict(mem), model
 
-    plain = draw(0, ws=None)
-    for on, has in ((None, True), (False, True), (True, False)):
-        sent, mem, model = draw(0, on=on, has=has)
+    plain = draw(ws=None)
+    for on in (None, False):
+        sent, mem, model = draw(on)
         assert (sent, mem) == plain[:2] and not model.mode & rm.MODE_PERSP_COLOR
-    sent, mem, model = draw(0, on=True)
+    sent, mem, model = draw(True)
     assert model.mode & rm.MODE_PERSP_COLOR and len(sent) == len(plain[0]) + 12 and mem != plain[1]      # 1/w at 6 vertices
     uvs = [(0, 0), (9, 0), (0, 9)]
-    assert len(draw(0, on=True, uvs=uvs)[0]) == len(draw(0, uvs=uvs)[0])                   # with texture a vertex has it already
+    assert len(draw(True, uvs)[0]) == len(draw(uvs=uvs)[0])                   # with texture a vertex has it already
 
-    model = rm.CachedRasterModel({}, perspective_color=False)
-    model.write(rm.MODE, 0xFFFFFFFF)
-    assert model.read(rm.MODE) == 0x37FF and model.read(rm.CAPS) == 0x03003FFF and not raster.has_perspective_color(ModelLink(model))
-    assert raster.MODE_PERSP_COLOR == rm.MODE_PERSP_COLOR and raster.has_perspective_color(ModelLink(rm.RasterModel({})))
+    assert raster.MODE_PERSP_COLOR == rm.MODE_PERSP_COLOR
 
     pictures = []
     for first, then in ((False, True), (True, False), (False, False)):

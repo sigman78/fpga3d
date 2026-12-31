@@ -51,9 +51,8 @@ class Missing(NotImplementedError):
 # ---- what there is -----------------------------------------------------------------
 NATIVE, PC, APPROXIMATE, MISSING = ANSWERS = ("native", "pc", "approximate", "missing")
 
-Feature = collections.namedtuple("Feature", "answer spec text needs", defaults=(None,))
-Feature.__doc__ = """`answer`: one of ANSWERS. `spec`: its number in docs/gpu-spec.md. `text`: what is done. `needs`: the capability (raster.CAPABILITIES) that a design
-must have for it; it is missing in one without."""
+Feature = collections.namedtuple("Feature", "answer spec text")
+Feature.__doc__ = """`answer`: one of ANSWERS. `spec`: its number in docs/gpu-spec.md. `text`: what is done."""
 
 FEATURES = {
     "topology.triangles": Feature(NATIVE, "GEO-02", "lists and strips, with or without indices; quads and polygons: mesh.polygons makes triangles of them"),
@@ -64,23 +63,23 @@ FEATURES = {
     "vertex.program": Feature(PC, "GEO-21", "a Python function over all the vertices of a draw"),
     "cull": Feature(PC, "GEO-14", "what is turned away is not sent"),
     "shade.flat": Feature(PC, "SHD-03", "each corner is sent with the first one's colour"),
-    "depth.compare": Feature(NATIVE, "DEP-04", "all eight", "depth_state"),
+    "depth.compare": Feature(NATIVE, "DEP-04", "all eight"),
     "depth.bias": Feature(PC, "DEP-08", "added to each corner's depth"),
     "depth.bias_slope": Feature(PC, "DEP-12", "worked out for each polygon"),
-    "depth.only": Feature(NATIVE, "TGT-13", "no colour is written", "depth_state"),
-    "alpha_test": Feature(NATIVE, "BLD-01", "all eight compare functions", "alpha_test"),
-    "blend": Feature(NATIVE, "BLD-05", "exactly one of the FPGA's modes", "blend_modes"),
+    "depth.only": Feature(NATIVE, "TGT-13", "no colour is written"),
+    "alpha_test": Feature(NATIVE, "BLD-01", "all eight compare functions"),
+    "blend": Feature(NATIVE, "BLD-05", "exactly one of the FPGA's modes"),
     "blend.near": Feature(APPROXIMATE, "BLD-11", "the mode that comes nearest"),
     "blend.other": Feature(MISSING, "BLD-11", "no mode comes near: not drawn"),
     "color_write.part": Feature(MISSING, "TGT-14", "all of red, green and blue are written"),
     "stencil": Feature(MISSING, "BLD-03", "drawn without it if it lets everything pass, else not drawn"),
     "logic_op": Feature(MISSING, "TGT-17", "drawn without it"),
     "multisample": Feature(MISSING, "TGT-19", "drawn without it"),
-    "textures.two": Feature(NATIVE, "TEX-02", "two on a pixel", "two_textures"),
+    "textures.two": Feature(NATIVE, "TEX-02", "two on a pixel"),
     "textures.more": Feature(MISSING, "TEX-33", "only the first two are drawn"),
-    "texture_combine": Feature(NATIVE, "TEX-35", "as the FPGA has it", "two_textures"),
-    "texture_combine.mix": Feature(NATIVE, "TEX-37", "by the vertices' alpha or the second texture's", "texture_mix"),
-    "color_combine": Feature(NATIVE, "TEX-26", "as the FPGA has it", "color_combine"),
+    "texture_combine": Feature(NATIVE, "TEX-35", "as the FPGA has it"),
+    "texture_combine.mix": Feature(NATIVE, "TEX-37", "by the vertices' alpha or the second texture's"),
+    "color_combine": Feature(NATIVE, "TEX-26", "as the FPGA has it"),
     "color_combine.replace": Feature(PC, "TEX-24", "the colour is sent as white"),
     "combine.other": Feature(MISSING, "TEX-26", "\"modulate\" in its place"),
     "fog.depth": Feature(NATIVE, "FOG-01", "from a table of 64 amounts"),
@@ -1038,7 +1037,6 @@ class Device:
         self._took = collections.deque(maxlen=2)     # how long the last frames took from there, in seconds
         self.gfx = Gfx(link, base, width, height)
         self.raster = raster.Raster(link, base, width, height)
-        self.has = raster.capabilities(link).has
         self.textures = raster.Textures(self.raster, base + pages * width * height)
         self.wanted = collections.Counter()
         self.open_pass, self._applied, self._wants = None, {}, {}
@@ -1046,9 +1044,9 @@ class Device:
 
     # -- what there is
     def answer(self, feature):
-        """The Note for one of FEATURES, on this design. Raises Missing if the device is strict and it is not to be had."""
+        """The Note for one of FEATURES. Raises Missing if the device is strict and it is not to be had."""
         found = FEATURES[feature]
-        note = Note(feature, MISSING if found.needs and found.needs not in self.has else found.answer)
+        note = Note(feature, found.answer)
         if self.strict and note.answer in (APPROXIMATE, MISSING):
             raise Missing(f"{feature}: {found.text} ({found.spec} of docs/gpu-spec.md)")
         return note

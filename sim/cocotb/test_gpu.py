@@ -955,7 +955,6 @@ def test_every_answer_is_in_the_specification():
     spec = (ROOT / "docs" / "gpu-spec.md").read_text()
     for name, feature in gpu.FEATURES.items():
         assert feature.answer in gpu.ANSWERS and re.search(rf"^\| {feature.spec} \|", spec, re.M), name
-        assert feature.needs is None or feature.needs in raster.CAPABILITIES, name
 
 
 def test_the_table_in_the_document_is_this_one():
@@ -1021,12 +1020,11 @@ def test_samplers():
         strict_frame.set_texture(2, object())
 
 
-def test_a_design_without_something():
-    """What the FPGA could do, but the design at hand does not have."""
-    _link, device = new_device()
-    device.has = [name for name in device.has if name not in ("texture_mix", "alpha_test")]
-    pipeline = device.create_pipeline(texture_combine="mix_texture_alpha", alpha_test=("less", 0.5))
-    assert pipeline.wants == ("alpha_test", "texture_combine.mix")
+def test_a_design_without_something_is_refused():
+    link = ModelLink()
+    read, link.read = link.read, lambda addr: read(addr) & ~(1 << raster.CAPABILITIES.index("texture_mix")) if addr == raster.RAST_CAPS else read(addr)
+    with pytest.raises(RuntimeError, match="is without texture_mix, which this library needs"):
+        Device(link, W, H)
 
 
 def test_mistakes_are_refused():

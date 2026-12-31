@@ -658,8 +658,6 @@ def main():
             wrong = raster.wrong_version(raster.capabilities(link))
             if wrong:
                 sys.exit(f"{wrong} (make prog), or add --model")
-            if not raster.has_two_textures(link):
-                sys.exit("the design on the board has no second texture: load a newer one (make prog), or add --model")
             if args.compare:
                 words = one_picture(link)
                 link.fb_show(0)

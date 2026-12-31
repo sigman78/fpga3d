@@ -97,11 +97,10 @@ pixel's distance. Bits 11:0 are the LOD bias, signed, in sixteenths of a level. 
 of every pixel. Bits 27:16 and bit 28 are the same two for the second texture. ([triangle-setup.md](triangle-setup.md).)
 
 **What the design has (CMD-05):** three read-only registers, so that a program reads what a
-bitstream can do and need not try. `RAST_CAPS` (+0x68): bits 31:24 the version of what the
+bitstream is and need not try. The library refuses a design of another version, or without one of the fifteen capabilities; it has no way round for one that is missing. `RAST_CAPS` (+0x68): bits 31:24 the version of what the
 registers and commands mean (3 now, since 1/w is a floating point number and triangles come from the
 vertex buffer only; it goes up when one of them changes its meaning, not when a capability is
-added), bits 23:0 a bit for each capability that a design
-might lack: 0 edge setup and 1 attribute setup (together triangle setup), 2 the vertex buffer with
+added), bits 23:0 a bit for each capability. Every design of version 3 has all of today's: 0 edge setup and 1 attribute setup (together triangle setup), 2 the vertex buffer with
 culling, 3 `RAST_DEPTH`, 4 `RAST_BLEND`, 5 `RAST_ALPHA_TEST` and texel formats with alpha, 6
 the scissor rectangle, 7 clamped texture coordinates, 8 the multiplying and premultiplied
 blend modes, 9 a second texture, 10 mip levels and trilinear filtering for that one, 11 vertex alpha, 12 `RAST_COMBINE`, 13 two textures mixed by an alpha, 14 colour and
