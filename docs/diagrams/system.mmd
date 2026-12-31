@@ -72,7 +72,9 @@ flowchart TB
     osc --> pll
     pll -.->|"clk_sdram<br/>83.3 MHz, delayed"| pads
 
-    timing --> pattern --> display --> enc --> ser --> gpdi
+    timing --> display --> enc --> ser --> gpdi
+    timing --> pattern
+    pattern -.->|"with the<br/>framebuffer off"| display
     gpdi -->|"GPDI: 3 data lanes<br/>+ clock, 250 Mbit/s"| monitor
 
     timing -.->|vsync| sync
