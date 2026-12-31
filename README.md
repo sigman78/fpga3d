@@ -4,14 +4,20 @@ A 3D graphics card on an FPGA, of about the class of the first Voodoo cards: a t
 [ULX3S](https://radiona.org/ulx3s/) board (Lattice ECP5-85F) and built with open-source tools only. The PC transforms vertices and sends them over USB; the FPGA does the rest, from triangle
 setup to the DVI signal. Every picture is defined bit for bit by a reference model in Python, and the hardware is tested against it.
 
-| | |
-| --- | --- |
-| ![Solids over a tiled floor](docs/pictures/solids.png) | ![A corridor lit by light maps](docs/pictures/light-maps.png) |
-| Mip-mapped floor in fog, glass, shadows, a lattice cut out by its alpha, a texture that the FPGA draws anew every frame | Two textures on every pixel: the walls, and a light map |
-| ![A knot of 5,642 triangles](docs/pictures/knot.png) | ![Four hundred boxes](docs/pictures/boxes.png) |
-| 5,642 small triangles, a colour at each vertex, dithered to 16 bits | 400 boxes, a draw call each |
-| ![A courtyard in Quake 2](docs/pictures/quake-courtyard.png) | ![A guard in Quake 2](docs/pictures/quake-guard.png) |
-| A level of Quake 2 at 60 frames a second: two textures on nearly every pixel | The same level: moving monsters, flickering lights, water |
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/pictures/solids.png" alt="Solids over a tiled floor" width="100%"><br>Mip-mapped floor in fog, glass, shadows, a lattice cut out by its alpha, a texture that the FPGA draws anew every frame</td>
+<td width="50%" valign="top"><img src="docs/pictures/light-maps.png" alt="A corridor lit by light maps" width="100%"><br>Two textures on every pixel: the walls, and a light map</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/pictures/knot.png" alt="A knot of 5,642 triangles" width="100%"><br>5,642 small triangles, a colour at each vertex, dithered to 16 bits</td>
+<td width="50%" valign="top"><img src="docs/pictures/boxes.png" alt="Four hundred boxes" width="100%"><br>400 boxes, a draw call each</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/pictures/quake-courtyard.png" alt="A courtyard in Quake 2" width="100%"><br>A level of Quake 2 at 60 frames a second: two textures on nearly every pixel</td>
+<td width="50%" valign="top"><img src="docs/pictures/quake-guard.png" alt="A guard in Quake 2" width="100%"><br>The same level: moving monsters, flickering lights, water</td>
+</tr>
+</table>
 
 All pictures here were read back from the board's framebuffer (320x240, shown at twice the size). The level, its textures and
 models are id Software's, from the game's demo; none of its files are in this repository.
@@ -29,17 +35,10 @@ Not there: transform and lighting in the FPGA, stencil, anti-aliasing, a screen 
 
 ## How fast it is
 
-System clock 83.3 MHz. The design takes 35% of the FPGA's LUTs, 84% of its block RAMs and 29% of its multipliers.
-
-| | |
-| --- | --- |
-| Opaque pixels | 75 million a second |
-| Blended pixels | 32 million a second |
-| Small triangles, depth only | 143 clocks each; 470,000 a second from the PC |
-| Small triangles, everything on | 196 clocks each; 351,000 a second from the PC |
-| Link to the PC | 12.9 MB/s over an FT232H breakout, or 3 Mbaud over the board's own USB port |
-
-Measured on the board: triangles on 2026-12-30, the link on 2026-12-28, pixels on 2026-12-20.
+- **Pixels:** 75 million a second opaque, 32 million blended.
+- **Small triangles:** 470,000 a second with depth only, 351,000 with everything on.
+- **Link to the PC:** 12.9 MB/s over an FT232H breakout, or 3 Mbaud over the board's own USB port.
+- **Clock and size:** 83.3 MHz; 35% of the FPGA's LUTs, 84% of its block RAMs, 29% of its multipliers.
 
 | Scene | Triangles a frame | FPGA busy | Whole frame |
 | --- | ---: | ---: | ---: |
@@ -49,10 +48,7 @@ Measured on the board: triangles on 2026-12-30, the link on 2026-12-28, pixels o
 | Level of Quake 2, mean of 24 views | 1,069 | 6.7 ms | 7.9 ms |
 | Level of Quake 2, heaviest view | 4,882 | 15.4 ms | 20.6 ms |
 
-These scenes were measured on 2026-12-30 with `make replay`, which runs them on the design in simulation. "Whole frame" is from the first byte sent to the last pixel; before that the PC needs
-3 to 8 ms to prepare it, in Python, and does so while the frame before is drawn where time is short. A ride through the Quake 2 level on the board runs at 59.6 frames a second, 98% of them on time for a
-display of 59.5 Hz. What limits what, and how to measure:
-[docs/performance.md](docs/performance.md).
+Details: [docs/performance.md](docs/performance.md).
 
 ## Try it
 
@@ -102,9 +98,9 @@ with HostLink() as link:                          # HostLink(link="ft245"): over
     gpu.present()
 ```
 
-## Where things are
+## Repository layout
 
-| | |
+| Directory | Contents |
 | --- | --- |
 | `rtl/` | the design, independent of the board; `rtl/rast/` is the rasteriser |
 | `boards/ulx3s/` | top level, pins, PLL |
