@@ -170,7 +170,7 @@ graphics APIs give depth bias no modes: it is two numbers added together, `glPol
 | GEO-16 | Degenerate and empty triangles rejected | **Done** | on one line, or covering no row's centre: nothing drawn, not counted |
 | GEO-17 | Triangle setup in the FPGA: edges and attribute gradients | **Done** | For every triangle. `triangle-setup.md`; the clocks are SPD-04 |
 | GEO-18 | Mip level selection entirely in the FPGA | **Done** | Triangle setup works out the triangle LOD from the texture coordinates at the vertices (`rtl/rast/rast_triangle_lod.sv`, 114 clocks beside edge setup), and the FPGA adjusts it for each pixel's distance. Same as the PC's word for 97 % of triangles, never more than 2/16 of a level off in about 33,000. `RAST_TEX_LOD`: LOD bias, fixed level. For both textures. `triangle-setup.md` |
-| GEO-19 | Clipping against the near plane and the view volume | **No** | The PC's, as on every unit of this class (`design.md`). `raster.py` does not do it either: the program keeps triangles beyond the near plane. `sw/host/gpu.py` on top of it does, for all polygons of a pass at once |
+| GEO-19 | Clipping against the near plane and the view volume | **No** | The PC's, as on every unit of this class (`design.md`). `raster.py` does not do it either: the program keeps triangles beyond the near plane. `sw/host/gpu.py` on top of it does, for all polygons of a pass at once (`graphics-api.md`) |
 | GEO-20 | Viewport transform | **No** | Vertices arrive in pixels |
 | GEO-21 | Transform and lighting | **No** | `design.md`: setup class, not a T&L unit |
 
